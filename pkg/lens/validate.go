@@ -592,6 +592,14 @@ func validateOperationDetails(val any, path string) error {
 		if n, err := CoerceAmount(amtVal); err != nil || n <= 0 {
 			return newValidationFieldError(joinPath(path, "amount"), "positive decimal string", amtVal, "")
 		}
+		if _, err := CoerceAmount(amount); err != nil {
+			return fmt.Errorf("payment amount: %w", err)
+		}
+		if asset, ok := m["asset"]; ok && asset != nil {
+			if _, err := CoerceAsset(asset); err != nil {
+				return fmt.Errorf("payment asset: %w", err)
+			}
+		}
 	case "create_account":
 		if err := requireField("destination"); err != nil {
 			return err
