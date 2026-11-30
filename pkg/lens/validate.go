@@ -990,3 +990,21 @@ func StrictScValSpecSchema() *SchemaRule {
 		},
 	}
 }
+
+func firstPresent(m map[string]any, keys ...string) any {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+func hasAnyKey(m map[string]any, keys ...string) (any, bool) {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			return v, true
+		}
+	}
+	return nil, false
+}

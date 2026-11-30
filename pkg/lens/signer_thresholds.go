@@ -25,6 +25,24 @@ import (
 func init() {
 	registerEnricher(reflect.TypeOf(xdr.Thresholds{}), enrichThresholds)
 	nodeHooks[reflect.TypeOf(xdr.AccountEntry{})] = annotateAccountSignerThresholds
+	nodeHooks[reflect.TypeOf(xdr.Signer{})] = annotateSignerNode
+}
+
+// annotateSignerNode attaches a human-readable note to a decoded Signer node
+// so that the address and weight are visible without expanding sub-fields.
+func annotateSignerNode(n *Node, v any) {
+	s, ok := v.(xdr.Signer)
+	if !ok {
+		return
+	}
+	label := hex.EncodeToString(func() []byte {
+		b, _ := s.Key.MarshalBinary()
+		return b
+	}())
+	if addr, err := s.Key.GetAddress(); err == nil && addr != "" {
+		label = addr
+	}
+	n.Note = fmt.Sprintf("%s (weight %d)", label, uint32(s.Weight))
 }
 
 // thresholdTripletNote renders the low/medium/high/master quartet the way
@@ -152,24 +170,33 @@ func ParseSignerKey(v any) (xdr.SignerKey, error) {
 		switch {
 		case strings.HasPrefix(s, "G") && len(s) == 56:
 			raw, err := strkey.Decode(strkey.VersionByteAccountID, s)
-			if err != nil || len(raw) != 32 {
-				return zero, fmt.Errorf("%w: invalid ed25519 signer key %q: %v", ErrInvalidTxSpec, s, err)
+			if err != nil {
+				return zero, fmt.Errorf("%w: invalid ed25519 signer key %q: %w", ErrInvalidTxSpec, s, err)
+			}
+			if len(raw) != 32 {
+				return zero, fmt.Errorf("%w: invalid ed25519 signer key %q: expected 32 bytes, got %d", ErrInvalidTxSpec, s, len(raw))
 			}
 			var k xdr.Uint256
 			copy(k[:], raw)
 			return xdr.NewSignerKey(xdr.SignerKeyTypeSignerKeyTypeEd25519, k)
 		case strings.HasPrefix(s, "T") && len(s) == 56:
 			raw, err := strkey.Decode(strkey.VersionByteHashTx, s)
-			if err != nil || len(raw) != 32 {
-				return zero, fmt.Errorf("%w: invalid pre-auth tx signer key %q: %v", ErrInvalidTxSpec, s, err)
+			if err != nil {
+				return zero, fmt.Errorf("%w: invalid pre-auth tx signer key %q: %w", ErrInvalidTxSpec, s, err)
+			}
+			if len(raw) != 32 {
+				return zero, fmt.Errorf("%w: invalid pre-auth tx signer key %q: expected 32 bytes, got %d", ErrInvalidTxSpec, s, len(raw))
 			}
 			var k xdr.Uint256
 			copy(k[:], raw)
 			return xdr.NewSignerKey(xdr.SignerKeyTypeSignerKeyTypePreAuthTx, k)
 		case strings.HasPrefix(s, "X") && len(s) == 56:
 			raw, err := strkey.Decode(strkey.VersionByteHashX, s)
-			if err != nil || len(raw) != 32 {
-				return zero, fmt.Errorf("%w: invalid hash-x signer key %q: %v", ErrInvalidTxSpec, s, err)
+			if err != nil {
+				return zero, fmt.Errorf("%w: invalid hash-x signer key %q: %w", ErrInvalidTxSpec, s, err)
+			}
+			if len(raw) != 32 {
+				return zero, fmt.Errorf("%w: invalid hash-x signer key %q: expected 32 bytes, got %d", ErrInvalidTxSpec, s, len(raw))
 			}
 			var k xdr.Uint256
 			copy(k[:], raw)
