@@ -474,6 +474,28 @@ func TestDiffFormatSummary(t *testing.T) {
 	}
 }
 
+func TestDiffSummaryFlag(t *testing.T) {
+	t.Parallel()
+
+	stdout, _, err := run(t, "", "diff", "--summary",
+		fixturePath("tx_soroban.res"), fixturePath("tx_failed.res"))
+	if err != nil {
+		t.Fatalf("diff --summary error = %v", err)
+	}
+	for _, want := range []string{"SECTION", "ADDED", "REMOVED", "MODIFIED", "REORDERED", "TOTAL", "Result"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("--summary output does not contain %q:\n%s", want, stdout)
+		}
+	}
+
+	// --summary is the same mode as --format summary, so combining it with
+	// another output mode must be rejected rather than silently pick one.
+	if _, _, err := run(t, "", "diff", "--summary", "--json-patch",
+		fixturePath("tx_soroban.res"), fixturePath("tx_failed.res")); err == nil {
+		t.Error("--summary --json-patch error = nil, want a mode conflict")
+	}
+}
+
 func TestDiffMaskPathsFlag(t *testing.T) {
 	t.Parallel()
 
@@ -542,5 +564,86 @@ func TestDiffMaskPathsFlag(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "no differences") {
 		t.Errorf("expected 'no differences' with mask-paths, got:\n%s", stdout)
+	}
+
+	// With --mask-path singular alias (#345)
+	stdout, _, err = run(t, "", "diff", "--mask-path", "V1.Tx.SeqNum,V1.Signatures", p1, p2)
+	if err != nil {
+		t.Fatalf("diff --mask-path error = %v", err)
+	}
+	if !strings.Contains(stdout, "no differences") {
+		t.Errorf("expected 'no differences' with mask-path alias, got:\n%s", stdout)
+	}
+
+	// With --ignore-path alias (excludes from output)
+	stdout, _, err = run(t, "", "diff", "--ignore-path", "V1.Tx.SeqNum,V1.Signatures", p1, p2)
+	if err != nil {
+		t.Fatalf("diff --ignore-path error = %v", err)
+	}
+	if strings.Contains(stdout, "SeqNum") || strings.Contains(stdout, "Signatures") {
+		t.Errorf("expected SeqNum and Signatures excluded with ignore-path, got:\n%s", stdout)
+	}
+}
+
+// TestDiffAlignOpsFlagExposesReorderingDetection verifies issue #285:
+// the --align-ops flag is accepted by the diff command. Operation reordering
+// detection is always-on in the library; the flag exposes this behaviour at
+// the CLI level.
+func TestDiffAlignOpsFlagExposesReorderingDetection(t *testing.T) {
+	t.Parallel()
+
+	destAccountID := xdr.MustAddress(diffTestSource)
+	destMuxed := destAccountID.ToMuxedAccount()
+
+	opA := xdr.Operation{Body: xdr.OperationBody{
+		Type:           xdr.OperationTypeBumpSequence,
+		BumpSequenceOp: &xdr.BumpSequenceOp{BumpTo: 1},
+	}}
+	opB := xdr.Operation{Body: xdr.OperationBody{
+		Type:           xdr.OperationTypeBumpSequence,
+		BumpSequenceOp: &xdr.BumpSequenceOp{BumpTo: 2},
+	}}
+
+	env1 := xdr.TransactionEnvelope{
+		Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+		V1: &xdr.TransactionV1Envelope{
+			Tx: xdr.Transaction{
+				SourceAccount: destMuxed,
+				Fee:           100,
+				SeqNum:        1,
+				Operations:    []xdr.Operation{opA, opB},
+			},
+		},
+	}
+	env2 := xdr.TransactionEnvelope{
+		Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+		V1: &xdr.TransactionV1Envelope{
+			Tx: xdr.Transaction{
+				SourceAccount: destMuxed,
+				Fee:           100,
+				SeqNum:        1,
+				Operations:    []xdr.Operation{opB, opA},
+			},
+		},
+	}
+
+	left, err := xdr.MarshalBase64(env1)
+	if err != nil {
+		t.Fatalf("MarshalBase64(env1): %v", err)
+	}
+	right, err := xdr.MarshalBase64(env2)
+	if err != nil {
+		t.Fatalf("MarshalBase64(env2): %v", err)
+	}
+
+	stdout, _, err := run(t, "", "diff", "--align-ops", left, right)
+	// A diff with reordered operations exits with ExitDiffFound (2).
+	if err != nil {
+		if code, _ := cli.ExitCode(err); code != cli.ExitDiffFound {
+			t.Fatalf("diff --align-ops error = %v, want ExitDiffFound", err)
+		}
+	}
+	if !strings.Contains(stdout, "reorder") && !strings.Contains(stdout, "Operations") {
+		t.Errorf("diff --align-ops output = %q, want Operations mention", stdout)
 	}
 }
