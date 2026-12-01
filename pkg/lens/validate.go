@@ -17,6 +17,9 @@ import (
 // ErrValidationFailed indicates that input JSON does not conform to the expected schema.
 var ErrValidationFailed = errors.New("validation failed")
 
+// ErrInvalidPrecondition indicates transaction preconditions that can never be satisfied.
+var ErrInvalidPrecondition = errors.New("invalid precondition")
+
 // ValidationError records a schema violation at a specific path.
 type ValidationError struct {
 	Path    string
@@ -25,6 +28,10 @@ type ValidationError struct {
 }
 
 func (e ValidationError) Error() string {
+	var fieldErr *FieldValidationError
+	if errors.As(e.Err, &fieldErr) {
+		return fieldErr.Error()
+	}
 	if e.Path != "" {
 		return fmt.Sprintf("validation error at %q: %s", e.Path, e.Message)
 	}
@@ -60,6 +67,29 @@ func (ve ValidationErrors) Error() string {
 
 func (ve ValidationErrors) Is(target error) bool {
 	return errors.Is(target, ErrValidationFailed)
+}
+
+// Unwrap exposes each violation so errors.As can reach the underlying FieldValidationError.
+func (ve ValidationErrors) Unwrap() []error {
+	errs := make([]error, len(ve))
+	for i, e := range ve {
+		errs[i] = e
+	}
+	return errs
+}
+
+// newValidationFieldError builds a ValidationError that carries a FieldValidationError
+// naming the offending path, expected schema type, and actual value.
+func newValidationFieldError(path, expected string, actual any, message string) ValidationError {
+	fieldErr := &FieldValidationError{
+		Path:     path,
+		Expected: expected,
+		Message:  message,
+	}
+	if actual != nil {
+		fieldErr.Actual = FormatActualValue(actual)
+	}
+	return ValidationError{Path: path, Message: fieldErr.Detail(), Err: fieldErr}
 }
 
 // SchemaRule defines validation constraints on a JSON property or element.
@@ -108,7 +138,7 @@ func ValidateValue(val any, rule *SchemaRule, path string) error {
 
 	if val == nil {
 		if rule.Required {
-			return ValidationError{Path: path, Message: "required field is missing or null", Err: ErrValidationFailed}
+			return newValidationFieldError(path, "", nil, "required field is missing or null")
 		}
 		return nil
 	}
@@ -118,15 +148,16 @@ func ValidateValue(val any, rule *SchemaRule, path string) error {
 	case "string":
 		strVal, ok := val.(string)
 		if !ok {
-			errs = append(errs, ValidationError{Path: path, Message: fmt.Sprintf("expected string, got %T", val), Err: ErrValidationFailed})
+			errs = append(errs, newValidationFieldError(path, "string", val, ""))
 			return errs
 		}
 		if rule.Pattern != nil && !rule.Pattern.MatchString(strVal) {
-			errs = append(errs, ValidationError{Path: path, Message: fmt.Sprintf("string %q does not match pattern %s", strVal, rule.Pattern.String()), Err: ErrValidationFailed})
+			errs = append(errs, newValidationFieldError(path, "string matching "+rule.Pattern.String(), val,
+				fmt.Sprintf("string %q does not match pattern %s", strVal, rule.Pattern.String())))
 		}
 	case "integer":
 		if _, err := CoerceInt64(val); err != nil {
-			errs = append(errs, ValidationError{Path: path, Message: fmt.Sprintf("expected integer: %v", err), Err: ErrValidationFailed})
+			errs = append(errs, newValidationFieldError(path, "integer", val, ""))
 			return errs
 		}
 	case "number":
@@ -135,24 +166,24 @@ func ValidateValue(val any, rule *SchemaRule, path string) error {
 			// ok
 		case string:
 			if _, err := CoerceInt64(v); err != nil {
-				errs = append(errs, ValidationError{Path: path, Message: fmt.Sprintf("expected number: %v", err), Err: ErrValidationFailed})
+				errs = append(errs, newValidationFieldError(path, "number", val, ""))
 				return errs
 			}
 		default:
-			errs = append(errs, ValidationError{Path: path, Message: fmt.Sprintf("expected number, got %T", val), Err: ErrValidationFailed})
+			errs = append(errs, newValidationFieldError(path, "number", val, ""))
 			return errs
 		}
 	case "boolean":
 		if _, ok := val.(bool); !ok {
 			if _, err := CoerceBool(val); err != nil {
-				errs = append(errs, ValidationError{Path: path, Message: fmt.Sprintf("expected boolean, got %T", val), Err: ErrValidationFailed})
+				errs = append(errs, newValidationFieldError(path, "boolean", val, ""))
 				return errs
 			}
 		}
 	case "array":
 		slice, ok := val.([]any)
 		if !ok {
-			errs = append(errs, ValidationError{Path: path, Message: fmt.Sprintf("expected array, got %T", val), Err: ErrValidationFailed})
+			errs = append(errs, newValidationFieldError(path, "array", val, ""))
 			return errs
 		}
 		if rule.Items != nil {
@@ -172,7 +203,7 @@ func ValidateValue(val any, rule *SchemaRule, path string) error {
 	case "object":
 		m, ok := val.(map[string]any)
 		if !ok {
-			errs = append(errs, ValidationError{Path: path, Message: fmt.Sprintf("expected object, got %T", val), Err: ErrValidationFailed})
+			errs = append(errs, newValidationFieldError(path, "object", val, ""))
 			return errs
 		}
 
@@ -199,7 +230,7 @@ func ValidateValue(val any, rule *SchemaRule, path string) error {
 				}
 				if _, allowed := rule.Properties[targetKey]; !allowed {
 					childPath := joinPath(path, origKey)
-					errs = append(errs, ValidationError{Path: childPath, Message: fmt.Sprintf("unexpected field %q", origKey), Err: ErrValidationFailed})
+					errs = append(errs, newValidationFieldError(childPath, "", nil, fmt.Sprintf("unexpected field %q", origKey)))
 				}
 			}
 		}
@@ -211,7 +242,7 @@ func ValidateValue(val any, rule *SchemaRule, path string) error {
 				propVal, exists := canonical[propKey]
 				if !exists || propVal == nil {
 					if propRule.Required {
-						errs = append(errs, ValidationError{Path: childPath, Message: fmt.Sprintf("missing required field %q", propKey), Err: ErrValidationFailed})
+						errs = append(errs, newValidationFieldError(childPath, "", nil, fmt.Sprintf("missing required field %q", propKey)))
 					}
 					continue
 				}
@@ -238,14 +269,19 @@ func ValidateValue(val any, rule *SchemaRule, path string) error {
 			}
 		}
 		if !matched {
-			errs = append(errs, ValidationError{Path: path, Message: fmt.Sprintf("value %v is not one of allowed enum values %v", val, rule.Enum), Err: ErrValidationFailed})
+			errs = append(errs, newValidationFieldError(path, "", nil, fmt.Sprintf("value %v is not one of allowed enum values %v", val, rule.Enum)))
 		}
 	}
 
 	// Custom validation hook
 	if rule.Custom != nil {
 		if err := rule.Custom(val, path); err != nil {
-			errs = append(errs, ValidationError{Path: path, Message: err.Error(), Err: ErrValidationFailed})
+			var fieldErr *FieldValidationError
+			if errors.As(err, &fieldErr) {
+				errs = append(errs, ValidationError{Path: fieldErr.Path, Message: fieldErr.Detail(), Err: fieldErr})
+			} else {
+				errs = append(errs, newValidationFieldError(path, "", nil, err.Error()))
+			}
 		}
 	}
 
@@ -324,14 +360,55 @@ func ValidatePositiveAmount(v any, path string) error {
 	return nil
 }
 
-// ValidateNonNegativeAmount verifies an amount is >= 0.
-func ValidateNonNegativeAmount(v any, path string) error {
-	n, err := CoerceAmount(v)
-	if err != nil {
-		return err
+// ValidatePreconditions checks that transaction preconditions are internally consistent
+// and can be satisfied. It rejects reversed time or ledger bounds, where the minimum
+// lies beyond an explicit maximum, with an error wrapping ErrInvalidPrecondition.
+func ValidatePreconditions(preconds *xdr.Preconditions) error {
+	if preconds == nil {
+		return nil
 	}
-	if n < 0 {
-		return fmt.Errorf("amount %d must be greater than or equal to 0", n)
+
+	switch preconds.Type {
+	case xdr.PreconditionTypePrecondNone:
+		return nil
+	case xdr.PreconditionTypePrecondTime:
+		if preconds.TimeBounds == nil {
+			return fmt.Errorf("%w: PRECOND_TIME requires time bounds", ErrInvalidPrecondition)
+		}
+		return ValidateTimeBounds(preconds.TimeBounds)
+	case xdr.PreconditionTypePrecondV2:
+		if preconds.V2 == nil {
+			return fmt.Errorf("%w: PRECOND_V2 requires a v2 precondition body", ErrInvalidPrecondition)
+		}
+		if err := ValidateTimeBounds(preconds.V2.TimeBounds); err != nil {
+			return err
+		}
+		return ValidateLedgerBounds(preconds.V2.LedgerBounds)
+	default:
+		return fmt.Errorf("%w: unrecognized precondition type %d", ErrInvalidPrecondition, int32(preconds.Type))
+	}
+}
+
+// ValidateTimeBounds checks that min_time does not exceed an explicit max_time.
+// A max_time of 0 means the bounds have no upper limit.
+func ValidateTimeBounds(tb *xdr.TimeBounds) error {
+	if tb == nil {
+		return nil
+	}
+	if tb.MaxTime > 0 && tb.MinTime > tb.MaxTime {
+		return fmt.Errorf("%w: time bounds min_time %d exceeds max_time %d", ErrInvalidPrecondition, int64(tb.MinTime), int64(tb.MaxTime))
+	}
+	return nil
+}
+
+// ValidateLedgerBounds checks that min_ledger does not exceed an explicit max_ledger.
+// A max_ledger of 0 means the bounds have no upper limit.
+func ValidateLedgerBounds(lb *xdr.LedgerBounds) error {
+	if lb == nil {
+		return nil
+	}
+	if lb.MaxLedger > 0 && lb.MinLedger > lb.MaxLedger {
+		return fmt.Errorf("%w: ledger bounds min_ledger %d exceeds max_ledger %d", ErrInvalidPrecondition, uint32(lb.MinLedger), uint32(lb.MaxLedger))
 	}
 	return nil
 }
@@ -493,6 +570,276 @@ func OperationSpecSchema() *SchemaRule {
 	}
 }
 
+func validateOperationDetails(val any, path string) error {
+	m, ok := val.(map[string]any)
+	if !ok {
+		return nil
+	}
+	typ, ok := m["type"].(string)
+	if !ok {
+		return nil
+	}
+	typ = strings.ToLower(strings.TrimSpace(typ))
+
+	requireField := func(field string, aliases ...string) error {
+		if _, ok := m[field]; ok {
+			return nil
+		}
+		for _, alias := range aliases {
+			if _, ok := m[alias]; ok {
+				return nil
+			}
+		}
+		return newValidationFieldError(joinPath(path, field), "", nil, "required field is missing or null")
+	}
+
+	switch typ {
+	case "payment":
+		if err := requireField("destination"); err != nil {
+			return err
+		}
+		if err := requireField("amount"); err != nil {
+			return err
+		}
+		amtVal := m["amount"]
+		if n, err := CoerceAmount(amtVal); err != nil || n <= 0 {
+			return newValidationFieldError(joinPath(path, "amount"), "positive decimal string", amtVal, "")
+		}
+		if asset, ok := m["asset"]; ok && asset != nil {
+			if _, err := CoerceAsset(asset); err != nil {
+				return fmt.Errorf("payment asset: %w", err)
+			}
+		}
+	case "create_account":
+		if err := requireField("destination"); err != nil {
+			return err
+		}
+		if err := requireField("starting_balance", "startingBalance"); err != nil {
+			return err
+		}
+	case "change_trust":
+		if err := requireField("line", "asset"); err != nil {
+			return err
+		}
+		if err := ValidateChangeTrustLine(firstPresent(m, "line", "asset"), joinPath(path, "line")); err != nil {
+			return err
+		}
+		if lim, exists := m["limit"]; exists && lim != nil {
+			if err := ValidateNonNegativeAmount(lim, joinPath(path, "limit")); err != nil {
+				return err
+			}
+		}
+	case "manage_data":
+		if err := requireField("data_name", "dataName", "name"); err != nil {
+			return err
+		}
+		nameVal := firstPresent(m, "data_name", "dataName", "name")
+		nameStr, ok := nameVal.(string)
+		if !ok {
+			return fmt.Errorf("manage_data 'name' must be a string, got %T", nameVal)
+		}
+		if err := ValidateDataName(nameStr); err != nil {
+			return err
+		}
+	case "bump_sequence":
+		if err := requireField("bump_to", "bumpTo"); err != nil {
+			return err
+		}
+	case "account_merge":
+		if err := requireField("destination"); err != nil {
+			return err
+		}
+	case "manage_buy_offer":
+		if err := requireField("selling"); err != nil {
+			return err
+		}
+		if err := requireField("buying"); err != nil {
+			return err
+		}
+		if err := requireField("buy_amount", "buyAmount"); err != nil {
+			return err
+		}
+		if err := ValidateNonNegativeAmount(firstPresent(m, "buy_amount", "buyAmount"), joinPath(path, "buy_amount")); err != nil {
+			return err
+		}
+		if err := requireField("price"); err != nil {
+			return err
+		}
+		priceVal := m["price"]
+		if priceVal == nil {
+			return fmt.Errorf("manage_buy_offer operation requires 'price'")
+		}
+		if _, err := ParsePriceFraction(priceVal); err != nil {
+			return err
+		}
+	case "manage_sell_offer":
+		if err := requireField("selling"); err != nil {
+			return err
+		}
+		if err := requireField("buying"); err != nil {
+			return err
+		}
+		if err := requireField("amount"); err != nil {
+			return err
+		}
+		if err := ValidateNonNegativeAmount(m["amount"], joinPath(path, "amount")); err != nil {
+			return err
+		}
+		if err := requireField("price"); err != nil {
+			return err
+		}
+		priceVal := m["price"]
+		if priceVal == nil {
+			return fmt.Errorf("manage_sell_offer operation requires 'price'")
+		}
+		if _, err := ParsePriceFraction(priceVal); err != nil {
+			return err
+		}
+	case "create_passive_sell_offer":
+		if err := requireField("selling"); err != nil {
+			return err
+		}
+		if err := requireField("buying"); err != nil {
+			return err
+		}
+		if err := requireField("amount"); err != nil {
+			return err
+		}
+		if err := requireField("price"); err != nil {
+			return err
+		}
+		priceVal := m["price"]
+		if priceVal == nil {
+			return fmt.Errorf("create_passive_sell_offer operation requires 'price'")
+		}
+		if _, err := ParsePriceFraction(priceVal); err != nil {
+			return err
+		}
+	case "path_payment_strict_receive":
+		if err := requireField("destination"); err != nil {
+			return err
+		}
+		if err := requireField("send_max", "sendMax"); err != nil {
+			return err
+		}
+		if err := requireField("dest_amount", "destAmount"); err != nil {
+			return err
+		}
+	case "path_payment_strict_send":
+		if err := requireField("destination"); err != nil {
+			return err
+		}
+		if err := requireField("send_amount", "sendAmount"); err != nil {
+			return err
+		}
+		if err := requireField("dest_min", "destMin"); err != nil {
+			return err
+		}
+	case "set_options":
+		if inf := firstPresent(m, "inflation_dest", "inflationDest"); inf != nil {
+			if err := ValidateAccountAddress(inf, joinPath(path, "inflation_dest")); err != nil {
+				return err
+			}
+		}
+		for _, pair := range [][2]string{
+			{"master_weight", "masterWeight"},
+			{"low_threshold", "lowThreshold"},
+			{"med_threshold", "medThreshold"},
+			{"high_threshold", "highThreshold"},
+		} {
+			if v := firstPresent(m, pair[0], pair[1]); v != nil {
+				if err := ValidateThresholdRange(v, joinPath(path, pair[0])); err != nil {
+					return err
+				}
+			}
+		}
+		if hd := firstPresent(m, "home_domain", "homeDomain"); hd != nil {
+			s, ok := hd.(string)
+			if !ok {
+				return fmt.Errorf("home_domain must be string, got %T", hd)
+			}
+			if len(s) > 32 {
+				return fmt.Errorf("home_domain exceeds 32 bytes (%d)", len(s))
+			}
+		}
+		if sig, ok := m["signer"]; ok && sig != nil {
+			if _, err := ParseSigner(sig); err != nil {
+				return err
+			}
+		}
+	case "set_trust_line_flags":
+		if err := requireField("trustor"); err != nil {
+			return err
+		}
+		if err := requireField("asset"); err != nil {
+			return err
+		}
+	case "extend_footprint_ttl":
+		if _, ok := m["extend_to"]; !ok {
+			if _, ok := m["extendTo"]; !ok {
+				return fmt.Errorf("extend_footprint_ttl operation requires 'extend_to'")
+			}
+		}
+	case "restore_footprint":
+		// no required fields
+	case "invoke_host_function":
+		// Can have invoke_contract, create_contract, or upload_wasm
+	case "invoke_contract":
+		if err := requireField("contract", "contract_id"); err != nil {
+			return err
+		}
+		if err := requireField("function", "function_name"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// StrictScValSpecSchema returns a validation rule for ScVal JSON literals.
+func StrictScValSpecSchema() *SchemaRule {
+	return &SchemaRule{
+		Type: "any",
+		Custom: func(val any, path string) error {
+			if val == nil {
+				return nil
+			}
+			m, ok := val.(map[string]any)
+			if !ok {
+				// Primitive literal (bool, number, string, array)
+				return nil
+			}
+			// Tagged object
+			if typVal, ok := m["type"]; ok {
+				typStr, ok := typVal.(string)
+				if !ok {
+					return fmt.Errorf("expected string for 'type' discriminant in ScVal, got %T", typVal)
+				}
+				typLower := strings.ToLower(typStr)
+				switch typLower {
+				case "bool", "void", "u32", "i32", "u64", "i64", "timepoint", "duration",
+					"u128", "i128", "u256", "i256", "bytes", "string", "symbol", "vec", "map", "address", "contract_instance", "error":
+					// valid
+				default:
+					return fmt.Errorf("unsupported ScVal type %q", typStr)
+				}
+			}
+			return nil
+		},
+	}
+}
+
+// ValidateNonNegativeAmount verifies an amount is >= 0.
+func ValidateNonNegativeAmount(v any, path string) error {
+	n, err := CoerceAmount(v)
+	if err != nil {
+		return err
+	}
+	if n < 0 {
+		return fmt.Errorf("amount %d must be greater than or equal to 0", n)
+	}
+	return nil
+}
+
 // ChangeTrustOpSchema returns the validation schema for ChangeTrust operations.
 func ChangeTrustOpSchema() *SchemaRule {
 	return &SchemaRule{
@@ -640,12 +987,11 @@ func decimalStringToPrice(s string) (xdr.Price, bool, error) {
 		return xdr.Price{}, true, fmt.Errorf("%w: invalid decimal price %q", ErrCoercionFailed, s)
 	}
 	if len(parts) == 1 {
-		n, err := CoerceInt64(parts[0])
-		if err != nil {
-			return xdr.Price{}, false, nil
+		if n, err := CoerceInt64(parts[0]); err == nil {
+			p, err := canonicalPrice(n, 1)
+			return p, true, err
 		}
-		p, err := canonicalPrice(n, 1)
-		return p, true, err
+		return xdr.Price{}, false, nil
 	}
 	intPart := parts[0]
 	fracPart := strings.TrimRight(parts[1], "0")
@@ -657,12 +1003,11 @@ func decimalStringToPrice(s string) (xdr.Price, bool, error) {
 	}
 	intPart = strings.TrimPrefix(intPart, "+")
 	if fracPart == "" {
-		n, err := CoerceInt64(intPart)
-		if err != nil {
-			return xdr.Price{}, false, nil
+		if n, err := CoerceInt64(intPart); err == nil {
+			p, err := canonicalPrice(n, 1)
+			return p, true, err
 		}
-		p, err := canonicalPrice(n, 1)
-		return p, true, err
+		return xdr.Price{}, false, nil
 	}
 	digits := intPart + fracPart
 	numBig, ok := new(big.Int).SetString(digits, 10)
@@ -741,271 +1086,6 @@ func gcdInt64(a, b int64) int64 {
 		return 1
 	}
 	return a
-}
-
-func validateOperationDetails(val any, path string) error {
-	m, ok := val.(map[string]any)
-	if !ok {
-		return nil
-	}
-	typ, ok := m["type"].(string)
-	if !ok {
-		return nil
-	}
-	typ = strings.ToLower(strings.TrimSpace(typ))
-
-	switch typ {
-	case "payment":
-		destination, ok := m["destination"]
-		if !ok {
-			return fmt.Errorf("payment operation requires 'destination'")
-		}
-		if err := ValidateAccountAddress(destination, path+".destination"); err != nil {
-			return err
-		}
-		amount, ok := m["amount"]
-		if !ok {
-			return fmt.Errorf("payment operation requires 'amount'")
-		}
-		if _, err := CoerceAmount(amount); err != nil {
-			return fmt.Errorf("payment amount: %w", err)
-		}
-		if asset, ok := m["asset"]; ok && asset != nil {
-			if _, err := CoerceAsset(asset); err != nil {
-				return fmt.Errorf("payment asset: %w", err)
-			}
-		}
-	case "create_account":
-		if _, ok := m["destination"]; !ok {
-			return fmt.Errorf("create_account operation requires 'destination'")
-		}
-		if _, ok := m["starting_balance"]; !ok {
-			if _, ok := m["startingBalance"]; !ok {
-				return fmt.Errorf("create_account operation requires 'starting_balance'")
-			}
-		}
-	case "change_trust":
-		lineVal := m["line"]
-		if lineVal == nil {
-			lineVal = m["asset"]
-		}
-		if lineVal == nil {
-			return fmt.Errorf("change_trust operation requires 'line' or 'asset'")
-		}
-		if err := ValidateChangeTrustLine(lineVal, joinPath(path, "line")); err != nil {
-			return err
-		}
-		if lim, exists := m["limit"]; exists && lim != nil {
-			if err := ValidateNonNegativeAmount(lim, joinPath(path, "limit")); err != nil {
-				return err
-			}
-		}
-	case "manage_data":
-		nameVal := m["data_name"]
-		if nameVal == nil {
-			nameVal = m["dataName"]
-		}
-		if nameVal == nil {
-			nameVal = m["name"]
-		}
-		if nameVal == nil {
-			return fmt.Errorf("manage_data operation requires 'data_name'")
-		}
-		nameStr, ok := nameVal.(string)
-		if !ok {
-			return fmt.Errorf("manage_data 'name' must be a string, got %T", nameVal)
-		}
-		if err := ValidateDataName(nameStr); err != nil {
-			return err
-		}
-	case "bump_sequence":
-		if _, ok := m["bump_to"]; !ok {
-			if _, ok := m["bumpTo"]; !ok {
-				return fmt.Errorf("bump_sequence operation requires 'bump_to'")
-			}
-		}
-	case "account_merge":
-		if _, ok := m["destination"]; !ok {
-			return fmt.Errorf("account_merge operation requires 'destination'")
-		}
-	case "manage_buy_offer":
-		if _, ok := m["selling"]; !ok {
-			return fmt.Errorf("manage_buy_offer operation requires 'selling'")
-		}
-		if _, ok := m["buying"]; !ok {
-			return fmt.Errorf("manage_buy_offer operation requires 'buying'")
-		}
-		buyAmt := m["buy_amount"]
-		if buyAmt == nil {
-			buyAmt = m["buyAmount"]
-		}
-		if buyAmt == nil {
-			buyAmt = m["amount"]
-		}
-		if buyAmt == nil {
-			return fmt.Errorf("manage_buy_offer operation requires 'buy_amount'")
-		}
-		if err := ValidateNonNegativeAmount(buyAmt, joinPath(path, "buy_amount")); err != nil {
-			return err
-		}
-		priceVal, ok := m["price"]
-		if !ok || priceVal == nil {
-			return fmt.Errorf("manage_buy_offer operation requires 'price'")
-		}
-		if _, err := ParsePriceFraction(priceVal); err != nil {
-			return err
-		}
-	case "manage_sell_offer":
-		if _, ok := m["selling"]; !ok {
-			return fmt.Errorf("manage_sell_offer operation requires 'selling'")
-		}
-		if _, ok := m["buying"]; !ok {
-			return fmt.Errorf("manage_sell_offer operation requires 'buying'")
-		}
-		amtVal, ok := m["amount"]
-		if !ok || amtVal == nil {
-			return fmt.Errorf("manage_sell_offer operation requires 'amount'")
-		}
-		if err := ValidateNonNegativeAmount(amtVal, joinPath(path, "amount")); err != nil {
-			return err
-		}
-		priceVal, ok := m["price"]
-		if !ok || priceVal == nil {
-			return fmt.Errorf("manage_sell_offer operation requires 'price'")
-		}
-		if _, err := ParsePriceFraction(priceVal); err != nil {
-			return err
-		}
-	case "create_passive_sell_offer":
-		if _, ok := m["selling"]; !ok {
-			return fmt.Errorf("create_passive_sell_offer operation requires 'selling'")
-		}
-		if _, ok := m["buying"]; !ok {
-			return fmt.Errorf("create_passive_sell_offer operation requires 'buying'")
-		}
-		if _, ok := m["amount"]; !ok {
-			return fmt.Errorf("create_passive_sell_offer operation requires 'amount'")
-		}
-		priceVal, ok := m["price"]
-		if !ok || priceVal == nil {
-			return fmt.Errorf("create_passive_sell_offer operation requires 'price'")
-		}
-		if _, err := ParsePriceFraction(priceVal); err != nil {
-			return err
-		}
-	case "path_payment_strict_receive":
-		if _, ok := m["destination"]; !ok {
-			return fmt.Errorf("path_payment_strict_receive operation requires 'destination'")
-		}
-		if _, ok := m["send_max"]; !ok && m["sendMax"] == nil {
-			return fmt.Errorf("path_payment_strict_receive operation requires 'send_max'")
-		}
-		if _, ok := m["dest_amount"]; !ok && m["destAmount"] == nil {
-			return fmt.Errorf("path_payment_strict_receive operation requires 'dest_amount'")
-		}
-	case "path_payment_strict_send":
-		if _, ok := m["destination"]; !ok {
-			return fmt.Errorf("path_payment_strict_send operation requires 'destination'")
-		}
-		if _, ok := m["send_amount"]; !ok && m["sendAmount"] == nil {
-			return fmt.Errorf("path_payment_strict_send operation requires 'send_amount'")
-		}
-		if _, ok := m["dest_min"]; !ok && m["destMin"] == nil {
-			return fmt.Errorf("path_payment_strict_send operation requires 'dest_min'")
-		}
-	case "set_options":
-		if inf := firstPresent(m, "inflation_dest", "inflationDest"); inf != nil {
-			if err := ValidateAccountAddress(inf, joinPath(path, "inflation_dest")); err != nil {
-				return err
-			}
-		}
-		for _, pair := range [][2]string{
-			{"master_weight", "masterWeight"},
-			{"low_threshold", "lowThreshold"},
-			{"med_threshold", "medThreshold"},
-			{"high_threshold", "highThreshold"},
-		} {
-			if v := firstPresent(m, pair[0], pair[1]); v != nil {
-				if err := ValidateThresholdRange(v, joinPath(path, pair[0])); err != nil {
-					return err
-				}
-			}
-		}
-		if hd := firstPresent(m, "home_domain", "homeDomain"); hd != nil {
-			s, ok := hd.(string)
-			if !ok {
-				return fmt.Errorf("home_domain must be string, got %T", hd)
-			}
-			if len(s) > 32 {
-				return fmt.Errorf("home_domain exceeds 32 bytes (%d)", len(s))
-			}
-		}
-		if sig, ok := m["signer"]; ok && sig != nil {
-			if _, err := ParseSigner(sig); err != nil {
-				return err
-			}
-		}
-	case "set_trust_line_flags":
-		if _, ok := m["trustor"]; !ok {
-			return fmt.Errorf("set_trust_line_flags operation requires 'trustor'")
-		}
-		if _, ok := m["asset"]; !ok {
-			return fmt.Errorf("set_trust_line_flags operation requires 'asset'")
-		}
-	case "extend_footprint_ttl":
-		if _, ok := m["extend_to"]; !ok {
-			if _, ok := m["extendTo"]; !ok {
-				return fmt.Errorf("extend_footprint_ttl operation requires 'extend_to'")
-			}
-		}
-	case "restore_footprint":
-		// no required fields
-	case "invoke_host_function":
-		// Can have invoke_contract, create_contract, or upload_wasm
-	}
-	return nil
-}
-
-// StrictScValSpecSchema returns a validation rule for ScVal JSON literals.
-func StrictScValSpecSchema() *SchemaRule {
-	return &SchemaRule{
-		Type: "any",
-		Custom: func(val any, path string) error {
-			if val == nil {
-				return nil
-			}
-			m, ok := val.(map[string]any)
-			if !ok {
-				// Primitive literal (bool, number, string, array)
-				return nil
-			}
-			// Tagged object
-			if typVal, ok := m["type"]; ok {
-				typStr, ok := typVal.(string)
-				if !ok {
-					return fmt.Errorf("expected string for 'type' discriminant in ScVal, got %T", typVal)
-				}
-				typLower := strings.ToLower(typStr)
-				switch typLower {
-				case "bool", "void", "u32", "i32", "u64", "i64", "timepoint", "duration",
-					"u128", "i128", "u256", "i256", "bytes", "string", "symbol", "vec", "map", "address", "contract_instance", "error":
-					// valid
-				default:
-					return fmt.Errorf("unsupported ScVal type %q", typStr)
-				}
-			}
-			return nil
-		},
-	}
-}
-
-func firstPresent(m map[string]any, keys ...string) any {
-	for _, k := range keys {
-		if v, ok := m[k]; ok && v != nil {
-			return v
-		}
-	}
-	return nil
 }
 
 func hasAnyKey(m map[string]any, keys ...string) (any, bool) {

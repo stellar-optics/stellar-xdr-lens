@@ -711,7 +711,10 @@ func CoerceChangeTrustAsset(v any) (xdr.ChangeTrustAsset, error) {
 
 	// Check if liquidity pool
 	if m, ok := v.(map[string]any); ok {
-		typ, _ := m["type"].(string)
+		var typ string
+		if s, ok := m["type"].(string); ok {
+			typ = s
+		}
 		typLower := strings.ToLower(strings.TrimSpace(typ))
 		isPool := typLower == "pool" || typLower == "pool_share" || typLower == "liquidity_pool" || typLower == "liquidity_pool_share"
 		if isPool || m["asset_a"] != nil || m["assetA"] != nil || m["pool_id"] != nil || m["poolId"] != nil {

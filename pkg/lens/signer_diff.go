@@ -282,7 +282,10 @@ func detectSignerDrift(left, right []xdr.Signer, leftTh, rightTh *xdr.Thresholds
 	// Left-side labels (for removed/changed).
 	leftLabels := make(map[string]string, len(left))
 	for i := range left {
-		b, _ := left[i].Key.MarshalBinary()
+		b, err := left[i].Key.MarshalBinary()
+		if err != nil {
+			return SignerDrift{}, fmt.Errorf("encoding left signer %d: %w", i, err)
+		}
 		k := hex.EncodeToString(b)
 		label := k
 		if addr, err := left[i].Key.GetAddress(); err == nil && addr != "" {
