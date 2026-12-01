@@ -76,6 +76,8 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
   lens decode --summary "$XDR"
   lens decode --txrep "$XDR"
   lens decode --csv "$XDR" >> envelopes.csv
+  lens decode --format latex "$XDR" > table.tex
+  lens decode --format dot "$XDR" | dot -Tsvg > graph.svg
   lens decode --spec contract.wasm "$XDR"
   lens decode --spec contract.json --type ScVal "$SCVAL"
   lens decode --interactive "$XDR"
@@ -102,7 +104,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 			}
 
 			if stream {
-				return runStream(stdout, g, firstArg(args), stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical)
+				return runStream(stdout, g, firstArg(args), stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, explorerBaseURL(network))
 			}
 
 			if isMulti {
@@ -120,11 +122,11 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					r = stdin
 				}
 
-				return runMultiStream(r, stdout, g, typeName, isHex, asJSON, asYAML, compactOut, annotate, maxDepth, showTypes)
+				return runMultiStream(r, stdout, g, typeName, isHex, asJSON, asYAML, compactOut, annotate, maxDepth, showTypes, explorerBaseURL(network))
 			}
 
 			// Helper to check if output format is tree (default)
-			isTreeFormat := !asJSON && formatName != "json" && !asYAML && !asCSV && formatName != "csv" && !asTxRep && formatName != "txrep" && !asSummary && formatName != "summary" && formatName != "html" && formatName != "mermaid"
+			isTreeFormat := !asJSON && formatName != "json" && !asYAML && !asCSV && formatName != "csv" && !asTxRep && formatName != "txrep" && !asSummary && formatName != "summary" && formatName != "html" && formatName != "mermaid" && formatName != "latex" && formatName != "dot"
 
 			render := func(w io.Writer, payload string) error {
 				if isHex || strings.HasPrefix(payload, "0x") || strings.HasPrefix(payload, "0X") {
@@ -172,7 +174,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				// Apply --select / --query path selection
 				var selectedNode *lens.Node
 				if selectPath != "" {
-					selectedNode = value.Node.Find(selectPath)
+					selectedNode = value.Node.QueryPath(selectPath)
 					if selectedNode == nil {
 						return fmt.Errorf("path %q not found in decoded tree", selectPath)
 					}
@@ -279,6 +281,14 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					return format.NewJUnitFormatter().Format(w, value)
 				}
 
+				if formatName == "latex" {
+					return format.NewLaTeXFormatter().Format(w, value)
+				}
+
+				if formatName == "dot" {
+					return format.NewDOTFormatter().Format(w, value)
+				}
+
 				if asJSON || formatName == "json" {
 					indent := "  "
 					if compactOut {
@@ -299,6 +309,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					format.WithPalette(palette),
 					format.WithMaxDepth(maxDepth),
 					format.WithTypeNames(showTypes),
+					format.WithHyperlinks(explorerBaseURL(network)),
 				)
 				return f.Format(w, value)
 			}
@@ -326,8 +337,9 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().BoolVar(&asCSV, "csv", false, "emit a flat CSV row of the high-level transaction fields")
 	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "explore the decoded tree interactively")
 	cmd.Flags().StringVar(&specPath, "spec", "", "path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
-	cmd.Flags().StringVar(&formatName, "format", "", `output format: "tree", "json", "summary", "txrep", "csv", "html", "mermaid", or "junit"`)
-	cmd.Flags().StringVar(&network, "network", "", "network passphrase for txrep formatting")
+	cmd.Flags().StringVar(&formatName, "format", "", `output format: "tree", "json", "summary", "txrep", "csv", "html", "mermaid", "junit", "latex", or "dot"`)
+	cmd.Flags().StringVar(&network, "network", "",
+		`network passphrase for txrep formatting, or "public"/"testnet" to link addresses to Stellar Expert`)
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
 		"decode as this XDR type instead of detecting it (see `lens types`)")
 	cmd.Flags().IntVar(&maxDepth, "depth", 0, "limit tree depth (0 means unlimited)")
@@ -474,7 +486,7 @@ func runBatchDecode(stdout io.Writer, pattern string, render func(io.Writer, str
 	return nil
 }
 
-func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, typeName string, asJSON, compactOut, annotate bool, maxDepth int, showTypes, canonical bool) error {
+func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, typeName string, asJSON, compactOut, annotate bool, maxDepth int, showTypes, canonical bool, hyperlinks string) error {
 	var r io.Reader
 	if g.file != "" {
 		f, err := os.Open(g.file)
@@ -536,6 +548,7 @@ func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, ty
 			format.WithPalette(format.PaletteFor(stdout, g.color)),
 			format.WithMaxDepth(maxDepth),
 			format.WithTypeNames(showTypes),
+			format.WithHyperlinks(hyperlinks),
 		)
 		if err := f.Format(stdout, val); err != nil {
 			return err
@@ -560,7 +573,7 @@ func decodeValue(payload, typeName string) (*lens.Value, error) {
 }
 
 // runMultiStream decodes and formats multiple concatenated records.
-func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName string, isHex, asJSON, asYAML, compactOut, annotate bool, maxDepth int, showTypes bool) error {
+func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName string, isHex, asJSON, asYAML, compactOut, annotate bool, maxDepth int, showTypes bool, hyperlinks string) error {
 	opts := []lens.MultiStreamOption{
 		lens.WithMultiStreamHex(isHex),
 		lens.WithMultiStreamStopOnError(true),
@@ -633,6 +646,7 @@ func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName stri
 		format.WithPalette(format.PaletteFor(stdout, g.color)),
 		format.WithMaxDepth(maxDepth),
 		format.WithTypeNames(showTypes),
+		format.WithHyperlinks(hyperlinks),
 	)
 
 	for _, rec := range records {
@@ -812,6 +826,7 @@ func writeScalarNode(w io.Writer, n *lens.Node, palette format.Palette) error {
 
 func newTypesCmd(stdout io.Writer) *cobra.Command {
 	var asJSON bool
+	var category string
 
 	cmd := &cobra.Command{
 		Use:   "types",
@@ -820,11 +835,37 @@ func newTypesCmd(stdout io.Writer) *cobra.Command {
 
 With --json the command emits the introspection index: the name, category,
 one-line description, detection priority and minimum encoded size of each type.
-The shape is stable and intended for scripts.`,
+The shape is stable and intended for scripts.
+
+Use --category to filter by one of the well-known category names:
+  transaction, ledger, history, overlay, consensus, soroban,
+  state-archival, ledger-entry, primitive`,
 		Example: `  lens types
-  lens types --json | jq '.[] | select(.category == "overlay") | .name'`,
+  lens types --json | jq '.[] | select(.category == "overlay") | .name'
+  lens types --category soroban
+  lens types --category transaction --json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if category != "" {
+				infos := lens.TypesByCategory(category)
+				if len(infos) == 0 {
+					return fmt.Errorf("no types found for category %q (known: transaction, ledger, history, overlay, consensus, soroban, state-archival, ledger-entry, primitive)", category)
+				}
+				if asJSON {
+					enc := json.NewEncoder(stdout)
+					enc.SetIndent("", "  ")
+					if err := enc.Encode(infos); err != nil {
+						return fmt.Errorf("encoding type index: %w", err)
+					}
+					return nil
+				}
+				names := make([]string, 0, len(infos))
+				for _, info := range infos {
+					names = append(names, info.Name)
+				}
+				_, err := fmt.Fprintln(stdout, strings.Join(names, "\n"))
+				return err
+			}
 			if asJSON {
 				enc := json.NewEncoder(stdout)
 				enc.SetIndent("", "  ")
@@ -839,6 +880,7 @@ The shape is stable and intended for scripts.`,
 	}
 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the introspection index as JSON")
+	cmd.Flags().StringVar(&category, "category", "", "filter to types in this category (e.g. soroban, transaction, overlay)")
 
 	return cmd
 }

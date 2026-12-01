@@ -49,7 +49,11 @@ func registerEnricher(t reflect.Type, fn Enricher) {
 
 func init() {
 	nodeHooks[reflect.TypeOf(xdr.LedgerFootprint{})] = decorateLedgerFootprint
+	nodeHooks[reflect.TypeOf(xdr.ConfigSettingEntry{})] = decorateConfigSettingEntry
 	registerDerivedNodeFields(reflect.TypeOf(xdr.LedgerFootprint{}), "Persistent", "Temporary", "Instance", "Other")
+	registerDerivedNodeFields(reflect.TypeOf(xdr.CreateContractArgs{}), "ContractID")
+	registerDerivedNodeFields(reflect.TypeOf(xdr.CreateContractArgsV2{}), "ContractID")
+	registerDerivedNodeFields(reflect.TypeOf(xdr.ContractIdPreimage{}), "ContractID")
 }
 
 // enrich looks up and applies the Enricher registered for rv's type.
@@ -196,6 +200,8 @@ var amountFields = map[string]bool{
 	"Selling":                         true,
 	"NewBaseFee":                      true,
 	"NewBaseReserve":                  true,
+	"AmountSold":                      true,
+	"AmountBought":                    true,
 }
 
 // enrichAmountField applies stroop formatting when a field is known to carry
