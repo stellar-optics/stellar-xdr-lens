@@ -34,10 +34,10 @@ func annotateSignerNode(n *Node, v any) {
 	if !ok {
 		return
 	}
-	label := hex.EncodeToString(func() []byte {
-		b, _ := s.Key.MarshalBinary()
-		return b
-	}())
+	var label string
+	if b, err := s.Key.MarshalBinary(); err == nil {
+		label = hex.EncodeToString(b)
+	}
 	if addr, err := s.Key.GetAddress(); err == nil && addr != "" {
 		label = addr
 	}

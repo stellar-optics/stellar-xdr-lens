@@ -789,15 +789,6 @@ func (t *TUITree) HandleKey(key string) {
 	}
 }
 
-func (t *TUITree) jumpToFirstMatch() {
-	if len(t.searchMatches) == 0 {
-		return
-	}
-	t.searchIndex = 0
-	t.cursor = t.searchMatches[0]
-	t.visibleScrollToCursor()
-}
-
 // Render returns the current screen display.
 func (t *TUITree) Render() string {
 	p := t.palette

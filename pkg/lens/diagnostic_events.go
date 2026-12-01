@@ -47,13 +47,13 @@ func FormatContractEvent(event *xdr.ContractEvent) string {
 	var sb strings.Builder
 
 	// Event type.
-	sb.WriteString(fmt.Sprintf("type=%s", event.Type.String()))
+	fmt.Fprintf(&sb, "type=%s", event.Type.String())
 
 	// Contract ID, if present.
 	if event.ContractId != nil {
 		str, err := strkey.Encode(strkey.VersionByteContract, (*event.ContractId)[:])
 		if err == nil && str != "" {
-			sb.WriteString(fmt.Sprintf(" contract=%s", str))
+			fmt.Fprintf(&sb, " contract=%s", str)
 		}
 	}
 
@@ -65,9 +65,9 @@ func FormatContractEvent(event *xdr.ContractEvent) string {
 			for _, t := range topics {
 				parts = append(parts, formatScVal(t))
 			}
-			sb.WriteString(fmt.Sprintf(" topics=[%s]", strings.Join(parts, ", ")))
+			fmt.Fprintf(&sb, " topics=[%s]", strings.Join(parts, ", "))
 		}
-		sb.WriteString(fmt.Sprintf(" data=%s", formatScVal(event.Body.V0.Data)))
+		fmt.Fprintf(&sb, " data=%s", formatScVal(event.Body.V0.Data))
 	}
 
 	return sb.String()
