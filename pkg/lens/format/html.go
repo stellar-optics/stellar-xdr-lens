@@ -290,7 +290,7 @@ func (f *HTMLFormatter) renderNode(b *strings.Builder, n *lens.Node, depth int) 
 		return
 	}
 
-	if len(n.Children) == 0 && n.Kind == lens.KindScalar {
+	if len(n.Children) == 0 && (n.Kind == lens.KindScalar || n.Kind == lens.KindBytes) {
 		b.WriteString("<div class=\"xdr-leaf\">\n")
 		b.WriteString(svgLeafIcon)
 		if n.Name != "" {
@@ -369,7 +369,7 @@ func isStellarAddress(s string) bool {
 		(len(s) == 69 && s[0] == 'M') {
 		for i := 0; i < len(s); i++ {
 			c := s[i]
-			if !((c >= 'A' && c <= 'Z') || (c >= '2' && c <= '7')) {
+			if (c < 'A' || c > 'Z') && (c < '2' || c > '7') {
 				return false
 			}
 		}
@@ -386,7 +386,7 @@ func isHexString(s string) bool {
 		}
 		for i := 0; i < len(hexPart); i++ {
 			c := hexPart[i]
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
 				return false
 			}
 		}
@@ -395,7 +395,7 @@ func isHexString(s string) bool {
 	if len(s) >= 8 && len(s)%2 == 0 {
 		for i := 0; i < len(s); i++ {
 			c := s[i]
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
 				return false
 			}
 		}

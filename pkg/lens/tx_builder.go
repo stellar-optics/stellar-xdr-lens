@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -102,6 +103,7 @@ type OperationSpec struct {
 	Signer          any    `json:"signer,omitempty"`
 	Function        string `json:"function,omitempty"`
 	ContractID      string `json:"contract_id,omitempty"`
+	Contract        string `json:"contract,omitempty"`
 	FunctionName    string `json:"function_name,omitempty"`
 	Args            []any  `json:"args,omitempty"`
 	Wasm            any    `json:"wasm,omitempty"`
@@ -112,6 +114,14 @@ type OperationSpec struct {
 	LedgerKey       any    `json:"ledger_key,omitempty"`
 	ExtendTo        any    `json:"extend_to,omitempty"`
 	Claimants       any    `json:"claimants,omitempty"`
+	PoolID          string `json:"pool_id,omitempty"`
+	MaxAmountA      any    `json:"max_amount_a,omitempty"`
+	MaxAmountB      any    `json:"max_amount_b,omitempty"`
+	MinPrice        any    `json:"min_price,omitempty"`
+	MaxPrice        any    `json:"max_price,omitempty"`
+	Shares          any    `json:"shares,omitempty"`
+	MinAmountA      any    `json:"min_amount_a,omitempty"`
+	MinAmountB      any    `json:"min_amount_b,omitempty"`
 }
 
 // BuildTransactionEnvelopeFromJSON parses JSON bytes and constructs a TransactionEnvelope.
@@ -249,7 +259,11 @@ func BuildTransaction(spec *TxSpec) (xdr.Transaction, error) {
 		return tx, err
 	}
 
-	ops, err := buildOperations(spec.Operations)
+	resolvedOps, err := resolveRelativeBumpTo(spec.Operations, seqNum)
+	if err != nil {
+		return tx, err
+	}
+	ops, err := buildOperations(resolvedOps)
 	if err != nil {
 		return tx, err
 	}
@@ -303,13 +317,20 @@ func BuildTransactionV0(spec *TxSpec) (xdr.TransactionV0, error) {
 			}
 		}
 	}
+	if err := ValidateTimeBounds(tb); err != nil {
+		return tx, err
+	}
 
 	memo, err := buildMemo(spec.Memo)
 	if err != nil {
 		return tx, err
 	}
 
-	ops, err := buildOperations(spec.Operations)
+	resolvedOps, err := resolveRelativeBumpTo(spec.Operations, seqNum)
+	if err != nil {
+		return tx, err
+	}
+	ops, err := buildOperations(resolvedOps)
 	if err != nil {
 		return tx, err
 	}
@@ -443,7 +464,7 @@ func buildPreconditions(spec *TxSpec) (xdr.Preconditions, error) {
 			}
 		}
 
-		return xdr.Preconditions{
+		preconds := xdr.Preconditions{
 			Type: xdr.PreconditionTypePrecondV2,
 			V2: &xdr.PreconditionsV2{
 				TimeBounds:      tb,
@@ -453,7 +474,11 @@ func buildPreconditions(spec *TxSpec) (xdr.Preconditions, error) {
 				MinSeqLedgerGap: minSeqLedgerGap,
 				ExtraSigners:    extraSigners,
 			},
-		}, nil
+		}
+		if err := ValidatePreconditions(&preconds); err != nil {
+			return xdr.Preconditions{}, err
+		}
+		return preconds, nil
 	}
 
 	if spec.TimeBounds != nil {
@@ -462,13 +487,17 @@ func buildPreconditions(spec *TxSpec) (xdr.Preconditions, error) {
 		if err1 != nil || err2 != nil {
 			return xdr.Preconditions{}, fmt.Errorf("timebounds: %w", errors.Join(err1, err2))
 		}
-		return xdr.Preconditions{
+		preconds := xdr.Preconditions{
 			Type: xdr.PreconditionTypePrecondTime,
 			TimeBounds: &xdr.TimeBounds{
 				MinTime: xdr.TimePoint(minTime),
 				MaxTime: xdr.TimePoint(maxTime),
 			},
-		}, nil
+		}
+		if err := ValidatePreconditions(&preconds); err != nil {
+			return xdr.Preconditions{}, err
+		}
+		return preconds, nil
 	}
 
 	return xdr.Preconditions{Type: xdr.PreconditionTypePrecondNone}, nil
@@ -546,6 +575,39 @@ func buildMemo(memoInput any) (xdr.Memo, error) {
 	}
 }
 
+// resolveRelativeBumpTo rewrites any bump_sequence operation whose bump_to is a
+// relative "+N" string into an absolute sequence number by adding N to baseSeq.
+func resolveRelativeBumpTo(ops []OperationSpec, baseSeq int64) ([]OperationSpec, error) {
+	out := make([]OperationSpec, len(ops))
+	copy(out, ops)
+	for i, op := range out {
+		if strings.ToLower(strings.TrimSpace(op.Type)) != "bump_sequence" {
+			continue
+		}
+		s, ok := op.BumpTo.(string)
+		if !ok {
+			continue
+		}
+		s = strings.TrimSpace(s)
+		if !strings.HasPrefix(s, "+") {
+			continue
+		}
+		delta, err := strconv.ParseInt(s[1:], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%w: bump_sequence relative bump_to %q: %w", ErrInvalidTxSpec, op.BumpTo, err)
+		}
+		if delta < 0 {
+			return nil, fmt.Errorf("%w: bump_sequence relative bump_to %q: delta must not be negative", ErrInvalidTxSpec, op.BumpTo)
+		}
+		newSeq := baseSeq + delta
+		if newSeq < baseSeq {
+			return nil, fmt.Errorf("%w: bump_sequence relative offset overflows sequence number", ErrInvalidTxSpec)
+		}
+		out[i].BumpTo = newSeq
+	}
+	return out, nil
+}
+
 func buildOperations(ops []OperationSpec) ([]xdr.Operation, error) {
 	res := make([]xdr.Operation, len(ops))
 	for i, op := range ops {
@@ -573,25 +635,17 @@ func buildOperation(op OperationSpec) (xdr.Operation, error) {
 	typ := strings.ToLower(strings.TrimSpace(op.Type))
 	switch typ {
 	case "payment":
-		dest, err := CoerceMuxedAccount(op.Destination)
+		paymentOp, err := buildPaymentOp(map[string]any{
+			"destination": op.Destination,
+			"amount":      op.Amount,
+			"asset":       op.Asset,
+		})
 		if err != nil {
-			return operation, fmt.Errorf("payment destination: %w", err)
-		}
-		ast, err := CoerceAsset(op.Asset)
-		if err != nil {
-			ast = xdr.Asset{Type: xdr.AssetTypeAssetTypeNative}
-		}
-		amt, err := CoerceAmount(op.Amount)
-		if err != nil {
-			return operation, fmt.Errorf("payment amount: %w", err)
+			return operation, err
 		}
 		operation.Body = xdr.OperationBody{
-			Type: xdr.OperationTypePayment,
-			PaymentOp: &xdr.PaymentOp{
-				Destination: dest,
-				Asset:       ast,
-				Amount:      xdr.Int64(amt),
-			},
+			Type:      xdr.OperationTypePayment,
+			PaymentOp: paymentOp,
 		}
 		return operation, nil
 
@@ -758,37 +812,97 @@ func buildOperation(op OperationSpec) (xdr.Operation, error) {
 		}
 		return operation, nil
 
-	case "invoke_host_function":
-		var hostFn xdr.HostFunction
-		fnType := strings.ToLower(strings.TrimSpace(op.Function))
-		if fnType == "" || fnType == "invoke_contract" {
-			addrScVal, err := ParseScVal(op.ContractID)
-			if err != nil {
-				return operation, fmt.Errorf("invoke_contract contract_id: %w", err)
-			}
-			scAddress := *addrScVal.Address
-			sym := xdr.ScSymbol(op.FunctionName)
-			args := make([]xdr.ScVal, len(op.Args))
-			for idx, arg := range op.Args {
-				scArg, err := ParseScVal(arg)
-				if err != nil {
-					return operation, fmt.Errorf("invoke_contract arg [%d]: %w", idx, err)
-				}
-				args[idx] = scArg
-			}
-			hostFn = xdr.HostFunction{
-				Type: xdr.HostFunctionTypeHostFunctionTypeInvokeContract,
-				InvokeContract: &xdr.InvokeContractArgs{
-					ContractAddress: scAddress,
-					FunctionName:    sym,
-					Args:            args,
-				},
-			}
+	case "extend_footprint_ttl":
+		extendTo, err := CoerceUint32(op.ExtendTo)
+		if err != nil {
+			return operation, fmt.Errorf("extend_footprint_ttl extend_to: %w", err)
+		}
+		if extendTo == 0 {
+			return operation, fmt.Errorf("%w: extend_footprint_ttl extend_to must be a positive uint32", ErrInvalidTxSpec)
 		}
 		operation.Body = xdr.OperationBody{
-			Type: xdr.OperationTypeInvokeHostFunction,
-			InvokeHostFunctionOp: &xdr.InvokeHostFunctionOp{
-				HostFunction: hostFn,
+			Type:                 xdr.OperationTypeExtendFootprintTtl,
+			ExtendFootprintTtlOp: &xdr.ExtendFootprintTtlOp{ExtendTo: xdr.Uint32(extendTo)},
+		}
+		return operation, nil
+
+	case "restore_footprint":
+		operation.Body = xdr.OperationBody{
+			Type:               xdr.OperationTypeRestoreFootprint,
+			RestoreFootprintOp: &xdr.RestoreFootprintOp{},
+		}
+		return operation, nil
+
+	case "invoke_host_function", "invoke_contract":
+		hostOp, err := buildInvokeHostFunctionOp(op.invokeHostFunctionSpec(typ))
+		if err != nil {
+			return operation, err
+		}
+		operation.Body = xdr.OperationBody{
+			Type:                 xdr.OperationTypeInvokeHostFunction,
+			InvokeHostFunctionOp: hostOp,
+		}
+		return operation, nil
+
+	case "liquidity_pool_deposit":
+		poolHash, err := CoerceHash(op.PoolID)
+		if err != nil {
+			return operation, fmt.Errorf("liquidity_pool_deposit pool_id: %w", err)
+		}
+		poolID := xdr.PoolId(poolHash)
+		maxAmtA, err := CoerceAmount(op.MaxAmountA)
+		if err != nil {
+			return operation, fmt.Errorf("liquidity_pool_deposit max_amount_a: %w", err)
+		}
+		maxAmtB, err := CoerceAmount(op.MaxAmountB)
+		if err != nil {
+			return operation, fmt.Errorf("liquidity_pool_deposit max_amount_b: %w", err)
+		}
+		minPrice, err := CoercePrice(op.MinPrice)
+		if err != nil {
+			return operation, fmt.Errorf("liquidity_pool_deposit min_price: %w", err)
+		}
+		maxPrice, err := CoercePrice(op.MaxPrice)
+		if err != nil {
+			return operation, fmt.Errorf("liquidity_pool_deposit max_price: %w", err)
+		}
+		operation.Body = xdr.OperationBody{
+			Type: xdr.OperationTypeLiquidityPoolDeposit,
+			LiquidityPoolDepositOp: &xdr.LiquidityPoolDepositOp{
+				LiquidityPoolId: poolID,
+				MaxAmountA:      xdr.Int64(maxAmtA),
+				MaxAmountB:      xdr.Int64(maxAmtB),
+				MinPrice:        minPrice,
+				MaxPrice:        maxPrice,
+			},
+		}
+		return operation, nil
+
+	case "liquidity_pool_withdraw":
+		poolHash, err := CoerceHash(op.PoolID)
+		if err != nil {
+			return operation, fmt.Errorf("liquidity_pool_withdraw pool_id: %w", err)
+		}
+		poolID := xdr.PoolId(poolHash)
+		shares, err := CoerceAmount(op.Shares)
+		if err != nil {
+			return operation, fmt.Errorf("liquidity_pool_withdraw shares: %w", err)
+		}
+		minAmtA, err := CoerceAmount(op.MinAmountA)
+		if err != nil {
+			return operation, fmt.Errorf("liquidity_pool_withdraw min_amount_a: %w", err)
+		}
+		minAmtB, err := CoerceAmount(op.MinAmountB)
+		if err != nil {
+			return operation, fmt.Errorf("liquidity_pool_withdraw min_amount_b: %w", err)
+		}
+		operation.Body = xdr.OperationBody{
+			Type: xdr.OperationTypeLiquidityPoolWithdraw,
+			LiquidityPoolWithdrawOp: &xdr.LiquidityPoolWithdrawOp{
+				LiquidityPoolId: poolID,
+				Amount:          xdr.Int64(shares),
+				MinAmountA:      xdr.Int64(minAmtA),
+				MinAmountB:      xdr.Int64(minAmtB),
 			},
 		}
 		return operation, nil
@@ -812,6 +926,318 @@ func buildOperation(op OperationSpec) (xdr.Operation, error) {
 	default:
 		return operation, fmt.Errorf("%w: unsupported operation type %q", ErrInvalidTxSpec, op.Type)
 	}
+}
+
+// invokeHostFunctionSpec normalises an OperationSpec into the map shape accepted by
+// buildInvokeHostFunctionOp. The "invoke_contract" operation type treats 'function' as the
+// contract function name, while "invoke_host_function" treats it as the host function discriminant.
+func (op OperationSpec) invokeHostFunctionSpec(typ string) map[string]any {
+	spec := make(map[string]any)
+	if typ == "invoke_contract" {
+		spec["contract"] = firstNonEmpty(op.Contract, op.ContractID)
+		spec["function_name"] = firstNonEmpty(op.FunctionName, op.Function)
+	} else {
+		if op.Function != "" {
+			spec["host_function_type"] = op.Function
+		}
+		spec["contract"] = firstNonEmpty(op.ContractID, op.Contract)
+		spec["function_name"] = op.FunctionName
+	}
+	if len(op.Args) > 0 {
+		spec["args"] = op.Args
+	}
+	if len(op.Auth) > 0 {
+		spec["auth"] = op.Auth
+	}
+	return spec
+}
+
+// buildInvokeHostFunctionOp assembles an InvokeHostFunctionOp from a simplified operation map.
+//
+// Accepted keys:
+//   - function / host_function_type: host function discriminant (defaults to invoke_contract)
+//   - contract / contract_id: C... contract address to invoke
+//   - function_name / function: contract function symbol
+//   - args: array of ScVal literals
+//   - auth: array of SorobanAuthorizationEntry specifications
+func buildInvokeHostFunctionOp(spec map[string]any) (*xdr.InvokeHostFunctionOp, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("%w: invoke_host_function requires an operation object", ErrInvalidTxSpec)
+	}
+
+	hostType := strings.ToLower(strings.TrimSpace(firstStringValue(spec, "host_function_type", "function_type")))
+	if hostType == "" {
+		if candidate := strings.ToLower(strings.TrimSpace(firstStringValue(spec, "function"))); isHostFunctionType(candidate) {
+			hostType = candidate
+		} else {
+			hostType = "invoke_contract"
+		}
+	}
+
+	var hostFn xdr.HostFunction
+	switch hostType {
+	case "invoke_contract":
+		args, err := buildInvokeContractArgs(spec)
+		if err != nil {
+			return nil, err
+		}
+		hostFn = xdr.HostFunction{
+			Type:           xdr.HostFunctionTypeHostFunctionTypeInvokeContract,
+			InvokeContract: args,
+		}
+	default:
+		return nil, fmt.Errorf("%w: unsupported host function type %q (supported: invoke_contract)", ErrInvalidTxSpec, hostType)
+	}
+
+	auth, err := buildSorobanAuthEntries(spec["auth"])
+	if err != nil {
+		return nil, err
+	}
+
+	return &xdr.InvokeHostFunctionOp{HostFunction: hostFn, Auth: auth}, nil
+}
+
+func isHostFunctionType(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "invoke_contract", "create_contract", "create_contract_v2", "upload_wasm":
+		return true
+	}
+	return false
+}
+
+func buildInvokeContractArgs(spec map[string]any) (*xdr.InvokeContractArgs, error) {
+	contractVal := firstPresent(spec, "contract", "contract_id", "contractId")
+	if contractVal == nil {
+		return nil, fmt.Errorf("%w: invoke_contract requires a 'contract' or 'contract_id' address", ErrInvalidTxSpec)
+	}
+	addr, err := ParseScAddress(contractVal)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invoke_contract contract: %w", ErrInvalidTxSpec, err)
+	}
+	if addr.Type != xdr.ScAddressTypeScAddressTypeContract {
+		return nil, fmt.Errorf("%w: invoke_contract 'contract' must be a C... contract address", ErrInvalidTxSpec)
+	}
+
+	name := contractFunctionName(spec)
+	if name == "" {
+		return nil, fmt.Errorf("%w: invoke_contract requires a 'function' name", ErrInvalidTxSpec)
+	}
+	if len(name) > 32 {
+		return nil, fmt.Errorf("%w: invoke_contract function %q exceeds the 32 character ScSymbol limit", ErrInvalidTxSpec, name)
+	}
+
+	args := make([]xdr.ScVal, 0)
+	if rawArgs, ok := spec["args"]; ok && rawArgs != nil {
+		items, ok := rawArgs.([]any)
+		if !ok {
+			return nil, fmt.Errorf("%w: invoke_contract 'args' must be an array, got %T", ErrInvalidTxSpec, rawArgs)
+		}
+		args = make([]xdr.ScVal, len(items))
+		for i, item := range items {
+			scVal, err := BuildScVal(item)
+			if err != nil {
+				return nil, fmt.Errorf("%w: invoke_contract arg [%d]: %w", ErrInvalidTxSpec, i, err)
+			}
+			args[i] = scVal
+		}
+	}
+
+	return &xdr.InvokeContractArgs{
+		ContractAddress: addr,
+		FunctionName:    xdr.ScSymbol(name),
+		Args:            args,
+	}, nil
+}
+
+// contractFunctionName resolves the contract function symbol, ignoring a 'function'
+// value that actually names a host function discriminant.
+func contractFunctionName(spec map[string]any) string {
+	if name := strings.TrimSpace(firstStringValue(spec, "function_name", "functionName")); name != "" {
+		return name
+	}
+	name := strings.TrimSpace(firstStringValue(spec, "function", "name"))
+	if isHostFunctionType(name) {
+		return ""
+	}
+	return name
+}
+
+func buildSorobanAuthEntries(raw any) ([]xdr.SorobanAuthorizationEntry, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: invoke_host_function 'auth' must be an array, got %T", ErrInvalidTxSpec, raw)
+	}
+	entries := make([]xdr.SorobanAuthorizationEntry, len(items))
+	for i, item := range items {
+		switch v := item.(type) {
+		case xdr.SorobanAuthorizationEntry:
+			entries[i] = v
+		case *xdr.SorobanAuthorizationEntry:
+			if v == nil {
+				return nil, fmt.Errorf("%w: auth entry [%d] is nil", ErrInvalidTxSpec, i)
+			}
+			entries[i] = *v
+		case map[string]any:
+			entry, err := BuildSorobanAuthorizationEntry(v)
+			if err != nil {
+				return nil, fmt.Errorf("auth entry [%d]: %w", i, err)
+			}
+			entries[i] = *entry
+		default:
+			return nil, fmt.Errorf("%w: auth entry [%d] must be an object, got %T", ErrInvalidTxSpec, i, item)
+		}
+	}
+	return entries, nil
+}
+
+// BuildSorobanAuthorizationEntry constructs a SorobanAuthorizationEntry from a simplified map.
+// The map holds "credentials" (see BuildSorobanCredentials) and "root_invocation"; omitted
+// credentials default to source-account credentials.
+func BuildSorobanAuthorizationEntry(spec map[string]any) (*xdr.SorobanAuthorizationEntry, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("%w: authorization entry must be an object", ErrInvalidTxSpec)
+	}
+
+	creds, err := buildEntryCredentials(firstPresent(spec, "credentials", "Credentials"))
+	if err != nil {
+		return nil, fmt.Errorf("%w: credentials: %w", ErrInvalidTxSpec, err)
+	}
+
+	invocation := firstPresent(spec, "root_invocation", "rootInvocation", "invocation")
+	if invocation == nil {
+		return nil, fmt.Errorf("%w: authorization entry requires 'root_invocation'", ErrInvalidTxSpec)
+	}
+	root, err := buildSorobanAuthorizedInvocation(invocation)
+	if err != nil {
+		return nil, fmt.Errorf("root_invocation: %w", err)
+	}
+
+	return &xdr.SorobanAuthorizationEntry{Credentials: *creds, RootInvocation: *root}, nil
+}
+
+func buildEntryCredentials(raw any) (*xdr.SorobanCredentials, error) {
+	switch v := raw.(type) {
+	case nil:
+		return &xdr.SorobanCredentials{Type: xdr.SorobanCredentialsTypeSorobanCredentialsSourceAccount}, nil
+	case string:
+		return BuildSorobanCredentials(map[string]any{"type": v})
+	case map[string]any:
+		return BuildSorobanCredentials(v)
+	case xdr.SorobanCredentials:
+		return &v, nil
+	case *xdr.SorobanCredentials:
+		if v == nil {
+			return nil, fmt.Errorf("%w: nil *xdr.SorobanCredentials", ErrInvalidTxSpec)
+		}
+		return v, nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported credentials representation %T", ErrInvalidTxSpec, raw)
+	}
+}
+
+func buildSorobanAuthorizedInvocation(raw any) (*xdr.SorobanAuthorizedInvocation, error) {
+	spec, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: invocation must be an object, got %T", ErrInvalidTxSpec, raw)
+	}
+
+	args, err := buildInvokeContractArgs(spec)
+	if err != nil {
+		return nil, err
+	}
+
+	var subSpecs []any
+	if rawSubs := firstPresent(spec, "sub_invocations", "subInvocations"); rawSubs != nil {
+		items, ok := rawSubs.([]any)
+		if !ok {
+			return nil, fmt.Errorf("%w: 'sub_invocations' must be an array, got %T", ErrInvalidTxSpec, rawSubs)
+		}
+		subSpecs = items
+	}
+
+	subs := make([]xdr.SorobanAuthorizedInvocation, len(subSpecs))
+	for i, sub := range subSpecs {
+		built, err := buildSorobanAuthorizedInvocation(sub)
+		if err != nil {
+			return nil, fmt.Errorf("sub_invocation [%d]: %w", i, err)
+		}
+		subs[i] = *built
+	}
+
+	return &xdr.SorobanAuthorizedInvocation{
+		Function: xdr.SorobanAuthorizedFunction{
+			Type:       xdr.SorobanAuthorizedFunctionTypeSorobanAuthorizedFunctionTypeContractFn,
+			ContractFn: args,
+		},
+		SubInvocations: subs,
+	}, nil
+}
+
+// firstNonEmpty returns the first value that is not blank.
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// buildPaymentOp builds an xdr.PaymentOp from the intuitive JSON template
+// `lens encode` accepts:
+//
+//	{"type": "payment", "destination": "G...", "amount": "10.5",
+//	 "asset": {"code": "USDC", "issuer": "G..."}}
+//
+// The destination is a G... account or an M... muxed address. The amount
+// accepts a human decimal ("10.5" becomes 105000000 stroops) as well as an
+// integer stroop count. The asset is "native" or a code/issuer object and
+// defaults to native when omitted. An asset that cannot be parsed is an error
+// rather than a silent fall back to native, so a typo in an issuer cannot
+// change the meaning of the operation.
+func buildPaymentOp(spec map[string]any) (*xdr.PaymentOp, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("%w: payment operation requires 'destination'", ErrInvalidTxSpec)
+	}
+
+	destination := spec["destination"]
+	if destination == nil {
+		return nil, fmt.Errorf("%w: payment operation requires 'destination'", ErrInvalidTxSpec)
+	}
+	if text, ok := destination.(string); ok && strings.TrimSpace(text) == "" {
+		return nil, fmt.Errorf("%w: payment operation requires 'destination'", ErrInvalidTxSpec)
+	}
+	dest, err := CoerceMuxedAccount(destination)
+	if err != nil {
+		return nil, fmt.Errorf("payment destination: %w", err)
+	}
+
+	amount := spec["amount"]
+	if amount == nil {
+		return nil, fmt.Errorf("%w: payment operation requires 'amount'", ErrInvalidTxSpec)
+	}
+	stroops, err := CoerceAmount(amount)
+	if err != nil {
+		return nil, fmt.Errorf("payment amount: %w", err)
+	}
+
+	asset := xdr.Asset{Type: xdr.AssetTypeAssetTypeNative}
+	if raw, ok := spec["asset"]; ok && raw != nil {
+		parsed, err := CoerceAsset(raw)
+		if err != nil {
+			return nil, fmt.Errorf("payment asset: %w", err)
+		}
+		asset = parsed
+	}
+
+	return &xdr.PaymentOp{
+		Destination: dest,
+		Asset:       asset,
+		Amount:      xdr.Int64(stroops),
+	}, nil
 }
 
 func buildSignatures(specs []SignatureSpec) ([]xdr.DecoratedSignature, error) {

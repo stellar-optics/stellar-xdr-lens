@@ -179,6 +179,13 @@ balance locks: two base reserves for the entry plus one per claimant, at
 0.5 XLM each. This distinguishes a missing creator trustline from a claimant
 who cannot receive the asset, and it is computed entirely from the envelope.
 
+`payment` failures get a context line too. It names the destination, asset,
+issuer and amount, and the step that unblocks the payment: `CreateAccount` for a
+missing destination, `ChangeTrust` for a missing trustline, `SetTrustLineFlagsOp`
+for an unauthorized one. `clawback` and `clawback_claimable_balance` failures
+point at the issuer's `AUTH_CLAWBACK_ENABLED_FLAG`, which has to be in place
+before the trustline or claimable balance is created.
+
 The same detail appears as `context` in `--json` output and in the Markdown
 result cell, and it is resolved entirely from the decoded envelope — no network
 call is made.
@@ -387,8 +394,10 @@ $ lens decode -i --file envelope.xdr
 # or use the dedicated command:
 $ lens explore --file envelope.xdr
 
-# Contract spec-aware ScVal decoding from contract WASM or spec XDR (see docs/guides/soroban_specs.md)
+# Contract spec-aware ScVal decoding from contract WASM, spec JSON or spec XDR (see docs/guides/soroban_specs.md)
 $ lens decode --spec contract.wasm --file invocation.xdr
+$ stellar contract info interface --wasm contract.wasm --output json > contract.json
+$ lens decode --spec contract.json --type ScVal "$SCVAL"
 ```
 
 #### Batch decoding
