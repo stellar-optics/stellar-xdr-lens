@@ -567,7 +567,6 @@ func isLedgerEntryStruct(a, b *Node) bool {
 	return a.TypeName == "LedgerEntry" && b.TypeName == "LedgerEntry"
 }
 
-
 // diffLedgerEntryTransition classifies the state transition between two LedgerEntries
 // and adds a high-level transition header change before delegating to normal struct diff.
 func diffLedgerEntryTransition(a, b *Node, path string, out *[]Change, options DiffOptions) {
