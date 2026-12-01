@@ -27,27 +27,6 @@ type treeRow struct {
 // It supports keyboard navigation, expansion and an incremental search bar that
 // filters the tree to matching nodes and their ancestors.
 type TUITree struct {
-	valueType     string
-	root          *lens.Node
-	expandedState map[*lens.Node]bool
-	rows          []*treeRow
-	cursor        int
-	scrollOffset  int
-	height        int
-	width         int
-	filter        string
-	matches       []*lens.Node
-	matchSet      map[*lens.Node]bool
-	visible       map[*lens.Node]bool
-	matchIdx      int
-	searchMode    bool
-	savedExpanded map[*lens.Node]bool
-	savedCursor   *lens.Node
-	palette       format.Palette
-	in            io.Reader
-	out           io.Writer
-	quit          bool
-	statusMsg     string
 	valueType        string
 	root             *lens.Node
 	expandedState    map[*lens.Node]bool
@@ -57,7 +36,18 @@ type TUITree struct {
 	height           int
 	width            int
 	filter           string
+	matches          []*lens.Node
+	matchSet         map[*lens.Node]bool
+	visible          map[*lens.Node]bool
+	matchIdx         int
 	searchMode       bool
+	savedExpanded    map[*lens.Node]bool
+	savedCursor      *lens.Node
+	palette          format.Palette
+	in               io.Reader
+	out              io.Writer
+	quit             bool
+	statusMsg        string
 	searchBuffer     string
 	searchQuery      string
 	searchMatches    []int
@@ -66,11 +56,6 @@ type TUITree struct {
 	helpVisible      bool
 	showInspector    bool
 	inspectorVisible bool
-	palette          format.Palette
-	in               io.Reader
-	out              io.Writer
-	quit             bool
-	statusMsg        string
 }
 
 // NewTUITree initializes an interactive tree explorer for value.
@@ -629,7 +614,6 @@ func (t *TUITree) StartSearch() {
 func (t *TUITree) EnterSearch() { t.StartSearch() }
 
 // BeginSearch is an alias for StartSearch.
-func (t *TUITree) BeginSearch() { t.StartSearch() }
 
 // CancelSearch exits interactive search input mode without changing results.
 func (t *TUITree) CancelSearch() {
@@ -651,25 +635,6 @@ func (t *TUITree) ClearSearch() {
 }
 
 // NextMatch moves the cursor to the next search match (wrapping).
-func (t *TUITree) NextMatch() {
-	if len(t.searchMatches) == 0 {
-		if t.searchQuery != "" {
-			t.rebuildRows()
-		}
-		if len(t.searchMatches) == 0 {
-			return
-		}
-	}
-	t.searchIndex++
-	if t.searchIndex >= len(t.searchMatches) {
-		t.searchIndex = 0
-	}
-	t.cursor = t.searchMatches[t.searchIndex]
-	t.visibleScrollToCursor()
-	if t.searchQuery != "" {
-		t.statusMsg = fmt.Sprintf("Search: %q (%d/%d)", t.searchQuery, t.searchIndex+1, len(t.searchMatches))
-	}
-}
 
 // NextSearchMatch is an alias for NextMatch.
 func (t *TUITree) NextSearchMatch() { t.NextMatch() }
@@ -678,25 +643,6 @@ func (t *TUITree) NextSearchMatch() { t.NextMatch() }
 func (t *TUITree) NextResult() { t.NextMatch() }
 
 // PrevMatch moves the cursor to the previous search match (wrapping).
-func (t *TUITree) PrevMatch() {
-	if len(t.searchMatches) == 0 {
-		if t.searchQuery != "" {
-			t.rebuildRows()
-		}
-		if len(t.searchMatches) == 0 {
-			return
-		}
-	}
-	t.searchIndex--
-	if t.searchIndex < 0 {
-		t.searchIndex = len(t.searchMatches) - 1
-	}
-	t.cursor = t.searchMatches[t.searchIndex]
-	t.visibleScrollToCursor()
-	if t.searchQuery != "" {
-		t.statusMsg = fmt.Sprintf("Search: %q (%d/%d)", t.searchQuery, t.searchIndex+1, len(t.searchMatches))
-	}
-}
 
 // PrevSearchMatch is an alias for PrevMatch.
 func (t *TUITree) PrevSearchMatch() { t.PrevMatch() }
@@ -793,46 +739,6 @@ func (t *TUITree) visibleScrollToCursor() {
 
 // HandleKey processes a single user key stroke.
 func (t *TUITree) HandleKey(key string) {
-	// Interactive search input mode.
-	if t.searchMode {
-		t.statusMsg = ""
-		switch key {
-		case "enter":
-			t.SetSearch(t.searchBuffer)
-			return
-		case "esc":
-			t.CancelSearch()
-			t.ClearSearch()
-			return
-		case "backspace":
-			if len(t.searchBuffer) > 0 {
-				t.searchBuffer = t.searchBuffer[:len(t.searchBuffer)-1]
-			}
-			t.searchQuery = t.searchBuffer
-			t.filter = t.searchBuffer
-			t.searchIndex = 0
-			t.rebuildRows()
-			if len(t.searchMatches) > 0 {
-				t.jumpToFirstMatch()
-			}
-			t.statusMsg = "Search: " + t.searchBuffer
-			return
-		default:
-			if len(key) == 1 {
-				t.searchBuffer += key
-				t.searchQuery = t.searchBuffer
-				t.filter = t.searchBuffer
-				t.searchIndex = 0
-				t.rebuildRows()
-				if len(t.searchMatches) > 0 {
-					t.jumpToFirstMatch()
-				}
-				t.statusMsg = fmt.Sprintf("Search: %s (%d matches)", t.searchBuffer, len(t.searchMatches))
-				return
-			}
-		}
-		return
-	}
 
 	t.statusMsg = ""
 
@@ -866,8 +772,6 @@ func (t *TUITree) HandleKey(key string) {
 		t.ToggleHelp()
 	case "i", "v":
 		t.ToggleInspector()
-	case "/":
-		t.StartSearch()
 	case "q", "ctrl+c":
 		t.quit = true
 	case "esc":
@@ -999,8 +903,8 @@ func (t *TUITree) Render() string {
 		fmt.Fprintf(&b, "%s[n/N: next/prev match (%s/%d) | Esc: clear search | ↑/↓/j/k: nav | q: quit]%s\n",
 			p.Dim, position, len(t.matches), p.Reset)
 	} else {
-		b.WriteString(p.Dim + "[↑/↓/j/k: nav | Enter/Space: toggle | e: expand all | c: collapse all | /: search | q: quit]" + p.Reset + "\n")
-	b.WriteString(p.Dim + "[↑/↓/j/k: nav | Enter/Space: toggle | e: expand all | c: collapse all | /: search | n/N: matches | ?: help | i/v: inspector | q: quit]" + p.Reset + "\n")
+		b.WriteString(p.Dim + "[↑/↓/j/k: nav | Enter/Space: toggle | e: expand all | c: collapse all | /: search | n/N: matches | ?: help | i/v: inspector | q: quit]" + p.Reset + "\n")
+	}
 
 	if t.showInspector {
 		b.WriteString(p.Dim + "--- Inspector ---" + p.Reset + "\n")

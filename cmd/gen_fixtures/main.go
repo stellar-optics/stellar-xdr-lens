@@ -1,3 +1,4 @@
+//go:build ignore
 // +build ignore
 
 package main
@@ -91,8 +92,8 @@ func main() {
 				Issuer:    issuerID,
 			},
 		},
-		AmountSold: 50_000_000,
-		AssetBought: xdr.Asset{Type: xdr.AssetTypeAssetTypeNative},
+		AmountSold:   50_000_000,
+		AssetBought:  xdr.Asset{Type: xdr.AssetTypeAssetTypeNative},
 		AmountBought: 75_000_000,
 	}
 	write("claim_offer_atom", marshalB64(claimAtom))

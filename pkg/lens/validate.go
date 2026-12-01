@@ -592,9 +592,6 @@ func validateOperationDetails(val any, path string) error {
 		if n, err := CoerceAmount(amtVal); err != nil || n <= 0 {
 			return newValidationFieldError(joinPath(path, "amount"), "positive decimal string", amtVal, "")
 		}
-		if _, err := CoerceAmount(amount); err != nil {
-			return fmt.Errorf("payment amount: %w", err)
-		}
 		if asset, ok := m["asset"]; ok && asset != nil {
 			if _, err := CoerceAsset(asset); err != nil {
 				return fmt.Errorf("payment asset: %w", err)
@@ -691,6 +688,14 @@ func validateOperationDetails(val any, path string) error {
 		if err := requireField("asset"); err != nil {
 			return err
 		}
+	case "extend_footprint_ttl":
+		if _, ok := m["extend_to"]; !ok {
+			if _, ok := m["extendTo"]; !ok {
+				return fmt.Errorf("extend_footprint_ttl operation requires 'extend_to'")
+			}
+		}
+	case "restore_footprint":
+		// no required fields
 	case "invoke_host_function":
 		// Can have invoke_contract, create_contract, or upload_wasm
 	case "invoke_contract":

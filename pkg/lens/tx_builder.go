@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -256,7 +257,11 @@ func BuildTransaction(spec *TxSpec) (xdr.Transaction, error) {
 		return tx, err
 	}
 
-	ops, err := buildOperations(spec.Operations)
+	resolvedOps, err := resolveRelativeBumpTo(spec.Operations, seqNum)
+	if err != nil {
+		return tx, err
+	}
+	ops, err := buildOperations(resolvedOps)
 	if err != nil {
 		return tx, err
 	}
@@ -319,7 +324,11 @@ func BuildTransactionV0(spec *TxSpec) (xdr.TransactionV0, error) {
 		return tx, err
 	}
 
-	ops, err := buildOperations(spec.Operations)
+	resolvedOps, err := resolveRelativeBumpTo(spec.Operations, seqNum)
+	if err != nil {
+		return tx, err
+	}
+	ops, err := buildOperations(resolvedOps)
 	if err != nil {
 		return tx, err
 	}
@@ -564,6 +573,39 @@ func buildMemo(memoInput any) (xdr.Memo, error) {
 	}
 }
 
+// resolveRelativeBumpTo rewrites any bump_sequence operation whose bump_to is a
+// relative "+N" string into an absolute sequence number by adding N to baseSeq.
+func resolveRelativeBumpTo(ops []OperationSpec, baseSeq int64) ([]OperationSpec, error) {
+	out := make([]OperationSpec, len(ops))
+	copy(out, ops)
+	for i, op := range out {
+		if strings.ToLower(strings.TrimSpace(op.Type)) != "bump_sequence" {
+			continue
+		}
+		s, ok := op.BumpTo.(string)
+		if !ok {
+			continue
+		}
+		s = strings.TrimSpace(s)
+		if !strings.HasPrefix(s, "+") {
+			continue
+		}
+		delta, err := strconv.ParseInt(s[1:], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%w: bump_sequence relative bump_to %q: %w", ErrInvalidTxSpec, op.BumpTo, err)
+		}
+		if delta < 0 {
+			return nil, fmt.Errorf("%w: bump_sequence relative bump_to %q: delta must not be negative", ErrInvalidTxSpec, op.BumpTo)
+		}
+		newSeq := baseSeq + delta
+		if newSeq < baseSeq {
+			return nil, fmt.Errorf("%w: bump_sequence relative offset overflows sequence number", ErrInvalidTxSpec)
+		}
+		out[i].BumpTo = newSeq
+	}
+	return out, nil
+}
+
 func buildOperations(ops []OperationSpec) ([]xdr.Operation, error) {
 	res := make([]xdr.Operation, len(ops))
 	for i, op := range ops {
@@ -765,6 +807,27 @@ func buildOperation(op OperationSpec) (xdr.Operation, error) {
 				Price:   price,
 				OfferId: xdr.Int64(offerID),
 			},
+		}
+		return operation, nil
+
+	case "extend_footprint_ttl":
+		extendTo, err := CoerceUint32(op.ExtendTo)
+		if err != nil {
+			return operation, fmt.Errorf("extend_footprint_ttl extend_to: %w", err)
+		}
+		if extendTo == 0 {
+			return operation, fmt.Errorf("%w: extend_footprint_ttl extend_to must be a positive uint32", ErrInvalidTxSpec)
+		}
+		operation.Body = xdr.OperationBody{
+			Type:                 xdr.OperationTypeExtendFootprintTtl,
+			ExtendFootprintTtlOp: &xdr.ExtendFootprintTtlOp{ExtendTo: xdr.Uint32(extendTo)},
+		}
+		return operation, nil
+
+	case "restore_footprint":
+		operation.Body = xdr.OperationBody{
+			Type:               xdr.OperationTypeRestoreFootprint,
+			RestoreFootprintOp: &xdr.RestoreFootprintOp{},
 		}
 		return operation, nil
 
@@ -1103,6 +1166,60 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// buildPaymentOp builds an xdr.PaymentOp from the intuitive JSON template
+// `lens encode` accepts:
+//
+//	{"type": "payment", "destination": "G...", "amount": "10.5",
+//	 "asset": {"code": "USDC", "issuer": "G..."}}
+//
+// The destination is a G... account or an M... muxed address. The amount
+// accepts a human decimal ("10.5" becomes 105000000 stroops) as well as an
+// integer stroop count. The asset is "native" or a code/issuer object and
+// defaults to native when omitted. An asset that cannot be parsed is an error
+// rather than a silent fall back to native, so a typo in an issuer cannot
+// change the meaning of the operation.
+func buildPaymentOp(spec map[string]any) (*xdr.PaymentOp, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("%w: payment operation requires 'destination'", ErrInvalidTxSpec)
+	}
+
+	destination := spec["destination"]
+	if destination == nil {
+		return nil, fmt.Errorf("%w: payment operation requires 'destination'", ErrInvalidTxSpec)
+	}
+	if text, ok := destination.(string); ok && strings.TrimSpace(text) == "" {
+		return nil, fmt.Errorf("%w: payment operation requires 'destination'", ErrInvalidTxSpec)
+	}
+	dest, err := CoerceMuxedAccount(destination)
+	if err != nil {
+		return nil, fmt.Errorf("payment destination: %w", err)
+	}
+
+	amount := spec["amount"]
+	if amount == nil {
+		return nil, fmt.Errorf("%w: payment operation requires 'amount'", ErrInvalidTxSpec)
+	}
+	stroops, err := CoerceAmount(amount)
+	if err != nil {
+		return nil, fmt.Errorf("payment amount: %w", err)
+	}
+
+	asset := xdr.Asset{Type: xdr.AssetTypeAssetTypeNative}
+	if raw, ok := spec["asset"]; ok && raw != nil {
+		parsed, err := CoerceAsset(raw)
+		if err != nil {
+			return nil, fmt.Errorf("payment asset: %w", err)
+		}
+		asset = parsed
+	}
+
+	return &xdr.PaymentOp{
+		Destination: dest,
+		Asset:       asset,
+		Amount:      xdr.Int64(stroops),
+	}, nil
 }
 
 func buildSignatures(specs []SignatureSpec) ([]xdr.DecoratedSignature, error) {

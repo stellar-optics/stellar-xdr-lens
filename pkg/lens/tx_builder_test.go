@@ -2,6 +2,7 @@ package lens
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -818,6 +819,256 @@ func TestBuildTransactionV0AndFeeBumpErrors(t *testing.T) {
 	}
 	if _, err := BuildTransactionEnvelope(s); err == nil {
 		t.Errorf("expected error on invalid signature hex")
+	}
+}
+
+func TestBuildExtendFootprintTtlOp(t *testing.T) {
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+
+	spec := &TxSpec{
+		SourceAccount: validAccount,
+		Fee:           500,
+		Sequence:      1,
+		Operations: []OperationSpec{
+			{
+				Type:     "extend_footprint_ttl",
+				ExtendTo: 100000,
+			},
+		},
+	}
+
+	env, err := BuildTransactionEnvelope(spec)
+	if err != nil {
+		t.Fatalf("failed to build extend_footprint_ttl envelope: %v", err)
+	}
+	if env.Type != xdr.EnvelopeTypeEnvelopeTypeTx {
+		t.Fatalf("expected V1 envelope, got %v", env.Type)
+	}
+	op := env.V1.Tx.Operations[0]
+	if op.Body.Type != xdr.OperationTypeExtendFootprintTtl {
+		t.Fatalf("expected ExtendFootprintTtl operation, got %v", op.Body.Type)
+	}
+	if op.Body.ExtendFootprintTtlOp == nil {
+		t.Fatal("ExtendFootprintTtlOp is nil")
+	}
+	if op.Body.ExtendFootprintTtlOp.ExtendTo != 100000 {
+		t.Fatalf("ExtendTo = %d, want 100000", op.Body.ExtendFootprintTtlOp.ExtendTo)
+	}
+
+	// extend_to 0 is rejected
+	bad := &TxSpec{
+		SourceAccount: validAccount,
+		Fee:           500,
+		Sequence:      1,
+		Operations:    []OperationSpec{{Type: "extend_footprint_ttl", ExtendTo: 0}},
+	}
+	if _, err := BuildTransactionEnvelope(bad); err == nil {
+		t.Error("expected error when extend_to is 0")
+	}
+}
+
+func TestBuildRestoreFootprintOp(t *testing.T) {
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+
+	spec := &TxSpec{
+		SourceAccount: validAccount,
+		Fee:           500,
+		Sequence:      1,
+		Operations: []OperationSpec{
+			{Type: "restore_footprint"},
+		},
+	}
+
+	env, err := BuildTransactionEnvelope(spec)
+	if err != nil {
+		t.Fatalf("failed to build restore_footprint envelope: %v", err)
+	}
+	op := env.V1.Tx.Operations[0]
+	if op.Body.Type != xdr.OperationTypeRestoreFootprint {
+		t.Fatalf("expected RestoreFootprint operation, got %v", op.Body.Type)
+	}
+	if op.Body.RestoreFootprintOp == nil {
+		t.Fatal("RestoreFootprintOp is nil")
+	}
+}
+
+func TestBuildExtendFootprintTtlValidation(t *testing.T) {
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+
+	// extend_footprint_ttl missing extend_to fails strict validation
+	txJSON := []byte(`{
+		"source_account": "` + validAccount + `",
+		"fee": 100,
+		"sequence": 1,
+		"operations": [{"type": "extend_footprint_ttl"}]
+	}`)
+	if _, err := BuildTransactionEnvelopeFromJSONStrict(txJSON); err == nil {
+		t.Error("expected strict validation error when extend_to is missing")
+	}
+}
+
+func TestBuildBumpSequenceRelativeOffset(t *testing.T) {
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+
+	// Relative offset "+10" should add to the transaction's sequence number.
+	spec := &TxSpec{
+		SourceAccount: validAccount,
+		Fee:           100,
+		Sequence:      1000,
+		Operations: []OperationSpec{
+			{Type: "bump_sequence", BumpTo: "+10"},
+		},
+	}
+
+	env, err := BuildTransactionEnvelope(spec)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	op := env.V1.Tx.Operations[0]
+	if op.Body.Type != xdr.OperationTypeBumpSequence {
+		t.Fatalf("expected BumpSequence, got %v", op.Body.Type)
+	}
+	if op.Body.BumpSequenceOp.BumpTo != 1010 {
+		t.Fatalf("BumpTo = %d, want 1010", op.Body.BumpSequenceOp.BumpTo)
+	}
+
+	// Absolute value still works.
+	specAbs := &TxSpec{
+		SourceAccount: validAccount,
+		Fee:           100,
+		Sequence:      1000,
+		Operations:    []OperationSpec{{Type: "bump_sequence", BumpTo: 9999}},
+	}
+	envAbs, err := BuildTransactionEnvelope(specAbs)
+	if err != nil {
+		t.Fatalf("unexpected error (absolute): %v", err)
+	}
+	if envAbs.V1.Tx.Operations[0].Body.BumpSequenceOp.BumpTo != 9999 {
+		t.Error("absolute bump_to did not round-trip")
+	}
+
+	// Malformed relative value returns an error.
+	bad := &TxSpec{
+		SourceAccount: validAccount,
+		Fee:           100,
+		Sequence:      1000,
+		Operations:    []OperationSpec{{Type: "bump_sequence", BumpTo: "+abc"}},
+	}
+	if _, err := BuildTransactionEnvelope(bad); err == nil {
+		t.Error("expected error for malformed relative bump_to")
+	}
+}
+
+func TestBuildLiquidityPoolDepositOp(t *testing.T) {
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+	poolID := "a3d4b8c1e2f5a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6"
+
+	spec := &TxSpec{
+		SourceAccount: validAccount,
+		Sequence:      1,
+		Fee:           100,
+		Operations: []OperationSpec{
+			{
+				Type:       "liquidity_pool_deposit",
+				PoolID:     poolID,
+				MaxAmountA: "10",
+				MaxAmountB: "20",
+				MinPrice:   "0.5",
+				MaxPrice:   "2",
+			},
+		},
+	}
+
+	env, err := BuildTransactionEnvelope(spec)
+	if err != nil {
+		t.Fatalf("BuildTransactionEnvelope liquidity_pool_deposit: %v", err)
+	}
+	if env.Type != xdr.EnvelopeTypeEnvelopeTypeTx {
+		t.Fatalf("expected V1 envelope")
+	}
+	op := env.V1.Tx.Operations[0]
+	if op.Body.Type != xdr.OperationTypeLiquidityPoolDeposit {
+		t.Fatalf("expected LiquidityPoolDeposit, got %v", op.Body.Type)
+	}
+	depositOp := op.Body.LiquidityPoolDepositOp
+	if depositOp == nil {
+		t.Fatal("LiquidityPoolDepositOp is nil")
+	}
+	if depositOp.MaxAmountA != 10 {
+		t.Errorf("MaxAmountA = %d, want 10", depositOp.MaxAmountA)
+	}
+	if depositOp.MaxAmountB != 20 {
+		t.Errorf("MaxAmountB = %d, want 20", depositOp.MaxAmountB)
+	}
+	if eq, err := depositOp.MinPrice.TryEqual(xdr.Price{N: 1, D: 2}); err != nil || !eq {
+		t.Errorf("MinPrice = %v, want 0.5000000 (1/2)", depositOp.MinPrice)
+	}
+	if eq, err := depositOp.MaxPrice.TryEqual(xdr.Price{N: 2, D: 1}); err != nil || !eq {
+		t.Errorf("MaxPrice = %v, want 2.0000000 (2/1)", depositOp.MaxPrice)
+	}
+}
+
+func TestBuildLiquidityPoolWithdrawOp(t *testing.T) {
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+	poolID := "a3d4b8c1e2f5a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6"
+
+	spec := &TxSpec{
+		SourceAccount: validAccount,
+		Sequence:      1,
+		Fee:           100,
+		Operations: []OperationSpec{
+			{
+				Type:       "liquidity_pool_withdraw",
+				PoolID:     poolID,
+				Shares:     "5",
+				MinAmountA: "1",
+				MinAmountB: "2",
+			},
+		},
+	}
+
+	env, err := BuildTransactionEnvelope(spec)
+	if err != nil {
+		t.Fatalf("BuildTransactionEnvelope liquidity_pool_withdraw: %v", err)
+	}
+	op := env.V1.Tx.Operations[0]
+	if op.Body.Type != xdr.OperationTypeLiquidityPoolWithdraw {
+		t.Fatalf("expected LiquidityPoolWithdraw, got %v", op.Body.Type)
+	}
+	withdrawOp := op.Body.LiquidityPoolWithdrawOp
+	if withdrawOp == nil {
+		t.Fatal("LiquidityPoolWithdrawOp is nil")
+	}
+	if withdrawOp.Amount != 5 {
+		t.Errorf("Amount (shares) = %d, want 5", withdrawOp.Amount)
+	}
+	if withdrawOp.MinAmountA != 1 {
+		t.Errorf("MinAmountA = %d, want 1", withdrawOp.MinAmountA)
+	}
+	if withdrawOp.MinAmountB != 2 {
+		t.Errorf("MinAmountB = %d, want 2", withdrawOp.MinAmountB)
+	}
+}
+
+func TestBuildLiquidityPoolDepositInvalidPoolID(t *testing.T) {
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+	spec := &TxSpec{
+		SourceAccount: validAccount,
+		Sequence:      1,
+		Fee:           100,
+		Operations: []OperationSpec{
+			{
+				Type:       "liquidity_pool_deposit",
+				PoolID:     "not-a-valid-pool-id",
+				MaxAmountA: "10",
+				MaxAmountB: "20",
+				MinPrice:   "1",
+				MaxPrice:   "2",
+			},
+		},
+	}
+	if _, err := BuildTransactionEnvelope(spec); err == nil {
+		t.Error("expected error for invalid pool_id")
 	}
 }
 

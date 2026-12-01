@@ -390,7 +390,7 @@ func makeBatch(startSeq, endSeq uint32) *xdr.LedgerCloseMetaBatch {
 func TestDiffLedgerBatchLedgerCount(t *testing.T) {
 	t.Parallel()
 
-	left := makeBatch(100, 109) // 10 ledgers
+	left := makeBatch(100, 109)  // 10 ledgers
 	right := makeBatch(200, 214) // 15 ledgers
 
 	summary := lens.DiffLedgerBatch(left, right)
@@ -424,4 +424,3 @@ func TestDiffLedgerBatchNilBatches(t *testing.T) {
 		t.Errorf("unexpected non-zero counts for nil batches: %+v", summary)
 	}
 }
-

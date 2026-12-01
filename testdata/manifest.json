@@ -160,6 +160,10 @@
         "type": "HotArchiveBucketEntry",
         "description": "ARCHIVED arm of the hot archive bucket; byte-identical to BucketEntry on the wire \u2014 decode with an explicit --type."
       },
+      "operation_result_tr_payment": {
+        "type": "OperationResultTr",
+        "description": "Bare OperationResultTr from a path payment; decode it with an explicit --type."
+      },
       "scp_envelope": {
         "type": "ScpEnvelope",
         "description": "EXTERNALIZE envelope for slot 55278000 from validator GBIFCUSTKRKVMV2YLFNFWXC5LZPWAYLCMNSGKZTHNBUWU23MNVXG6NJZ."
