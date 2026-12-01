@@ -106,6 +106,7 @@ unsigned transactions and works in CI.`,
 	root.AddCommand(
 		newDecodeCmd(g, stdout, stdin),
 		newEncodeCmd(g, stdout, stdin),
+		newConvertCmd(g, stdout, stdin),
 		newExploreCmd(g, stdout, stdin),
 		newExplainCmd(g, stdout, stdin),
 		newLintCmd(g, stdout, stdin),
