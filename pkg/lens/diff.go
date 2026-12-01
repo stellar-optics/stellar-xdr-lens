@@ -262,6 +262,16 @@ func DiffWithOptions(left, right *Value, options DiffOptions) (*DiffResult, erro
 			options.Mask = combined
 		}
 	}
+	// ClaimPredicate: use the semantic predicate differ to show structural
+	// changes (time-bound deltas, added/removed sub-expressions) rather than
+	// two opaque description strings.
+	if left.Type == "ClaimPredicate" && right.Type == "ClaimPredicate" {
+		if lp, lok := left.Raw.(*xdr.ClaimPredicate); lok {
+			if rp, rok := right.Raw.(*xdr.ClaimPredicate); rok {
+				return diffPredicateSemantic(*lp, *rp), nil
+			}
+		}
+	}
 	// ContractDataEntry: use the ScVal differ for the Val field so map entries
 	// are matched by their canonical encoded key rather than by position.
 	if left.Type == "ContractDataEntry" && right.Type == "ContractDataEntry" {
