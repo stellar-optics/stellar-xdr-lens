@@ -63,7 +63,10 @@ Use --summary for single-line output suited for grep and shell pipelines.
 Use --txrep for SEP-0011 human-readable representation of transaction envelopes.
 Use --csv for a flat, RFC 4180 row of the high-level transaction fields, which
 is what batch exports concatenate (see pkg/lens/format for the batch API).
-Use --spec to supply a contract WASM or spec file for decoded Soroban contract fields.
+Use --spec to supply a contract WASM, or the JSON spec export printed by
+'stellar contract info interface --output json', so Soroban values render with
+the contract's struct field names, union cases and enum variants; values the
+spec does not describe keep their wire shape.
 Use --validate-only to check syntax without building or rendering the tree,
 which is the fast path for ingestion pipelines.
 Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
@@ -79,6 +82,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
   lens decode --format latex "$XDR" > table.tex
   lens decode --format dot "$XDR" | dot -Tsvg > graph.svg
   lens decode --spec contract.wasm "$XDR"
+  lens decode --spec contract.json --type ScVal "$SCVAL"
   lens decode --interactive "$XDR"
   lens decode --type TransactionResult "$XDR"
   lens decode --candidates "AAAAAA=="
@@ -364,7 +368,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().BoolVar(&asTxRep, "txrep", false, "emit SEP-0011 TxRep format for transaction envelopes")
 	cmd.Flags().BoolVar(&asCSV, "csv", false, "emit a flat CSV row of the high-level transaction fields")
 	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "explore the decoded tree interactively")
-	cmd.Flags().StringVar(&specPath, "spec", "", "path to contract WASM or ScSpecEntry file for spec-aware decoding")
+	cmd.Flags().StringVar(&specPath, "spec", "", "path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
 	cmd.Flags().StringVar(&formatName, "format", "", `output format: "tree", "json", "summary", "txrep", "csv", "html", "mermaid", "junit", "latex", or "dot"`)
 	cmd.Flags().StringVar(&network, "network", "",
 		`network passphrase for txrep formatting, or "public"/"testnet" to link addresses to Stellar Expert`)
@@ -439,7 +443,7 @@ Use arrow keys or j/k to navigate, Enter or Space to toggle node expansion,
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
 		"decode as this XDR type instead of detecting it")
 	cmd.Flags().StringVar(&specPath, "spec", "",
-		"path to contract WASM or ScSpecEntry file for spec-aware decoding")
+		"path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
 
 	return cmd
 }
