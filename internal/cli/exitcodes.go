@@ -57,6 +57,11 @@ var errTransactionFailed = &exitError{code: ExitDiffFound, msg: "transaction fai
 // convention of a distinct non-zero status when the inputs differ.
 var errValuesDiffer = &exitError{code: ExitDiffFound, msg: "values differ"}
 
+// errLintIssues signals that `lens lint` found at least one warning or error.
+// Like a detected diff it is a completed check whose answer is "false", so it
+// shares the diff-found exit code rather than looking like a tool failure.
+var errLintIssues = &exitError{code: ExitDiffFound, msg: "lint issues found"}
+
 // ExitCode returns the process exit code for err, and whether err should be
 // printed as an error message.
 //
@@ -85,6 +90,9 @@ func ExitCode(err error) (code int, printable bool) {
 func isInvalidXDRError(err error) bool {
 	return errors.Is(err, lens.ErrInvalidXDR) ||
 		errors.Is(err, lens.ErrInvalidBase64) ||
+		errors.Is(err, lens.ErrInvalidHex) ||
+		errors.Is(err, lens.ErrOddLengthHex) ||
+		errors.Is(err, lens.ErrEmptyHex) ||
 		errors.Is(err, lens.ErrNoMatch) ||
 		errors.Is(err, lens.ErrNonCanonical) ||
 		errors.Is(err, lens.ErrPrematureEOF) ||

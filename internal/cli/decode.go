@@ -39,6 +39,7 @@ func newDecodeCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comm
 		compactOut    bool
 		stream        bool
 		canonical     bool
+		validateOnly  bool
 		batchPattern  string
 		selectPath    string
 		rawOutput     bool
@@ -62,7 +63,12 @@ Use --summary for single-line output suited for grep and shell pipelines.
 Use --txrep for SEP-0011 human-readable representation of transaction envelopes.
 Use --csv for a flat, RFC 4180 row of the high-level transaction fields, which
 is what batch exports concatenate (see pkg/lens/format for the batch API).
-Use --spec to supply a contract WASM or spec file for decoded Soroban contract fields.
+Use --spec to supply a contract WASM, or the JSON spec export printed by
+'stellar contract info interface --output json', so Soroban values render with
+the contract's struct field names, union cases and enum variants; values the
+spec does not describe keep their wire shape.
+Use --validate-only to check syntax without building or rendering the tree,
+which is the fast path for ingestion pipelines.
 Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 		Example: `  lens decode "$XDR"
   lens decode --hex "$HEX"
@@ -73,15 +79,23 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
   lens decode --summary "$XDR"
   lens decode --txrep "$XDR"
   lens decode --csv "$XDR" >> envelopes.csv
+  lens decode --format latex "$XDR" > table.tex
+  lens decode --format dot "$XDR" | dot -Tsvg > graph.svg
   lens decode --spec contract.wasm "$XDR"
+  lens decode --spec contract.json --type ScVal "$SCVAL"
   lens decode --interactive "$XDR"
   lens decode --type TransactionResult "$XDR"
   lens decode --candidates "AAAAAA=="
   lens decode --stream --file records.xdr
   lens decode --canonical "$XDR"
+  lens decode --validate-only "$XDR"
+  echo "$XDR" | lens decode --validate-only -q || exit 1
   echo "$XDR" | lens decode --depth 3`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if validateOnly && interactive {
+				return fmt.Errorf("%w: --validate-only cannot be combined with --interactive", lens.ErrInvalidArgument)
+			}
 			if batchPattern != "" {
 				if stream || isMulti {
 					return fmt.Errorf("%w: --batch cannot be combined with --stream or --multi", lens.ErrInvalidArgument)
@@ -98,7 +112,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 			}
 
 			if stream {
-				return runStream(stdout, g, firstArg(args), stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical)
+				return runStream(stdout, g, firstArg(args), stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, explorerBaseURL(network))
 			}
 
 			if isMulti {
@@ -116,11 +130,11 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					r = stdin
 				}
 
-				return runMultiStream(r, stdout, g, typeName, isHex, asJSON, asYAML, compactOut, annotate, maxDepth, showTypes)
+				return runMultiStream(r, stdout, g, typeName, isHex, asJSON, asYAML, compactOut, annotate, maxDepth, showTypes, explorerBaseURL(network))
 			}
 
 			// Helper to check if output format is tree (default)
-			isTreeFormat := !asJSON && formatName != "json" && !asYAML && !asCSV && formatName != "csv" && !asTxRep && formatName != "txrep" && !asSummary && formatName != "summary" && formatName != "html" && formatName != "mermaid"
+			isTreeFormat := !asJSON && formatName != "json" && !asYAML && !asCSV && formatName != "csv" && !asTxRep && formatName != "txrep" && !asSummary && formatName != "summary" && formatName != "html" && formatName != "mermaid" && formatName != "latex" && formatName != "dot"
 
 			render := func(w io.Writer, payload string) error {
 				if isHex || strings.HasPrefix(payload, "0x") || strings.HasPrefix(payload, "0X") {
@@ -130,6 +144,30 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					} else if isHex {
 						return fmt.Errorf("decoding hex input: %w", convErr)
 					}
+				}
+
+				if validateOnly {
+					result, valErr := lens.Validate(payload, typeName)
+					if valErr != nil {
+						return valErr
+					}
+					if canonical {
+						raw, decErr := base64.StdEncoding.DecodeString(payload)
+						if decErr != nil {
+							return fmt.Errorf("decoding base64: %w", decErr)
+						}
+						if typeName != "" {
+							if err := lens.ValidateTypeCanonicalXDR(raw, typeName); err != nil {
+								return fmt.Errorf("canonical validation failed: %w", err)
+							}
+						} else if err := lens.ValidateCanonicalXDR(raw); err != nil {
+							return fmt.Errorf("canonical validation failed: %w", err)
+						}
+					}
+					if _, err := fmt.Fprintf(w, "valid XDR: %s (%d bytes)\n", result.Type, result.Bytes); err != nil {
+						return err
+					}
+					return nil
 				}
 
 				if canonical {
@@ -168,7 +206,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				// Apply --select / --query path selection
 				var selectedNode *lens.Node
 				if selectPath != "" {
-					selectedNode = value.Node.Find(selectPath)
+					selectedNode = value.Node.QueryPath(selectPath)
 					if selectedNode == nil {
 						return fmt.Errorf("path %q not found in decoded tree", selectPath)
 					}
@@ -236,6 +274,17 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					return err
 				}
 
+				if formatName == "html" {
+					if asSummary {
+						s, err := lens.Explain(value)
+						if err != nil {
+							return fmt.Errorf("explaining value: %w", err)
+						}
+						return format.NewHTMLFormatter().FormatSummary(w, s)
+					}
+					return format.NewHTMLFormatter().Format(w, value)
+				}
+
 				if asSummary || formatName == "summary" {
 					palette, err := paletteForOutput(w, g.color)
 					if err != nil {
@@ -263,16 +312,20 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					return format.NewCSVFormatter().Format(w, value)
 				}
 
-				if formatName == "html" {
-					return format.NewHTMLFormatter().Format(w, value)
-				}
-
 				if formatName == "mermaid" {
 					return format.NewMermaidFormatter().Format(w, value)
 				}
 
 				if formatName == "junit" {
 					return format.NewJUnitFormatter().Format(w, value)
+				}
+
+				if formatName == "latex" {
+					return format.NewLaTeXFormatter().Format(w, value)
+				}
+
+				if formatName == "dot" {
+					return format.NewDOTFormatter().Format(w, value)
 				}
 
 				if asJSON || formatName == "json" {
@@ -295,6 +348,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					format.WithPalette(palette),
 					format.WithMaxDepth(maxDepth),
 					format.WithTypeNames(showTypes),
+					format.WithHyperlinks(explorerBaseURL(network)),
 				)
 				return f.Format(w, value)
 			}
@@ -321,9 +375,10 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().BoolVar(&asTxRep, "txrep", false, "emit SEP-0011 TxRep format for transaction envelopes")
 	cmd.Flags().BoolVar(&asCSV, "csv", false, "emit a flat CSV row of the high-level transaction fields")
 	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "explore the decoded tree interactively")
-	cmd.Flags().StringVar(&specPath, "spec", "", "path to contract WASM or ScSpecEntry file for spec-aware decoding")
-	cmd.Flags().StringVar(&formatName, "format", "", `output format: "tree", "json", "summary", "txrep", "csv", "html", "mermaid", or "junit"`)
-	cmd.Flags().StringVar(&network, "network", "", "network passphrase for txrep formatting")
+	cmd.Flags().StringVar(&specPath, "spec", "", "path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
+	cmd.Flags().StringVar(&formatName, "format", "", `output format: "tree", "json", "summary", "txrep", "csv", "html", "mermaid", "junit", "latex", or "dot"`)
+	cmd.Flags().StringVar(&network, "network", "",
+		`network passphrase for txrep formatting, or "public"/"testnet" to link addresses to Stellar Expert`)
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
 		"decode as this XDR type instead of detecting it (see `lens types`)")
 	cmd.Flags().IntVar(&maxDepth, "depth", 0, "limit tree depth (0 means unlimited)")
@@ -332,6 +387,8 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 		"list every XDR type the input decodes as, best first")
 	cmd.Flags().BoolVar(&stream, "stream", false, "stream and decode framed XDR chunks (RFC 5531 or length-prefixed)")
 	cmd.Flags().BoolVar(&canonical, "canonical", false, "verify that input adheres strictly to canonical XDR serialization")
+	cmd.Flags().BoolVar(&validateOnly, "validate-only", false,
+		"check that the payload is valid XDR without building or rendering the tree")
 	cmd.Flags().StringVar(&batchPattern, "batch", "",
 		"decode every file in a directory or matching a glob pattern, with per-file headers and a failure summary")
 	cmd.Flags().StringVar(&selectPath, "select", "", "select a subtree by dotted path (e.g., Tx.Fee, Signatures[0].Hint)")
@@ -393,7 +450,7 @@ Use arrow keys or j/k to navigate, Enter or Space to toggle node expansion,
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
 		"decode as this XDR type instead of detecting it")
 	cmd.Flags().StringVar(&specPath, "spec", "",
-		"path to contract WASM or ScSpecEntry file for spec-aware decoding")
+		"path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
 
 	return cmd
 }
@@ -470,7 +527,7 @@ func runBatchDecode(stdout io.Writer, pattern string, render func(io.Writer, str
 	return nil
 }
 
-func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, typeName string, asJSON, compactOut, annotate bool, maxDepth int, showTypes, canonical bool) error {
+func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, typeName string, asJSON, compactOut, annotate bool, maxDepth int, showTypes, canonical bool, hyperlinks string) error {
 	var r io.Reader
 	if g.file != "" {
 		f, err := os.Open(g.file)
@@ -532,6 +589,7 @@ func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, ty
 			format.WithPalette(format.PaletteFor(stdout, g.color)),
 			format.WithMaxDepth(maxDepth),
 			format.WithTypeNames(showTypes),
+			format.WithHyperlinks(hyperlinks),
 		)
 		if err := f.Format(stdout, val); err != nil {
 			return err
@@ -556,7 +614,7 @@ func decodeValue(payload, typeName string) (*lens.Value, error) {
 }
 
 // runMultiStream decodes and formats multiple concatenated records.
-func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName string, isHex, asJSON, asYAML, compactOut, annotate bool, maxDepth int, showTypes bool) error {
+func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName string, isHex, asJSON, asYAML, compactOut, annotate bool, maxDepth int, showTypes bool, hyperlinks string) error {
 	opts := []lens.MultiStreamOption{
 		lens.WithMultiStreamHex(isHex),
 		lens.WithMultiStreamStopOnError(true),
@@ -629,6 +687,7 @@ func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName stri
 		format.WithPalette(format.PaletteFor(stdout, g.color)),
 		format.WithMaxDepth(maxDepth),
 		format.WithTypeNames(showTypes),
+		format.WithHyperlinks(hyperlinks),
 	)
 
 	for _, rec := range records {
@@ -808,6 +867,7 @@ func writeScalarNode(w io.Writer, n *lens.Node, palette format.Palette) error {
 
 func newTypesCmd(stdout io.Writer) *cobra.Command {
 	var asJSON bool
+	var category string
 
 	cmd := &cobra.Command{
 		Use:   "types",
@@ -816,11 +876,37 @@ func newTypesCmd(stdout io.Writer) *cobra.Command {
 
 With --json the command emits the introspection index: the name, category,
 one-line description, detection priority and minimum encoded size of each type.
-The shape is stable and intended for scripts.`,
+The shape is stable and intended for scripts.
+
+Use --category to filter by one of the well-known category names:
+  transaction, ledger, history, overlay, consensus, soroban,
+  state-archival, ledger-entry, primitive`,
 		Example: `  lens types
-  lens types --json | jq '.[] | select(.category == "overlay") | .name'`,
+  lens types --json | jq '.[] | select(.category == "overlay") | .name'
+  lens types --category soroban
+  lens types --category transaction --json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if category != "" {
+				infos := lens.TypesByCategory(category)
+				if len(infos) == 0 {
+					return fmt.Errorf("no types found for category %q (known: transaction, ledger, history, overlay, consensus, soroban, state-archival, ledger-entry, primitive)", category)
+				}
+				if asJSON {
+					enc := json.NewEncoder(stdout)
+					enc.SetIndent("", "  ")
+					if err := enc.Encode(infos); err != nil {
+						return fmt.Errorf("encoding type index: %w", err)
+					}
+					return nil
+				}
+				names := make([]string, 0, len(infos))
+				for _, info := range infos {
+					names = append(names, info.Name)
+				}
+				_, err := fmt.Fprintln(stdout, strings.Join(names, "\n"))
+				return err
+			}
 			if asJSON {
 				enc := json.NewEncoder(stdout)
 				enc.SetIndent("", "  ")
@@ -835,6 +921,7 @@ The shape is stable and intended for scripts.`,
 	}
 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the introspection index as JSON")
+	cmd.Flags().StringVar(&category, "category", "", "filter to types in this category (e.g. soroban, transaction, overlay)")
 
 	return cmd
 }

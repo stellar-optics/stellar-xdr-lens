@@ -2,7 +2,9 @@ package lens
 
 import (
 	"fmt"
+	"math"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -65,6 +67,46 @@ func EstimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
 	return TTLExpiryAt(ttlReferenceLedgerSeq, liveUntilLedgerSeq, ttlReferenceCloseTime)
 }
 
+// FormatTtlRemaining formats the remaining life of a Soroban entry relative to
+// the current ledger sequence. It returns a string of the form
+// "~N days remaining (K ledgers)" when the entry is still live, or
+// "EXPIRED / ARCHIVED" when liveUntil <= currentLedger. The duration estimate
+// uses LedgerCloseInterval (5 s per ledger) and is explicitly labelled as
+// approximate.
+func FormatTtlRemaining(liveUntil uint32, currentLedger uint32) string {
+	if liveUntil == 0 || liveUntil <= currentLedger {
+		return "EXPIRED / ARCHIVED"
+	}
+	remaining := liveUntil - currentLedger
+	dur := time.Duration(remaining) * LedgerCloseInterval
+	days := dur.Hours() / 24
+	if days >= 1 {
+		return fmt.Sprintf("~%.0f days remaining (%s ledgers)", days, formatCount(remaining))
+	}
+	hours := dur.Hours()
+	if hours >= 1 {
+		return fmt.Sprintf("~%.0f hours remaining (%s ledgers)", hours, formatCount(remaining))
+	}
+	minutes := dur.Minutes()
+	return fmt.Sprintf("~%.0f minutes remaining (%s ledgers)", minutes, formatCount(remaining))
+}
+
+// formatCount formats an integer with comma thousands separators.
+func formatCount(n uint32) string {
+	s := fmt.Sprintf("%d", n)
+	if len(s) <= 3 {
+		return s
+	}
+	var b []byte
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b = append(b, ',')
+		}
+		b = append(b, byte(c))
+	}
+	return string(b)
+}
+
 // liveUntilLedgerNote renders the TTL field as an expiry in ledger terms plus
 // the estimated date that ledger closes. The entry is live through the named
 // ledger, so it expires once the ledger sequence passes it. A TTL of zero
@@ -99,6 +141,78 @@ func enrichTtlEntry(n *Node, v any) {
 	}
 }
 
+// LedgerToDuration converts a count of ledgers to its estimated wall-clock
+// duration based on the target LedgerCloseInterval.
+func LedgerToDuration(ledgers uint32) time.Duration {
+	return time.Duration(ledgers) * LedgerCloseInterval
+}
+
+// TTLDeltaNote computes the signed ledger delta between two LiveUntilLedgerSeq
+// values and returns a short human-readable annotation such as
+// "+17280 ledgers (~24h)" or "-100 ledgers (~8m20s)".
+// It returns the empty string when the values cannot be interpreted as ledger
+// sequence numbers or when the delta is zero.
+func TTLDeltaNote(before, after any) string {
+	bv, okB := toLedgerSeq(before)
+	av, okA := toLedgerSeq(after)
+	if !okB || !okA {
+		return ""
+	}
+	delta := int64(av) - int64(bv)
+	if delta == 0 {
+		return ""
+	}
+	absDelta := delta
+	if absDelta < 0 {
+		absDelta = -absDelta
+	}
+	dur := LedgerToDuration(uint32(absDelta))
+	sign := "+"
+	if delta < 0 {
+		sign = ""
+	}
+	return fmt.Sprintf("%s%d ledgers (~%s)", sign, delta, formatLedgerDuration(dur))
+}
+
+// toLedgerSeq extracts a uint32 ledger sequence from common value types
+// produced by the XDR walker.
+func toLedgerSeq(v any) (uint32, bool) {
+	switch val := v.(type) {
+	case xdr.Uint32:
+		return uint32(val), true
+	case uint32:
+		return val, true
+	default:
+		f, ok := asNumber(v)
+		if !ok || f < 0 || f > math.MaxUint32 || math.Floor(f) != f {
+			return 0, false
+		}
+		return uint32(f), true
+	}
+}
+
+// formatLedgerDuration renders a duration in a compact human-readable form.
+func formatLedgerDuration(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%.0fs", d.Seconds())
+	}
+	h := int(d.Hours())
+	m := int(d.Minutes()) % 60
+	s := int(d.Seconds()) % 60
+	switch {
+	case h == 0 && s == 0:
+		return fmt.Sprintf("%dm", m)
+	case h == 0:
+		return fmt.Sprintf("%dm%ds", m, s)
+	case m == 0 && s == 0:
+		return fmt.Sprintf("%dh", h)
+	case s == 0:
+		return fmt.Sprintf("%dh%dm", h, m)
+	default:
+		return fmt.Sprintf("%dh%dm%ds", h, m, s)
+	}
+}
+
 // ttlKeyHashNote gives the hash a hex string value — the walker's default for
 // a Hash is a byte-array dump — plus a note naming what the hash identifies.
 func ttlKeyHashNote(n *Node, hash xdr.Hash) {
@@ -108,4 +222,62 @@ func ttlKeyHashNote(n *Node, hash xdr.Hash) {
 	}
 	kh.Value = hash.HexString()
 	kh.Note = "state archival key hash: contract code or contract data"
+}
+
+// DiagnoseStateArchivalOp explains a failed extend_footprint_ttl or
+// restore_footprint operation. opType accepts the operation's snake_case name
+// or its XDR constant, and code accepts a short result code or its XDR
+// constant. It returns an empty string when the operation type is not a state
+// archival one, the code does not belong to it, or the code is a success.
+func DiagnoseStateArchivalOp(opType string, extendTo uint32, code string) string {
+	r, ok := stateArchivalReason(code)
+	if !ok || r.Success {
+		return ""
+	}
+	name := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(strings.TrimSpace(opType)))
+	switch strings.TrimPrefix(name, "operationtype") {
+	case "extendfootprintttl":
+		if !strings.HasPrefix(r.Constant, "ExtendFootprintTtlResultCode") {
+			return ""
+		}
+		return reasonDiagnosisText(deepenExtendFootprintTtlFailure(xdr.ExtendFootprintTtlOp{ExtendTo: xdr.Uint32(extendTo)}, r))
+	case "restorefootprint":
+		if !strings.HasPrefix(r.Constant, "RestoreFootprintResultCode") {
+			return ""
+		}
+		return reasonDiagnosisText(deepenRestoreFootprintFailure(xdr.RestoreFootprintOp{}, r))
+	}
+	return ""
+}
+
+// stateArchivalReason resolves a short result code or XDR constant name.
+func stateArchivalReason(code string) (Reason, bool) {
+	if r, ok := ReasonByCode(code); ok {
+		return r, true
+	}
+	if _, ok := reasons[code]; ok {
+		return ExplainCode(code), true
+	}
+	return Reason{}, false
+}
+
+// extendFootprintMalformedDiagnosis lists what stellar-core validates before
+// applying extend_footprint_ttl. Archived entries are not among those checks:
+// they are skipped when the operation applies, as are entries that already live
+// long enough, so the hint separates live state from archived state.
+func extendFootprintMalformedDiagnosis(extendTo uint32) (summary, hint string) {
+	summary = fmt.Sprintf(
+		"The extend-footprint-TTL operation with extendTo=%d failed validation: extendTo must be below the network's maximum entry TTL, the read-write footprint must be empty, and the read-only footprint may list only contract data and contract code keys.",
+		extendTo)
+	hint = "Extending only affects live entries: extendTo must reach past an entry's current live-until ledger to change it, and archived entries are skipped until RestoreFootprint brings them back."
+	return summary, hint
+}
+
+// restoreFootprintMalformedDiagnosis lists what stellar-core validates before
+// applying restore_footprint. Entries that are still live are skipped when the
+// operation applies rather than rejected, so the hint points them at extending.
+func restoreFootprintMalformedDiagnosis() (summary, hint string) {
+	summary = "The restore-footprint operation failed validation: the read-only footprint must be empty and the read-write footprint may list only persistent contract data and contract code keys; temporary entries can never be restored."
+	hint = "Restoring only affects archived entries, meaning persistent entries past their live-until ledger. Entries that are still live are skipped, so keep those alive with ExtendFootprintTTL instead."
+	return summary, hint
 }

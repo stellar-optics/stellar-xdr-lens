@@ -1,13 +1,18 @@
 package lens
 
 import (
+	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
+	xdr3 "github.com/stellar/go-xdr/xdr3"
 )
 
 // Value is a successfully decoded XDR payload.
@@ -42,11 +47,31 @@ type xdrType struct {
 	priority int
 }
 
+// detectExcluded lists types excluded from Detect() auto-detection because
+// their on-wire encoding is structurally isomorphic with other registered
+// types and would produce false positives. They are still fully supported by
+// DecodeAs and the --type flag.
+var detectExcluded = map[string]bool{
+	// ScpBallot {Uint32, opaque<>} is isomorphic with Error {Uint32, string<>}.
+	"ScpBallot": true,
+	// ScpNomination {Hash, opaque<>[], opaque<>[]} is isomorphic with other
+	// variable-length aggregate types at short lengths.
+	"ScpNomination": true,
+	// TimeBounds {Uint64, Uint64} = exactly 16 bytes; matches IPv4 PeerAddress,
+	// EvictionIterator and other 16-byte structures.
+	"TimeBounds": true,
+	// LedgerBounds {Uint32, Uint32} = exactly 8 bytes; matches many small structs.
+	"LedgerBounds": true,
+}
+
+// registryMu guards registry for concurrent access.
+var registryMu sync.RWMutex
+
 // registry lists every type that Detect will attempt, in registration order.
 //
-// To support a new XDR type, add an entry here. Detection, decoding, the
-// --type flag and all output formats pick it up automatically; no other file
-// needs to change. See docs/architecture.md.
+// To support a new XDR type, add an entry here or use RegisterType. Detection,
+// decoding, the --type flag and all output formats pick it up automatically; no
+// other file needs to change. See docs/architecture.md.
 var registry = []xdrType{
 	// Transaction-level types: what a developer is most often holding.
 	{"TransactionEnvelope", func() any { return new(xdr.TransactionEnvelope) }, 100},
@@ -76,6 +101,8 @@ var registry = []xdrType{
 	{"ScpEnvelope", func() any { return new(xdr.ScpEnvelope) }, 46},
 	{"ScpStatement", func() any { return new(xdr.ScpStatement) }, 44},
 	{"ScpQuorumSet", func() any { return new(xdr.ScpQuorumSet) }, 43},
+	{"ScpBallot", func() any { return new(xdr.ScpBallot) }, 16},
+	{"ScpNomination", func() any { return new(xdr.ScpNomination) }, 16},
 
 	// Generalized transaction sets: the phase-based form introduced in
 	// protocol 19, and the legacy v0 set it replaced.
@@ -116,19 +143,29 @@ var registry = []xdrType{
 
 	// Smaller building blocks. These decode from very short payloads and are
 	// frequently ambiguous with one another, hence the low priority.
+	{"TimeBounds", func() any { return new(xdr.TimeBounds) }, 15},
+	{"LedgerBounds", func() any { return new(xdr.LedgerBounds) }, 14},
 	{"Operation", func() any { return new(xdr.Operation) }, 20},
 	{"OperationResult", func() any { return new(xdr.OperationResult) }, 19},
+	// OperationResultTr is the inner union of OperationResult that holds the
+	// operation-specific result (PaymentResult, CreateAccountResult, etc.).
+	// Indexing pipelines often store inner results directly, so it registers
+	// at a lower priority than the outer envelope.
+	{"OperationResultTr", func() any { return new(xdr.OperationResultTr) }, 18},
 	{"Memo", func() any { return new(xdr.Memo) }, 10},
 	// Ledger upgrades are commonly ambiguous with StellarMessage and Price.
 	{"LedgerUpgrade", func() any { return new(xdr.LedgerUpgrade) }, 38},
 	{"Asset", func() any { return new(xdr.Asset) }, 9},
 	{"Price", func() any { return new(xdr.Price) }, 8},
 	{"SignerKey", func() any { return new(xdr.SignerKey) }, 7},
+	{"Signer", func() any { return new(xdr.Signer) }, 6},
 	{"ClaimableBalanceId", func() any { return new(xdr.ClaimableBalanceId) }, 6},
 	{"ClaimableBalanceEntry", func() any { return new(xdr.ClaimableBalanceEntry) }, 5},
 	{"Claimant", func() any { return new(xdr.Claimant) }, 5},
 	{"ClaimPredicate", func() any { return new(xdr.ClaimPredicate) }, 5},
+	{"ContractIdPreimage", func() any { return new(xdr.ContractIdPreimage) }, 15},
 	{"AccountEntry", func() any { return new(xdr.AccountEntry) }, 5},
+	{"LedgerEntryExtensionV1", func() any { return new(xdr.LedgerEntryExtensionV1) }, 5},
 	{"TrustLineEntry", func() any { return new(xdr.TrustLineEntry) }, 5},
 	{"TrustLineEntryExtensionV2", func() any { return new(xdr.TrustLineEntryExtensionV2) }, 5},
 	{"OfferEntry", func() any { return new(xdr.OfferEntry) }, 5},
@@ -138,17 +175,62 @@ var registry = []xdrType{
 	{"ContractCodeEntry", func() any { return new(xdr.ContractCodeEntry) }, 5},
 	{"ContractDataEntry", func() any { return new(xdr.ContractDataEntry) }, 5},
 	{"ConfigSettingEntry", func() any { return new(xdr.ConfigSettingEntry) }, 5},
+
+	// DEX trade execution records. ClaimOfferAtom appears inside operation
+	// results when offers cross; V0 is the legacy form with a raw ed25519 key.
+	{"ClaimOfferAtom", func() any { return new(xdr.ClaimOfferAtom) }, 16},
+	{"ClaimOfferAtomV0", func() any { return new(xdr.ClaimOfferAtomV0) }, 15},
+
+	// A single ledger-state transition emitted in transaction meta.
+	{"LedgerEntryChange", func() any { return new(xdr.LedgerEntryChange) }, 17},
+
+	// Enum and union building blocks. Both decode from exactly 4 bytes,
+	// so they must rank below Auth (priority 2) to keep pipe detection stable.
+	{"ConfigSettingId", func() any { return new(xdr.ConfigSettingId) }, 1},
+	{"OperationBody", func() any { return new(xdr.OperationBody) }, 1},
 }
 
 // TypeNames returns every registered XDR type name, sorted, for use in help
 // text, shell completion and the --type flag.
 func TypeNames() []string {
+	registryMu.RLock()
+	defer registryMu.RUnlock()
 	names := make([]string, 0, len(registry))
 	for _, t := range registry {
 		names = append(names, t.name)
 	}
 	sort.Strings(names)
 	return names
+}
+
+// RegisterType dynamically registers a new XDR type in a thread-safe manner.
+// It returns an error if name is empty or already registered.
+func RegisterType(name string, ctor func() any, priority int) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("%w: type name must not be empty", ErrInvalidArgument)
+	}
+	if ctor == nil {
+		return fmt.Errorf("%w: constructor must not be nil", ErrInvalidArgument)
+	}
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	for _, t := range registry {
+		if t.name == name {
+			return fmt.Errorf("%w: type %q is already registered", ErrInvalidArgument, name)
+		}
+	}
+	registry = append(registry, xdrType{name: name, new: ctor, priority: priority})
+	return nil
+}
+
+// registryEntries returns a snapshot of the current registry.
+func registryEntries() []xdrType {
+	registryMu.RLock()
+	defer registryMu.RUnlock()
+	out := make([]xdrType, len(registry))
+	copy(out, registry)
+	return out
 }
 
 // normalizeInput trims whitespace and tolerates the URL-safe base64 alphabet,
@@ -168,15 +250,211 @@ func normalizeInput(s string) string {
 	return s
 }
 
-// decodeInto attempts to decode payload as the given registry entry. It
-// returns a Value on success.
+// DiagnosticStage identifies the decoding stage that failed.
+type DiagnosticStage string
+
+const (
+	// StageBase64 means the payload failed while being base64-decoded.
+	StageBase64 DiagnosticStage = "base64"
+	// StageXDR means the payload was valid base64 but failed XDR decoding.
+	StageXDR DiagnosticStage = "xdr"
+)
+
+// DiagnosticReason classifies a decode failure so callers can branch on it
+// without parsing the message.
+type DiagnosticReason string
+
+const (
+	// ReasonIllegalCharacter is a byte outside the base64 alphabet.
+	ReasonIllegalCharacter DiagnosticReason = "illegal character"
+	// ReasonPadding is malformed or missing base64 padding.
+	ReasonPadding DiagnosticReason = "invalid padding"
+	// ReasonTruncated means the input ended before the structure did.
+	ReasonTruncated DiagnosticReason = "truncated payload"
+	// ReasonTrailingBytes means decoding succeeded but bytes were left over.
+	ReasonTrailingBytes DiagnosticReason = "trailing bytes"
+	// ReasonMalformed covers structural XDR errors such as bad union tags.
+	ReasonMalformed DiagnosticReason = "malformed structure"
+)
+
+// DecodeDiagnostic reports exactly where and why a payload failed to decode.
 //
-// The SDK's SafeUnmarshalBase64 requires the input to be fully consumed, so a
-// payload with trailing bytes is rejected rather than silently truncated.
-// That strictness is what makes type detection viable at all.
-func decodeInto(t xdrType, payload string) (*Value, error) {
+// Offset is a zero-based byte offset. For StageBase64 it indexes the
+// normalised base64 text; for StageXDR it indexes the decoded binary payload.
+// Total is the length of that stage's input, so Offset == Total means the
+// input ran out at the end, which is the signature of a truncated payload.
+//
+// The type implements error and unwraps to both the stage sentinel
+// (ErrInvalidBase64 or ErrInvalidXDR) and the underlying decoder error, so
+// errors.Is and errors.As work as usual.
+type DecodeDiagnostic struct {
+	Stage    DiagnosticStage
+	Reason   DiagnosticReason
+	Offset   int
+	Total    int
+	TypeName string
+	Err      error
+}
+
+// Error renders a compact, byte-accurate description of the failure.
+func (d *DecodeDiagnostic) Error() string {
+	var b strings.Builder
+	if d.Stage == StageBase64 {
+		b.WriteString("invalid base64")
+	} else {
+		b.WriteString("invalid XDR")
+	}
+	if d.TypeName != "" {
+		b.WriteString(" (")
+		b.WriteString(d.TypeName)
+		b.WriteString(")")
+	}
+	fmt.Fprintf(&b, " at byte offset %d of %d: %s", d.Offset, d.Total, d.Reason)
+	if d.Err != nil {
+		b.WriteString(": ")
+		b.WriteString(d.Err.Error())
+	}
+	return b.String()
+}
+
+// Unwrap exposes both the stage sentinel and the decoder error to errors.Is
+// and errors.As.
+func (d *DecodeDiagnostic) Unwrap() []error {
+	sentinel := ErrInvalidXDR
+	if d.Stage == StageBase64 {
+		sentinel = ErrInvalidBase64
+	}
+	if d.Err == nil {
+		return []error{sentinel}
+	}
+	return []error{sentinel, d.Err}
+}
+
+// decodeBase64 decodes payload, attaching a byte-accurate diagnostic to any
+// failure. It distinguishes illegal characters from padding problems by
+// inspecting the byte that broke the decoder.
+func decodeBase64(payload string) ([]byte, error) {
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err == nil {
+		return raw, nil
+	}
+
+	diag := &DecodeDiagnostic{
+		Stage:  StageBase64,
+		Reason: ReasonPadding,
+		Offset: 0,
+		Total:  len(payload),
+		Err:    err,
+	}
+
+	var corrupt base64.CorruptInputError
+	if errors.As(err, &corrupt) {
+		diag.Offset = int(corrupt)
+		if diag.Offset < 0 {
+			diag.Offset = 0
+		}
+		badByte := diag.Offset < len(payload) && !isBase64Byte(payload[diag.Offset])
+		if badByte {
+			diag.Reason = ReasonIllegalCharacter
+		}
+		// Otherwise the characters are legal but the group is incomplete or
+		// mis-padded, which is what a truncated paste looks like.
+	} else {
+		diag.Reason = ReasonMalformed
+	}
+	return nil, diag
+}
+
+// isBase64Byte reports whether c belongs to the standard base64 alphabet or
+// is padding. It distinguishes an illegal character from malformed padding.
+func isBase64Byte(c byte) bool {
+	switch {
+	case c >= 'A' && c <= 'Z':
+		return true
+	case c >= 'a' && c <= 'z':
+		return true
+	case c >= '0' && c <= '9':
+		return true
+	case c == '+', c == '/', c == '=':
+		return true
+	default:
+		return false
+	}
+}
+
+// countingReader remembers where each Read started, which turns a decoder
+// error into the byte offset of the primitive that failed. The XDR decoder
+// reads one primitive at a time with io.ReadFull, so the start of the last
+// read is the failure site; for a truncated payload it is the end of input.
+type countingReader struct {
+	r             io.Reader
+	offset        int
+	lastReadStart int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	c.lastReadStart = c.offset
+	n, err := c.r.Read(p)
+	c.offset += n
+	return n, err
+}
+
+// unmarshalXDR decodes raw into dest, rejecting trailing bytes to preserve the
+// strictness type detection depends on. Decoding hostile input is this tool's
+// job, so a panic from a malformed nested length also becomes a diagnostic.
+func unmarshalXDR(raw []byte, dest any, typeName string) (err error) {
+	cr := &countingReader{r: bytes.NewReader(raw)}
+	// The SDK hands MaxDepth straight to generated DecodeFrom methods, so it
+	// must be explicit; zero is not defaulted on that path.
+	opts := xdr.DecodeOptions{MaxInputLen: len(raw), MaxDepth: xdr3.DecodeDefaultMaxDepth}
+	defer func() {
+		if r := recover(); r != nil {
+			err = &DecodeDiagnostic{
+				Stage:    StageXDR,
+				Reason:   ReasonMalformed,
+				Offset:   cr.lastReadStart,
+				Total:    len(raw),
+				TypeName: typeName,
+				Err:      fmt.Errorf("decoder panicked on malformed input: %v", r),
+			}
+		}
+	}()
+
+	_, decErr := xdr.UnmarshalWithOptions(cr, dest, opts)
+	if decErr != nil {
+		reason := ReasonMalformed
+		offset := cr.lastReadStart
+		if errors.Is(decErr, io.EOF) || errors.Is(decErr, io.ErrUnexpectedEOF) {
+			reason = ReasonTruncated
+			offset = len(raw)
+		}
+		return &DecodeDiagnostic{
+			Stage:    StageXDR,
+			Reason:   reason,
+			Offset:   offset,
+			Total:    len(raw),
+			TypeName: typeName,
+			Err:      decErr,
+		}
+	}
+	if cr.offset != len(raw) {
+		return &DecodeDiagnostic{
+			Stage:    StageXDR,
+			Reason:   ReasonTrailingBytes,
+			Offset:   cr.offset,
+			Total:    len(raw),
+			TypeName: typeName,
+			Err:      fmt.Errorf("input not fully consumed: expected %d bytes, decoded %d", len(raw), cr.offset),
+		}
+	}
+	return nil
+}
+
+// decodeInto attempts to decode raw as the given registry entry. It returns a
+// Value on success.
+func decodeInto(t xdrType, raw []byte) (*Value, error) {
 	dest := t.new()
-	if err := safeUnmarshal(payload, dest); err != nil {
+	if err := unmarshalXDR(raw, dest, t.name); err != nil {
 		return nil, err
 	}
 	rv := reflect.ValueOf(dest).Elem()
@@ -188,19 +466,24 @@ func decodeInto(t xdrType, payload string) (*Value, error) {
 	return &Value{Type: t.name, Node: node, Raw: dest}, nil
 }
 
-// safeUnmarshal wraps the SDK decoder with a recover. Decoding hostile input
-// is this tool's entire job, and a malformed length prefix deep inside a
-// nested union should surface as an error, not a crash.
-func safeUnmarshal(payload string, dest any) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("%w: decoder panicked on malformed input: %v", ErrInvalidXDR, r)
-		}
-	}()
-	if err := xdr.SafeUnmarshalBase64(payload, dest); err != nil {
-		return fmt.Errorf("%w: xdr decode: %w", ErrInvalidXDR, err)
+// noMatchError preserves ErrNoMatch while carrying the closest diagnostic so
+// callers still learn where the payload went wrong.
+type noMatchError struct {
+	diagnostic *DecodeDiagnostic
+}
+
+func (e *noMatchError) Error() string {
+	if e.diagnostic == nil {
+		return ErrNoMatch.Error()
 	}
-	return nil
+	return fmt.Sprintf("%s: closest match %s", ErrNoMatch, e.diagnostic)
+}
+
+func (e *noMatchError) Unwrap() []error {
+	if e.diagnostic == nil {
+		return []error{ErrNoMatch}
+	}
+	return []error{ErrNoMatch, e.diagnostic}
 }
 
 // Detect decodes payload against every registered XDR type and returns the
@@ -215,15 +498,23 @@ func Detect(payload string) ([]Candidate, error) {
 	if payload == "" {
 		return nil, ErrEmptyInput
 	}
-	raw, err := base64.StdEncoding.DecodeString(payload)
+	raw, err := decodeBase64(payload)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidBase64, err)
+		return nil, err
 	}
 
 	var out []Candidate
-	for _, t := range registry {
-		v, decErr := decodeInto(t, payload)
+	var closest *DecodeDiagnostic
+	for _, t := range registryEntries() {
+		if detectExcluded[t.name] {
+			continue
+		}
+		v, decErr := decodeInto(t, raw)
 		if decErr != nil {
+			var diag *DecodeDiagnostic
+			if errors.As(decErr, &diag) && (closest == nil || diag.Offset > closest.Offset) {
+				closest = diag
+			}
 			continue
 		}
 		out = append(out, Candidate{
@@ -233,7 +524,7 @@ func Detect(payload string) ([]Candidate, error) {
 		})
 	}
 	if len(out) == 0 {
-		return nil, ErrNoMatch
+		return nil, &noMatchError{diagnostic: closest}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Score > out[j].Score })
 	return out, nil
@@ -244,7 +535,11 @@ func Detect(payload string) ([]Candidate, error) {
 //
 //   - the registry priority dominates, so common types win ties;
 //   - trees with more decoded content score higher, since a type that
-//     explains many bytes is a better fit than one that explains few.
+//     explains many bytes is a better fit than one that explains few;
+//   - for exactly 32-byte (256-bit) payloads, an additional disambiguation
+//     pass boosts AccountID when the first scalar looks like a G-address and
+//     boosts Hash when the value renders as 64 lowercase hex characters,
+//     reducing false positives when users paste raw keys or hashes.
 func scoreCandidate(t xdrType, v *Value, rawLen int) int {
 	score := t.priority * 1000
 	score += countNodes(v.Node)
@@ -253,7 +548,56 @@ func scoreCandidate(t xdrType, v *Value, rawLen int) int {
 	if rawLen <= 8 {
 		score = t.priority * 1000
 	}
+	// 32-byte disambiguation: a G-address first scalar favours AccountID/
+	// SignerKey; a 64-char lowercase hex scalar favours Hash types.
+	if rawLen == 32 {
+		if firstScalar := firstScalarValue(v.Node); firstScalar != "" {
+			switch {
+			case strings.HasPrefix(firstScalar, "G") && len(firstScalar) == 56:
+				// Looks like a Stellar account address.
+				if t.name == "SignerKey" {
+					score += 500
+				}
+			case isLowercaseHex64(firstScalar):
+				// Looks like a raw hash rendered as hex.
+				if t.name == "Hash" {
+					score += 500
+				}
+			}
+		}
+	}
 	return score
+}
+
+// firstScalarValue returns the string representation of the first scalar node
+// in the tree, or "" when there is none.
+func firstScalarValue(n *Node) string {
+	if n == nil {
+		return ""
+	}
+	if n.Kind == KindScalar {
+		return fmt.Sprintf("%v", n.Value)
+	}
+	for _, child := range n.Children {
+		if s := firstScalarValue(child); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// isLowercaseHex64 reports whether s is exactly 64 lowercase hexadecimal
+// characters, which is the canonical rendering of a 32-byte hash.
+func isLowercaseHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func countNodes(n *Node) int {
@@ -286,17 +630,70 @@ func DecodeAs(payload, typeName string) (*Value, error) {
 	if payload == "" {
 		return nil, ErrEmptyInput
 	}
-	for _, t := range registry {
+	raw, err := decodeBase64(payload)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range registryEntries() {
 		if strings.EqualFold(t.name, typeName) {
-			if _, err := base64.StdEncoding.DecodeString(payload); err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrInvalidBase64, err)
-			}
-			v, err := decodeInto(t, payload)
-			if err != nil {
-				return nil, fmt.Errorf("input is not a valid %s: %w", t.name, err)
+			v, decErr := decodeInto(t, raw)
+			if decErr != nil {
+				return nil, decErr
 			}
 			return v, nil
 		}
 	}
 	return nil, fmt.Errorf("%w: %q (see `lens types` for the supported list)", ErrUnknownType, typeName)
+}
+
+// ValidationResult describes a successful Validate call.
+type ValidationResult struct {
+	// Type is the XDR type the payload validated as.
+	Type string
+	// Bytes is the size of the decoded binary payload.
+	Bytes int
+}
+
+// Validate checks that payload is syntactically valid XDR without building a
+// Node tree, applying enrichers or formatting anything. It is the fast path
+// behind `lens decode --validate-only`.
+//
+// When typeName is empty the payload is matched against the registry without
+// materialising trees. The returned error is a *DecodeDiagnostic whenever the
+// failure has a byte offset, so callers can report exactly where decoding
+// stopped.
+func Validate(payload, typeName string) (*ValidationResult, error) {
+	payload = normalizeInput(payload)
+	if payload == "" {
+		return nil, ErrEmptyInput
+	}
+	raw, err := decodeBase64(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	if typeName != "" {
+		for _, t := range registry {
+			if strings.EqualFold(t.name, typeName) {
+				if err := unmarshalXDR(raw, t.new(), t.name); err != nil {
+					return nil, err
+				}
+				return &ValidationResult{Type: t.name, Bytes: len(raw)}, nil
+			}
+		}
+		return nil, fmt.Errorf("%w: %q (see `lens types` for the supported list)", ErrUnknownType, typeName)
+	}
+
+	var closest *DecodeDiagnostic
+	for _, t := range registry {
+		if err := unmarshalXDR(raw, t.new(), t.name); err != nil {
+			var diag *DecodeDiagnostic
+			if errors.As(err, &diag) && (closest == nil || diag.Offset > closest.Offset) {
+				closest = diag
+			}
+			continue
+		}
+		return &ValidationResult{Type: t.name, Bytes: len(raw)}, nil
+	}
+	return nil, &noMatchError{diagnostic: closest}
 }

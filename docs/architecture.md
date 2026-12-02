@@ -6,6 +6,13 @@ where to make the three changes contributors most often want to make:
 - [Adding a new XDR type](#adding-a-new-xdr-type)
 - [Improving how a type is rendered](#adding-an-enricher)
 - [Adding a new output format](#adding-a-formatter)
+- [Authoring Enrichers & Formatters Guide](contributing/authoring_enrichers.md)
+- [Semantic Diffing in CI Guide](guides/semantic_diffing.md)
+- [LedgerCloseMeta & Bucket List Guide](guides/ledger_close_meta.md)
+- [XDR Type Detection Heuristics & Scoring Guide](architecture/detection.md)
+- [Debugging Failed Transactions Guide](guides/debugging_failures.md)
+- [Soroban Smart Contract Specifications Guide](guides/soroban_specs.md)
+- [JSON Schema & Encoding Reference](encode/schema_reference.md)
 
 ## The pipeline
 
@@ -40,6 +47,21 @@ explicitly offline-first: it runs with the standard proxy variables cleared to
 ensure no network pathway is introduced by the command wrapper or default
 runtime environment.
 
+## Decode diagnostics
+
+Both decoding stages report a byte offset instead of a generic failure. Base64
+failures distinguish an illegal character from malformed padding and index the
+normalised base64 text; XDR failures index the decoded binary payload and
+distinguish `truncated payload`, `trailing bytes`, and `malformed structure`.
+`DecodeDiagnostic` (in `pkg/lens/decode.go`) carries the stage, reason, offset,
+total length and type name, and unwraps to both the stage sentinel and the
+underlying decoder error, so `errors.Is`/`errors.As` keep working. The decoder
+reads through a counting reader, which makes the start of the failing primitive
+the reported offset; for a truncated payload that is the end of the input.
+
+`lens.Validate` runs the same stages without building a `Node` tree, which is
+what `lens decode --validate-only` uses for ingestion pipelines.
+
 ## Package layout
 
 ```
@@ -48,6 +70,7 @@ internal/cli/          cobra commands — deliberately thin
   root.go              command tree, global flags, explore (TUI) command
   decode.go            decode + types commands, formatting and spec decoding flags
   encode.go            encode command for JSON -> base64 XDR
+  convert.go           base64 <-> hex <-> raw conversion with line/column errors
   explain.go           explain command, exit-code plumbing
   diff.go              diff command
   meta_diff.go         transaction metadata balance-diff command
@@ -56,10 +79,12 @@ internal/cli/          cobra commands — deliberately thin
   output.go            --quiet and atomic --output destination selection
   exitcodes.go         installed exit-code policy (0 / 1 / 2 / 3)
   completion.go        shell completion for bash/zsh/fish/powershell
-  tui_tree.go          interactive terminal tree explorer (TUI)
+  tui_tree.go          interactive terminal tree explorer (TUI), with per-tab
+                       Envelope/Result/Meta views for bundled payloads
 pkg/lens/              the library; this is the reusable surface
   errors.go            stable error kinds and errors.Is-compatible sentinels
-  decode.go            type registry, Detect, Decode, DecodeAs
+  decode.go            type registry, Detect, Decode, DecodeAs, Validate and
+                       byte-offset DecodeDiagnostic failures
   registry_index.go    introspection: RegistryIndex, categories, min sizes
   node.go              the neutral Node tree — the only file using reflection
   enrich.go            per-type human rendering (strkey, amounts, timestamps)
@@ -77,6 +102,7 @@ pkg/lens/              the library; this is the reusable surface
   contract_executable.go contract executables: wasm hash, built-in token, external refs
   overlay.go           peer addresses, certificate keys, overlay message names
   tx_history.go        ledger-sequence field notes for history sets and batches
+  asset.go             strict SEP-11 asset string parsing and canonical formatting
   asset_types.go       asset details and Stellar Asset Contract id derivation
   validate.go          strict schema validation for JSON templates
   coerce.go            permissive type coercion & number parsing (stringified numbers, hex, assets)
@@ -126,8 +152,12 @@ pkg/lens/              the library; this is the reusable surface
     csv.go             flat CSV export for batch ledger envelopes
     markdown.go        GitHub-flavored Markdown transaction reports
     html.go            self-contained offline HTML reports
-    mermaid.go         Mermaid flowchart (graph TD) transaction visualization
+    mermaid.go         Mermaid flowcharts and Soroban sequence diagrams
     junit.go           JUnit XML test reports for CI gatekeeping
+    sarif.go           SARIF 2.1.0 findings for Code Scanning
+    latex.go           LaTeX booktabs tables for reports and papers
+    dot.go             Graphviz DOT graphs of accounts, ops and contracts
+    soroban_flow.go    shared Soroban invocation extraction
     linediff.go        shared line alignment for unified and side-by-side diffs
     unified.go         standard unified diff for CI review comments
     json_patch.go      RFC 6902 JSON Patch output
@@ -345,15 +375,20 @@ reviewer can consume. All three are deterministic and make no network calls.
   `patch`-style consumer expects, so a structural change can be attached to a
   review verbatim. Identical values produce no output, matching diff(1).
 - `format/json_patch.go` emits an RFC 6902 JSON Patch: an array of `add`,
-  `remove` and `replace` operations addressed by RFC 6901 JSON Pointers
-  relative to the decoded value. When the two decoded values are supplied with
-  `WithJSONPatchSources`, each operation carries the full JSON subtree from the
-  tree, so the patch is directly applicable; without them the scalar recorded
-  on the change is used.
+  `remove`, `replace` and `move` operations addressed by RFC 6901 JSON
+  Pointers relative to the decoded value. A reordered list element becomes a
+  `move` whose `from` names its old index and whose `path` names its new one,
+  rather than a `remove`/`add` pair. When the two decoded values are supplied
+  with `WithJSONPatchSources`, each non-move operation carries the full JSON
+  subtree from the tree, so the patch is directly applicable; without them the
+  scalar recorded on the change is used.
 - `format/side_by_side.go` emits a colourised two-column view, pairing each
-  removed line with the added line that replaced it. Columns are padded before
-  colour is applied, so ANSI escapes never disturb the layout, and the palette
-  comes from the same environment-selected theme as the other terminal output.
+  removed line with the added line that replaced it. A replaced line isolates
+  the run of characters between the longest common prefix and suffix and
+  layers the `AddInline`/`RemoveInline` palette styles over it, so only the
+  part that moved is emphasised. Columns are padded before colour is applied,
+  so ANSI escapes never disturb the layout, and the palette comes from the
+  same environment-selected theme as the other terminal output.
 
 `format/linediff.go` provides the shared engine: it flattens a decoded value
 into a deterministic one-line-per-node stream and aligns two streams with an
@@ -477,6 +512,23 @@ So the walker does three things generically:
 3. **Renders byte sequences as hex.** A 32-byte hash is a hex string, not a
    list of 32 integers.
 
+### Scratch buffers
+
+Large ledger batches build many trees, so the walker reuses its temporary
+buffers through `sync.Pool`. A struct collects its children in a pooled slice
+and then copies them into an exactly sized one; byte sequences are hex-encoded
+in a pooled buffer. Lists and maps know their size up front and allocate once.
+
+A finished `Node` never refers to pooled memory, so trees stay safe to keep,
+share and mutate. Child buffers are cleared before they are returned, so the pool
+cannot keep a tree alive, and unusually large buffers are left to the garbage
+collector. `BenchmarkBuildNode` in
+[`node_test.go`](../pkg/lens/node_test.go) reports the walker's allocations:
+
+```sh
+go test ./pkg/lens -run '^$' -bench 'BenchmarkBuildNode' -benchmem
+```
+
 ### Robustness
 
 Generated XDR accessors dereference union arms without checking the
@@ -485,6 +537,10 @@ on a zero value is a nil dereference. Since this tool's entire job is parsing
 untrusted, possibly truncated blobs, both the decoder and every enricher run
 behind a `recover`. A value we cannot prettify degrades to its generic
 rendering; it never takes the process down.
+
+For comprehensive security guidelines, depth limits (`maxDepth = 200`), payload
+size limits, and production hardening recommendations when processing untrusted
+inputs, see [docs/security/untrusted_xdr.md](security/untrusted_xdr.md).
 
 ### Deterministic output
 
@@ -498,6 +554,8 @@ identical input produce byte-identical output. This property is tested by
 `TestJSONFormatterDeterministicMapKeys` in `format/format_test.go`.
 
 ## Adding a new XDR type
+
+For an in-depth reference on candidate scoring, wire size filters, and resolving ambiguous payloads, see the [XDR Type Detection & Scoring Guide](architecture/detection.md).
 
 Add one line to `registry` in [`decode.go`](../pkg/lens/decode.go):
 
@@ -545,8 +603,9 @@ decoded with `--type` in practice.
 
 ## Adding an enricher
 
-Enrichers turn an XDR value into something a human recognises. `enricherFor` in
-[`enrich.go`](../pkg/lens/enrich.go) maps a concrete XDR type to its enricher.
+Enrichers turn an XDR value into something a human recognises. For a detailed step-by-step tutorial, see [Authoring Enrichers & Formatters](contributing/authoring_enrichers.md).
+
+`enricherFor` in [`enrich.go`](../pkg/lens/enrich.go) maps a concrete XDR type to its enricher.
 The core entries are a declaration-time literal; a type added by a feature file
 registers itself without touching `enrich.go` at all:
 
@@ -778,6 +837,8 @@ when the type or field name is enough.
 
 ## Adding a formatter
 
+Formatters render decoded node trees into concrete outputs. For a step-by-step tutorial on writing formatters, see [Authoring Enrichers & Formatters](contributing/authoring_enrichers.md#the-formatter-interface).
+
 Implement `Formatter` in [`format/format.go`](../pkg/lens/format/format.go):
 
 ```go
@@ -846,6 +907,12 @@ Two small APIs round out the library for tooling use:
   deterministic, offline, and different on every network. `DescribeAssetValue`
   does the same for an already-decoded `Value` and reports `ErrNotAsset` when
   the value is not an asset.
+- [`ParseAsset` and `FormatAsset`](../pkg/lens/asset.go) convert between
+  `xdr.Asset` and the SEP-11 strings `native` and `CODE:ISSUER`, with no network
+  access. Parsing is strict, so every accepted string formats back to itself,
+  and failures wrap `ErrMalformedAsset`. `FormatAsset` returns `""` for a value
+  with no canonical form rather than panicking on untrusted XDR. `CoerceAsset`
+  remains the permissive entry point for JSON templates.
 
 `ContractId` and `ScAddress` values anywhere in a decoded tree render as strkey
 addresses too, via enrichers registered in `asset_types.go` — a contract id
@@ -897,6 +964,15 @@ whose cause is provable from the operation's own parameters:
   and the permanence of `auth_immutable` behind `immutable_set`. Each mirrors
   the corresponding check in stellar-core's `MergeOpFrame::doApply`, in the
   same order core applies them.
+
+`payment` and `clawback` failures also carry a `Reason.Context` line built from
+the operation body. `DiagnosePaymentFailure` names the destination, asset, issuer
+and amount, and the step that unblocks the payment: `CreateAccount` for a missing
+destination, `ChangeTrust` for a missing trustline, `SetTrustLineFlagsOp` for an
+unauthorized one, and the trustline limit for `line_full`.
+`DiagnoseClawbackFailure` points at the issuer's `AUTH_CLAWBACK_ENABLED_FLAG`,
+which must be set before a trustline is opened, and at the rule that a claimable
+balance must have clawback enabled when it is created.
 
 It never touches `Code` or `Constant`, never invents ledger state, and a code
 it cannot pin down keeps the generic per-code text — a result explained
@@ -1310,12 +1386,35 @@ the [README](../README.md#lens-explain--why-did-this-fail) for usage.
 - Formats both transaction summaries (headline, outcome badge, operations table, preconditions) and complete hierarchical node trees.
 - Reachable from the CLI as `lens decode --format html`.
 
-## Mermaid flowchart formatter (`pkg/lens/format/mermaid.go`)
+## Mermaid formatter (`pkg/lens/format/mermaid.go`)
 
-`MermaidFormatter` converts transaction operations and participant accounts into Mermaid graph definitions (`graph TD`).
-- Renders source accounts, fee-bump wrappers, and directed arrows indicating operation details, asset transfers, or Soroban contract calls.
-- Provides fallback rendering of node hierarchies for general XDR types.
+`MermaidFormatter` renders Soroban invocation flows as sequence diagrams and everything else as a flowchart (`graph TD`).
+- A `TransactionEnvelope` with invoke-host-function operations, an `InvokeHostFunctionOp`, or a `SorobanAuthorizationEntry` becomes a `sequenceDiagram`: participants are the transaction, accounts and contracts, solid arrows are root calls and dashed arrows are authorised calls.
+- Other transactions render as a flowchart of source accounts, fee-bump wrappers, and directed operation arrows; general XDR types fall back to their node hierarchy.
 - Reachable from the CLI as `lens decode --format mermaid`.
+
+## SARIF formatter (`pkg/lens/format/sarif.go`)
+
+`SARIFFormatter` emits SARIF 2.1.0, the format GitHub Code Scanning and GitLab Security ingest.
+- Failed transactions, fee-bump inner failures and failed operations become `error` results; non-fatal lens warnings become `warning` results.
+- Each distinct result code is a rule keyed by its canonical id, so a scanner tracks the same rule across runs.
+- Output is deterministic, with rules sorted by id and results in transaction order.
+- Reachable from the CLI as `lens explain --format sarif`.
+
+## LaTeX formatter (`pkg/lens/format/latex.go`)
+
+`LaTeXFormatter` renders decoded values as a booktabs `table`/`tabular` environment for papers and reports.
+- Transactions export the high-level explain fields and one row per operation; other types flatten to dotted-path/value rows.
+- Every cell is escaped, so `_`, `$`, `&`, `%`, `#`, braces, `~` and `^` typeset literally.
+- Reachable from the CLI as `lens decode --format latex`.
+
+## Graphviz DOT formatter (`pkg/lens/format/dot.go`)
+
+`DOTFormatter` emits a `digraph` for `dot -Tsvg`.
+- Transactions show source and fee-bump accounts, operation nodes, payment destinations, and the contracts invoked by Soroban operations; edges are directed and labelled.
+- Other XDR types fall back to their decoded node tree.
+- Labels and ids are escaped and every edge endpoint is declared, so the output parses.
+- Reachable from the CLI as `lens decode --format dot`.
 
 ## JUnit XML test reports (`pkg/lens/format/junit.go`)
 
@@ -1365,13 +1464,14 @@ Jenkins, GitLab CI, CircleCI and other CI systems already know how to display.
 ## Contract spec-aware ScVal decoding (`pkg/lens/spec_decode.go`)
 
 Soroban smart contracts encode arguments, return types, storage entries, and events as opaque `xdr.ScVal` structures. `pkg/lens/spec_decode.go` resolves these generic values against contract specifications:
-- Accepts contract specs as raw XDR byte slices/streams or extracted from WebAssembly (`.wasm`) binaries via the `contractspecv0` custom section.
+- Accepts contract specs as raw XDR byte slices/streams, extracted from WebAssembly (`.wasm`) binaries via the `contractspecv0` custom section, or as the JSON export of `stellar contract info interface --output json` (`pkg/lens/spec_json.go`).
 - Resolves:
   - UDT Structs (`ScSpecUdtStructV0`): Maps tuple/map fields to human-readable struct member names.
   - UDT Enums (`ScSpecUdtEnumV0`): Maps numeric discriminant values to enum variant identifiers.
   - UDT Unions (`ScSpecUdtUnionV0`): Labels case names and associated values.
   - Function Invocations (`ScSpecFunctionV0`): Resolves function names and parameter lists in `InvokeHostFunctionOp`.
-- Usable via `--spec <spec.xdr|contract.wasm>` in `lens decode`.
+- Decoded `ScVal` trees are mapped by a `SpecResolver`: positions with a declared type (function arguments, struct fields, union payloads) are resolved against that type, and untyped values are matched by shape only when exactly one struct or union fits. Anything else keeps its wire shape.
+- Usable via `--spec <spec.xdr|contract.wasm|contract.json>` in `lens decode`.
 
 ## Streaming XDR Architecture (`stream_parser.go`)
 
