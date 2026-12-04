@@ -152,6 +152,18 @@ lumen buying liabilities behind dest_full.`,
 				}
 			}
 
+			if metaVal != nil {
+				var resVal *lens.Value
+				if primary.Type == "TransactionResult" {
+					resVal = primary
+				} else {
+					resVal = resultVal
+				}
+				if resVal != nil {
+					if trap, err := lens.CorrelateTrapFromValues(resVal, metaVal); err == nil && trap.Trapped {
+						summary.DiagnosticTrace = trap.DiagnosticTrace
+					}
+				}
 			if formatName != "" && formatName != "sarif" {
 				return fmt.Errorf("%w: unsupported --format %q; explain supports \"sarif\"", lens.ErrInvalidArgument, formatName)
 			}
