@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"math/big"
+	"strconv"
 	"testing"
 
 	"github.com/stellar/go-stellar-sdk/strkey"
@@ -340,7 +341,7 @@ func TestCoerceAmount(t *testing.T) {
 	if err != nil || a != 10000000 {
 		t.Errorf("failed integer amount: %v", err)
 	}
-	// float decimal XLM
+	// fractional float is whole units
 	a, err = CoerceAmount(1.5)
 	if err != nil || a != 15000000 {
 		t.Errorf("failed float amount: %v, got %d", err, a)
@@ -373,6 +374,92 @@ func TestCoerceAmount(t *testing.T) {
 	_, err = CoerceAmount([]string{"bad"})
 	if err == nil {
 		t.Errorf("expected error on unsupported")
+	}
+}
+
+func TestCoerceAmountUnitRules(t *testing.T) {
+	tests := []struct {
+		name  string
+		in    any
+		want  int64
+		fails bool
+	}{
+		{name: "int is stroops", in: 1, want: 1},
+		{name: "int64 is stroops", in: int64(25), want: 25},
+		{name: "uint32 is stroops", in: uint32(7), want: 7},
+		{name: "float 1.0 is integral so stroops", in: 1.0, want: 1},
+		{name: "float64(100) is stroops", in: float64(100), want: 100},
+		{name: "float32(100) is stroops", in: float32(100), want: 100},
+		{name: "float 1.5 is whole units", in: 1.5, want: 15_000_000},
+		{name: "float 0.1 is exact at 7 decimals", in: 0.1, want: 1_000_000},
+		{name: "float 0.0000001 is one stroop", in: 0.0000001, want: 1},
+		{name: "float32 0.5 is whole units", in: float32(0.5), want: 5_000_000},
+		{name: "float with 8 decimals is rejected", in: 0.00000001, fails: true},
+		{name: "float NaN is rejected", in: math.NaN(), fails: true},
+		{name: "float +Inf is rejected", in: math.Inf(1), fails: true},
+		{name: "integral float beyond int64 is rejected", in: 1e30, fails: true},
+		{name: "json.Number integer is stroops", in: json.Number("100"), want: 100},
+		{name: "json.Number decimal is whole units", in: json.Number("1.0"), want: 10_000_000},
+		{name: "digit string is stroops", in: "1", want: 1},
+		{name: "digit string with separators", in: "1_000", want: 1000},
+		{name: "decimal string is whole units", in: "1.0", want: 10_000_000},
+		{name: "integer with XLM is whole units", in: "1 XLM", want: 10_000_000},
+		{name: "lowercase xlm suffix", in: "2 xlm", want: 20_000_000},
+		{name: "decimal with XLM", in: "1.5 XLM", want: 15_000_000},
+		{name: "seven decimals with XLM", in: "1.0000000 XLM", want: 10_000_000},
+		{name: "asset code suffix is whole units", in: "3 USDC", want: 30_000_000},
+		{name: "stroop suffix", in: "1 stroop", want: 1},
+		{name: "stroops suffix", in: "100 stroops", want: 100},
+		{name: "decimal stroops are rejected", in: "1.5 stroops", fails: true},
+		{name: "more than seven decimals", in: "1.00000001", fails: true},
+		{name: "more than seven decimals with XLM", in: "1.00000001 XLM", fails: true},
+		{name: "unit that is not an asset code", in: "1 not-a-unit", fails: true},
+		{name: "extra words", in: "1 XLM please", fails: true},
+		{name: "empty string", in: "  ", fails: true},
+		{name: "not a number", in: "abc", fails: true},
+		{name: "not a number with unit", in: "abc XLM", fails: true},
+		{name: "whole units overflow", in: "99999999999999 XLM", fails: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := CoerceAmount(tc.in)
+			if tc.fails {
+				if err == nil {
+					t.Fatalf("CoerceAmount(%#v) = %d, want an error", tc.in, got)
+				}
+				if !errors.Is(err, ErrCoercionFailed) {
+					t.Errorf("error = %v, want one wrapping ErrCoercionFailed", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CoerceAmount(%#v) error = %v", tc.in, err)
+			}
+			if got != tc.want {
+				t.Errorf("CoerceAmount(%#v) = %d, want %d", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCoerceAmountJSONNumberMatchesFloat(t *testing.T) {
+	for _, n := range []string{"100", "1", "0", "5000000"} {
+		fromNumber, err := CoerceAmount(json.Number(n))
+		if err != nil {
+			t.Fatalf("json.Number(%q): %v", n, err)
+		}
+		f, err := strconv.ParseFloat(n, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fromFloat, err := CoerceAmount(f)
+		if err != nil {
+			t.Fatalf("float64(%v): %v", f, err)
+		}
+		if fromNumber != fromFloat {
+			t.Errorf("json.Number(%q) = %d but float64(%v) = %d", n, fromNumber, f, fromFloat)
+		}
 	}
 }
 

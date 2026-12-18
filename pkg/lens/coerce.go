@@ -406,9 +406,25 @@ func CoerceHash(v any) ([32]byte, error) {
 	return hash, nil
 }
 
+// amountUnitRegex matches the unit suffix of an amount string: an asset code of
+// 1 to 12 alphanumeric characters, such as "XLM" or "USDC".
+var amountUnitRegex = regexp.MustCompile(`^[A-Za-z0-9]{1,12}$`)
+
 // CoerceAmount parses an amount into stroops (int64).
-// Accepts integer stroops (e.g. 10000000), stringified stroops ("10000000"),
-// or decimal amounts ("1.5", "1.5 XLM").
+//
+// The unit comes from what was written, never from the Go type alone:
+//
+//   - Bare integers are stroops: every Go integer type, an integral
+//     json.Number, and a string of digits ("10000000").
+//   - A value with a decimal point or with an XLM / asset-code suffix is in
+//     whole units: "1.0", "1.5 XLM", "1 XLM" and "1.0000000 XLM".
+//   - The suffix "stroop" or "stroops" marks stroops explicitly.
+//   - A float32 or float64 carries no text, so an integral float is read as
+//     stroops, exactly like the same json.Number, and a fractional float is
+//     read as whole units. A float that is not exactly representable at seven
+//     decimal places is rejected.
+//
+// More than seven decimal places always return ErrCoercionFailed.
 func CoerceAmount(v any) (int64, error) {
 	if v == nil {
 		return 0, fmt.Errorf("%w: cannot coerce nil to amount", ErrCoercionFailed)
@@ -417,41 +433,74 @@ func CoerceAmount(v any) (int64, error) {
 	switch val := v.(type) {
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 		return CoerceInt64(val)
-	case float32, float64:
-		// Float amount, format as decimal string and parse through amount.ParseInt64
-		s := fmt.Sprintf("%.7f", val)
-		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
-		stroops, err := amount.ParseInt64(s)
-		if err != nil {
-			return 0, fmt.Errorf("%w: invalid float amount %v: %w", ErrCoercionFailed, v, err)
-		}
-		return stroops, nil
+	case float32:
+		return coerceFloatAmount(float64(val), strconv.FormatFloat(float64(val), 'f', -1, 32), v)
+	case float64:
+		return coerceFloatAmount(val, strconv.FormatFloat(val, 'f', -1, 64), v)
 	case json.Number:
 		return CoerceAmount(string(val))
 	case string:
-		s := cleanNumberString(val)
-		// Strip currency suffix like " XLM" or " stroops"
-		parts := strings.Fields(s)
-		if len(parts) > 1 {
-			unit := strings.ToLower(parts[1])
-			if unit == "stroop" || unit == "stroops" {
-				return CoerceInt64(parts[0])
-			}
-			s = parts[0]
-		}
-		// If it contains a decimal point, parse as fractional amount
-		if strings.Contains(s, ".") {
-			stroops, err := amount.ParseInt64(s)
-			if err != nil {
-				return 0, fmt.Errorf("%w: invalid decimal amount %q: %w", ErrCoercionFailed, val, err)
-			}
-			return stroops, nil
-		}
-		// Otherwise parse as integer stroops
-		return CoerceInt64(s)
+		return coerceAmountString(val)
 	default:
 		return 0, fmt.Errorf("%w: unsupported type %T for amount", ErrCoercionFailed, v)
 	}
+}
+
+// coerceFloatAmount applies the float rule of CoerceAmount. shortest is the
+// shortest decimal text that round-trips the float, so 0.1 stays "0.1" rather
+// than its binary expansion.
+func coerceFloatAmount(f float64, shortest string, orig any) (int64, error) {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, fmt.Errorf("%w: invalid float amount %v", ErrCoercionFailed, orig)
+	}
+	if f == math.Trunc(f) {
+		// Integral: stroops, matching json.Number.
+		return parseAmountDigits(shortest, orig)
+	}
+	return parseAmountDecimal(shortest, orig)
+}
+
+func coerceAmountString(val string) (int64, error) {
+	s := cleanNumberString(val)
+	fields := strings.Fields(s)
+	switch len(fields) {
+	case 0:
+		return 0, fmt.Errorf("%w: empty amount", ErrCoercionFailed)
+	case 1:
+		if strings.Contains(fields[0], ".") {
+			return parseAmountDecimal(fields[0], val)
+		}
+		return parseAmountDigits(fields[0], val)
+	case 2:
+		number, unit := fields[0], fields[1]
+		if !amountUnitRegex.MatchString(unit) {
+			return 0, fmt.Errorf("%w: invalid amount unit %q in %q", ErrCoercionFailed, unit, val)
+		}
+		if lower := strings.ToLower(unit); lower == "stroop" || lower == "stroops" {
+			return parseAmountDigits(number, val)
+		}
+		return parseAmountDecimal(number, val)
+	default:
+		return 0, fmt.Errorf("%w: invalid amount %q: expected a number and an optional unit", ErrCoercionFailed, val)
+	}
+}
+
+// parseAmountDigits parses an amount written in stroops.
+func parseAmountDigits(s string, orig any) (int64, error) {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%w: invalid stroop amount %v: %w", ErrCoercionFailed, orig, err)
+	}
+	return n, nil
+}
+
+// parseAmountDecimal parses an amount written in whole units into stroops.
+func parseAmountDecimal(s string, orig any) (int64, error) {
+	stroops, err := amount.ParseInt64(s)
+	if err != nil {
+		return 0, fmt.Errorf("%w: invalid amount %v: %w", ErrCoercionFailed, orig, err)
+	}
+	return stroops, nil
 }
 
 // CoerceAccountID parses a Stellar strkey (G...), hex string, or raw 32 bytes into an xdr.AccountId.
