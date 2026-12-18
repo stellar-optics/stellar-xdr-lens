@@ -1,8 +1,10 @@
 package lens_test
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
@@ -231,4 +233,179 @@ func TestDetectReportsContractDataEntry(t *testing.T) {
 	if !names["ContractDataEntry"] {
 		t.Errorf("Detect() candidates = %v, want ContractDataEntry among them", cands)
 	}
+}
+
+func sacAddrVal(t *testing.T, address string) xdr.ScVal {
+	t.Helper()
+	sa := testScAddress(t, address)
+	return xdr.ScVal{Type: xdr.ScValTypeScvAddress, Address: &sa}
+}
+
+func sacVec(elems ...xdr.ScVal) xdr.ScVal {
+	vec := xdr.ScVec(elems)
+	p := &vec
+	return xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: &p}
+}
+
+func sacMap(pairs ...xdr.ScMapEntry) xdr.ScVal {
+	m := xdr.ScMap(pairs)
+	p := &m
+	return xdr.ScVal{Type: xdr.ScValTypeScvMap, Map: &p}
+}
+
+const (
+	sacHolderG  = "GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ"
+	sacSpenderC = fixtureContract
+)
+
+func TestParseSACStorageKey(t *testing.T) {
+	t.Parallel()
+
+	holder := sacAddrVal(t, sacHolderG)
+	spender := sacAddrVal(t, sacSpenderC)
+	allowanceMap := sacMap(
+		xdr.ScMapEntry{Key: makeSymbolScVal("from"), Val: holder},
+		xdr.ScMapEntry{Key: makeSymbolScVal("spender"), Val: spender},
+	)
+	allowance := "SAC Allowance: " + sacHolderG + " -> " + sacSpenderC
+
+	tests := []struct {
+		name string
+		key  xdr.ScVal
+		want string
+		ok   bool
+	}{
+		{"balance", sacVec(makeSymbolScVal("Balance"), holder), "SAC Balance: " + sacHolderG, true},
+		{"state", sacVec(makeSymbolScVal("State"), holder), "SAC State: " + sacHolderG, true},
+		{"admin", sacVec(makeSymbolScVal("Admin")), "SAC Admin", true},
+		{"allowance flat", sacVec(makeSymbolScVal("Allowance"), holder, spender), allowance, true},
+		{"allowance map", sacVec(makeSymbolScVal("Allowance"), allowanceMap), allowance, true},
+		{"unknown symbol", sacVec(makeSymbolScVal("Counter"), holder), "", false},
+		{"balance without address", sacVec(makeSymbolScVal("Balance"), makeU32ScVal(1)), "", false},
+		{"balance extra element", sacVec(makeSymbolScVal("Balance"), holder, holder), "", false},
+		{"allowance one address", sacVec(makeSymbolScVal("Allowance"), holder), "", false},
+		{"allowance map missing spender", sacVec(makeSymbolScVal("Allowance"), sacMap(xdr.ScMapEntry{Key: makeSymbolScVal("from"), Val: holder})), "", false},
+		{"empty vec", sacVec(), "", false},
+		{"plain symbol", makeSymbolScVal("Balance"), "", false},
+		{"u32", makeU32ScVal(7), "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			k, ok := lens.ParseSACStorageKey(tc.key)
+			if ok != tc.ok {
+				t.Fatalf("ParseSACStorageKey() ok = %v, want %v", ok, tc.ok)
+			}
+			if ok && k.Description() != tc.want {
+				t.Errorf("Description() = %q, want %q", k.Description(), tc.want)
+			}
+		})
+	}
+}
+
+func TestContractDataEntryDescribesSACKeys(t *testing.T) {
+	t.Parallel()
+
+	holder := sacAddrVal(t, sacHolderG)
+	spender := sacAddrVal(t, sacSpenderC)
+
+	decode := func(key xdr.ScVal) *lens.Value {
+		contract := testScAddress(t, fixtureContract)
+		entry := xdr.ContractDataEntry{
+			Contract:   contract,
+			Key:        key,
+			Durability: xdr.ContractDataDurabilityPersistent,
+			Val:        makeU32ScVal(10),
+		}
+		b64, err := xdr.MarshalBase64(entry)
+		if err != nil {
+			t.Fatalf("MarshalBase64() error = %v", err)
+		}
+		v, err := lens.DecodeAs(b64, "ContractDataEntry")
+		if err != nil {
+			t.Fatalf("DecodeAs() error = %v", err)
+		}
+		return v
+	}
+
+	balance := decode(sacVec(makeSymbolScVal("Balance"), holder))
+	if got := balance.Node.Child("StorageKey"); got == nil || got.Value != "SAC Balance: "+sacHolderG {
+		t.Errorf("StorageKey = %+v, want SAC Balance annotation", got)
+	}
+	allowance := decode(sacVec(makeSymbolScVal("Allowance"), holder, spender))
+	if got := allowance.Node.Child("StorageKey"); got == nil || got.Value != "SAC Allowance: "+sacHolderG+" -> "+sacSpenderC {
+		t.Errorf("StorageKey = %+v, want SAC Allowance annotation", got)
+	}
+
+	// Entries whose key is not a SAC key keep their original shape.
+	for name, key := range map[string]xdr.ScVal{
+		"symbol":          makeSymbolScVal("Counter"),
+		"other vec":       sacVec(makeSymbolScVal("Owner"), holder),
+		"instance":        {Type: xdr.ScValTypeScvLedgerKeyContractInstance},
+		"short balance":   sacVec(makeSymbolScVal("Balance")),
+		"u32":             makeU32ScVal(1),
+		"balance no addr": sacVec(makeSymbolScVal("Balance"), makeU32ScVal(1)),
+	} {
+		if got := decode(key).Node.Child("StorageKey"); got != nil {
+			t.Errorf("%s: unexpected StorageKey annotation %+v", name, got)
+		}
+	}
+}
+
+func TestFootprintNoteDescribesSACKey(t *testing.T) {
+	t.Parallel()
+
+	contract := testScAddress(t, fixtureContract)
+	keyOf := func(k xdr.ScVal) xdr.LedgerKey {
+		return xdr.LedgerKey{
+			Type: xdr.LedgerEntryTypeContractData,
+			ContractData: &xdr.LedgerKeyContractData{
+				Contract:   contract,
+				Key:        k,
+				Durability: xdr.ContractDataDurabilityPersistent,
+			},
+		}
+	}
+	fp := xdr.LedgerFootprint{ReadWrite: []xdr.LedgerKey{
+		keyOf(sacVec(makeSymbolScVal("Balance"), sacAddrVal(t, sacHolderG))),
+		keyOf(makeSymbolScVal("Counter")),
+	}}
+	data := xdr.SorobanTransactionData{Resources: xdr.SorobanResources{Footprint: fp}}
+	b64, err := xdr.MarshalBase64(data)
+	if err != nil {
+		t.Fatalf("MarshalBase64() error = %v", err)
+	}
+	v, err := lens.DecodeAs(b64, "SorobanTransactionData")
+	if err != nil {
+		t.Fatalf("DecodeAs() error = %v", err)
+	}
+	group := v.Node.Find("Resources.Footprint.Persistent")
+	if group == nil || len(group.Children) != 2 {
+		t.Fatalf("Persistent group = %+v, want two entries", group)
+	}
+	if note := group.Children[0].Note; !strings.Contains(note, "SAC Balance: "+sacHolderG) {
+		t.Errorf("SAC key note = %q", note)
+	}
+	if note := group.Children[1].Note; strings.Contains(note, "SAC") {
+		t.Errorf("plain key note = %q, must not mention SAC", note)
+	}
+}
+
+// testScAddress parses a G... account or C... contract strkey.
+func testScAddress(t *testing.T, address string) xdr.ScAddress {
+	t.Helper()
+	if strings.HasPrefix(address, "C") {
+		raw, err := strkey.Decode(strkey.VersionByteContract, address)
+		if err != nil {
+			t.Fatalf("strkey.Decode(%q) error = %v", address, err)
+		}
+		var id xdr.ContractId
+		copy(id[:], raw)
+		return xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &id}
+	}
+	sa, err := xdr.NewScAddress(xdr.ScAddressTypeScAddressTypeAccount, xdr.MustAddress(address))
+	if err != nil {
+		t.Fatalf("NewScAddress(%q) error = %v", address, err)
+	}
+	return sa
 }

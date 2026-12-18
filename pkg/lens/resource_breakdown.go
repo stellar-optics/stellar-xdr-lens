@@ -64,6 +64,11 @@ type ResourceBreakdown struct {
 	Rows     []ResourceUsageRow `json:"rows"`
 	Exceeded []string           `json:"exceeded,omitempty"`
 	Limits   ResourceLimits     `json:"limits"`
+	// Footprint is the serialized size of the declared footprint keys.
+	Footprint *FootprintBytes `json:"footprint,omitempty"`
+	// Warnings lists discrepancies between declared byte limits and the
+	// footprint key sizes.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // HasExceeded reports whether any declared resource is above its limit.
@@ -140,6 +145,12 @@ func ExplainResourcesWithMeta(value, meta *Value, limits ResourceLimits) (*Resou
 	}
 	if meta != nil {
 		appendChargedFees(breakdown, meta)
+	}
+	if fpBytes, err := (FootprintByteCalculator{}).Calculate(data.Resources.Footprint); err != nil {
+		breakdown.Warnings = append(breakdown.Warnings, "footprint key sizes unavailable: "+err.Error())
+	} else {
+		breakdown.Footprint = fpBytes
+		breakdown.Warnings = footprintByteWarnings(fpBytes, int64(data.Resources.DiskReadBytes), int64(data.Resources.WriteBytes))
 	}
 	for _, row := range breakdown.Rows {
 		if row.Exceeded {
@@ -260,6 +271,17 @@ func (b *ResourceBreakdown) String() string {
 			fmt.Fprintf(&out, "  %s: %s\n", row.Resource, row.Note)
 		}
 	}
+	if fp := b.Footprint; fp != nil {
+		fmt.Fprintf(&out, "Footprint key size: read-only %s bytes (%d keys), read-write %s bytes (%d keys), total %s bytes\n",
+			formatResourceNumber(fp.ReadOnlyBytes), fp.ReadOnlyKeys,
+			formatResourceNumber(fp.ReadWriteBytes), fp.ReadWriteKeys, formatResourceNumber(fp.TotalBytes))
+		for _, k := range fp.Keys {
+			fmt.Fprintf(&out, "  %s[%d] %d bytes: %s\n", k.Access, k.Index, k.Bytes, k.Key)
+		}
+	}
+	for _, w := range b.Warnings {
+		fmt.Fprintf(&out, "WARNING: %s\n", w)
+	}
 	if len(b.Exceeded) > 0 {
 		fmt.Fprintf(&out, "EXCEEDED: %s\n", strings.Join(b.Exceeded, ", "))
 	} else {
@@ -296,4 +318,98 @@ func formatResourceNumber(n int64) string {
 		out.WriteString(digits[i : i+3])
 	}
 	return out.String()
+}
+
+// FootprintKeyBytes is the serialized size of one footprint key.
+type FootprintKeyBytes struct {
+	// Access is "readOnly" or "readWrite".
+	Access string `json:"access"`
+	// Index is the key's position within its access list.
+	Index int `json:"index"`
+	// Key is a human-readable description of the ledger key.
+	Key string `json:"key"`
+	// Bytes is the length of the key's XDR encoding.
+	Bytes int `json:"bytes"`
+}
+
+// FootprintBytes is the exact serialized size of the ledger keys in a
+// Soroban footprint.
+type FootprintBytes struct {
+	ReadOnlyKeys   int                 `json:"readOnlyKeys"`
+	ReadWriteKeys  int                 `json:"readWriteKeys"`
+	ReadOnlyBytes  int64               `json:"readOnlyBytes"`
+	ReadWriteBytes int64               `json:"readWriteBytes"`
+	TotalBytes     int64               `json:"totalBytes"`
+	Keys           []FootprintKeyBytes `json:"keys,omitempty"`
+}
+
+// FootprintByteCalculator measures the XDR size of footprint keys. The zero
+// value is ready to use.
+//
+// The size of a key is a lower bound for what the transaction must read or
+// write: each declared entry is larger than its key. It is not the quantity
+// the network meters, which is the size of the entries themselves.
+type FootprintByteCalculator struct{}
+
+// Calculate returns the serialized byte length of every key in the read-only
+// and read-write sets. Duplicates are counted as declared.
+func (FootprintByteCalculator) Calculate(fp xdr.LedgerFootprint) (*FootprintBytes, error) {
+	out := &FootprintBytes{}
+	add := func(access string, keys []xdr.LedgerKey) (int64, error) {
+		var total int64
+		for i := range keys {
+			raw, err := marshalLedgerKey(keys[i])
+			if err != nil {
+				return 0, fmt.Errorf("encoding %s key %d: %w", access, i, err)
+			}
+			label, ok := ledgerKeySummary(keys[i])
+			if !ok || label == "" {
+				label = footprintKeyNote(keys[i])
+			}
+			out.Keys = append(out.Keys, FootprintKeyBytes{Access: access, Index: i, Key: label, Bytes: len(raw)})
+			total += int64(len(raw))
+		}
+		return total, nil
+	}
+	var err error
+	if out.ReadOnlyBytes, err = add("readOnly", fp.ReadOnly); err != nil {
+		return nil, err
+	}
+	if out.ReadWriteBytes, err = add("readWrite", fp.ReadWrite); err != nil {
+		return nil, err
+	}
+	out.ReadOnlyKeys = len(fp.ReadOnly)
+	out.ReadWriteKeys = len(fp.ReadWrite)
+	out.TotalBytes = out.ReadOnlyBytes + out.ReadWriteBytes
+	return out, nil
+}
+
+// footprintByteWarnings compares the declared byte limits with the key sizes.
+// Reads cover every key, since a read-write key is read too; writes cover the
+// read-write keys. A declaration below those sums cannot hold even the keys,
+// let alone the entries behind them.
+func footprintByteWarnings(fp *FootprintBytes, diskReadBytes, writeBytes int64) []string {
+	var warnings []string
+	if diskReadBytes < fp.TotalBytes {
+		warnings = append(warnings, fmt.Sprintf(
+			"declared disk read bytes (%s) are fewer than the %s bytes needed just to encode the %d footprint keys; the entries are larger than their keys, so this is likely too low unless the entries are served from memory",
+			formatResourceNumber(diskReadBytes), formatResourceNumber(fp.TotalBytes), fp.ReadOnlyKeys+fp.ReadWriteKeys))
+	}
+	if writeBytes < fp.ReadWriteBytes {
+		warnings = append(warnings, fmt.Sprintf(
+			"declared write bytes (%s) are fewer than the %s bytes needed just to encode the %d read-write keys; the entries are larger than their keys, so this is likely too low",
+			formatResourceNumber(writeBytes), formatResourceNumber(fp.ReadWriteBytes), fp.ReadWriteKeys))
+	}
+	return warnings
+}
+
+// marshalLedgerKey encodes a key, turning the panic the generated encoder
+// raises for a malformed union (a missing arm) into an error.
+func marshalLedgerKey(key xdr.LedgerKey) (raw []byte, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			raw, err = nil, fmt.Errorf("malformed ledger key: %v", r)
+		}
+	}()
+	return key.MarshalBinary()
 }

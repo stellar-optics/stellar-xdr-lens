@@ -199,6 +199,12 @@ func explainEnvelope(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 						opSum.Auth = authDiag
 					}
 				}
+				if lb := env.LedgerBounds(); lb != nil {
+					if warns := AuthExpirationWarnings(hostOp.Auth, uint32(lb.MinLedger)); len(warns) > 0 {
+						opSum.Warnings = append(opSum.Warnings, warns...)
+						s.Warnings = append(s.Warnings, warns...)
+					}
+				}
 			}
 		}
 		s.Operations = append(s.Operations, opSum)
