@@ -119,6 +119,8 @@ func TestLintFeeSufficiency(t *testing.T) {
 			ops := make([]xdr.Operation, tc.ops)
 			for i := range ops {
 				ops[i] = lintBumpOp()
+				// Distinct operations, so the redundant-operation rule stays quiet.
+				ops[i].Body.BumpSequenceOp.BumpTo = xdr.SequenceNumber(7 + i)
 			}
 			issues := lens.LintEnvelope(lintEnvelope(tc.fee, ops, xdr.Preconditions{}))
 			if tc.wantRule == "" {
