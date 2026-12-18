@@ -25,6 +25,7 @@ built incorrectly:
   fee-bump-fee-too-low  a fee bump bids less than its inner transaction
   missing-signatures    the envelope (or inner fee-bump transaction) is unsigned
   inverted-timebounds   a time or ledger bound has max before min
+  timebounds            the time bounds already expired, or have maxTime 0 (no expiry)
   unreachable-operation an operation follows an ACCOUNT_MERGE
 
 Each finding names the field path, its severity (ERROR or WARN), the affected
