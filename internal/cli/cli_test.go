@@ -246,7 +246,9 @@ func TestExplainCommand(t *testing.T) {
 			wantContain: []string{
 				"| Transaction | Details |",
 				"| Status | Failed |",
-				"| Operation | Source | Description | Result | Status | Hint |",
+				"| # | Operation | Source | Status | Details |",
+				"`[STATUS: FAILED]`",
+				"<summary>Diagnostic Trace</summary>",
 				"invoke_host_function_trapped",
 			},
 		},
