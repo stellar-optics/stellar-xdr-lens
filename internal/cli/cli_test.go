@@ -1622,3 +1622,158 @@ func TestExplainMetaIncludesDiagnosticTrace(t *testing.T) {
 		t.Errorf("diagnostics[1].error = %q, want Error(WasmVm, MissingValue)", got)
 	}
 }
+
+func TestDecodeFormatValidation(t *testing.T) {
+	t.Parallel()
+
+	payload := fixture(t, "tx_success.env")
+
+	rejected := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"typo", []string{"decode", "--format", "jsn", payload}, "jsn"},
+		{"markdown is not a decode format", []string{"decode", "--format", "markdown", payload}, "markdown"},
+		{"json bool with csv format", []string{"decode", "--json", "--format", "csv", payload}, "--json conflicts with --format csv"},
+		{"yaml bool with json format", []string{"decode", "--yaml", "--format", "json", payload}, "--yaml conflicts with --format json"},
+		{"csv bool with tree format", []string{"decode", "--csv", "--format", "tree", payload}, "--csv conflicts with --format tree"},
+		{"txrep bool with dot format", []string{"decode", "--txrep", "--format", "dot", payload}, "--txrep conflicts with --format dot"},
+		{"summary bool with json format", []string{"decode", "--summary", "--format", "json", payload}, "--summary conflicts with --format json"},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			stdout, _, err := run(t, "", tc.args...)
+			if err == nil {
+				t.Fatalf("Execute() error = nil, want an error; stdout:\n%s", stdout)
+			}
+			if !errors.Is(err, lens.ErrInvalidArgument) {
+				t.Errorf("error = %v, want one wrapping lens.ErrInvalidArgument", err)
+			}
+			if code, _ := cli.ExitCode(err); code != cli.ExitError {
+				t.Errorf("exit code = %d, want %d", code, cli.ExitError)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not contain %q", err, tc.want)
+			}
+			if stdout != "" {
+				t.Errorf("a rejected command wrote to stdout:\n%s", stdout)
+			}
+		})
+	}
+
+	t.Run("error lists every valid format", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := run(t, "", "decode", "--format", "jsn", payload)
+		if err == nil {
+			t.Fatal("Execute() error = nil, want an error")
+		}
+		for _, name := range []string{"tree", "json", "yaml", "summary", "txrep", "csv", "html", "mermaid", "junit", "latex", "dot"} {
+			if !strings.Contains(err.Error(), `"`+name+`"`) {
+				t.Errorf("error %q does not list %q", err, name)
+			}
+		}
+	})
+
+	t.Run("yaml format matches the yaml flag", func(t *testing.T) {
+		t.Parallel()
+
+		viaFormat, _, err := run(t, "", "decode", "--format", "yaml", payload)
+		if err != nil {
+			t.Fatalf("decode --format yaml: %v", err)
+		}
+		viaFlag, _, err := run(t, "", "decode", "--yaml", payload)
+		if err != nil {
+			t.Fatalf("decode --yaml: %v", err)
+		}
+		if viaFormat == "" || viaFormat != viaFlag {
+			t.Errorf("--format yaml and --yaml differ:\n%s\nvs\n%s", viaFormat, viaFlag)
+		}
+		both, _, err := run(t, "", "decode", "--yaml", "--format", "yaml", payload)
+		if err != nil || both != viaFlag {
+			t.Errorf("--yaml --format yaml: err = %v, output matches --yaml = %t", err, both == viaFlag)
+		}
+	})
+
+	t.Run("format value is case insensitive", func(t *testing.T) {
+		t.Parallel()
+
+		upper, _, err := run(t, "", "decode", "--format", "JSON", payload)
+		if err != nil {
+			t.Fatalf("decode --format JSON: %v", err)
+		}
+		lower, _, err := run(t, "", "decode", "--json", payload)
+		if err != nil || upper != lower {
+			t.Errorf("--format JSON differs from --json (err = %v)", err)
+		}
+	})
+
+	t.Run("bool flag agrees with the same format", func(t *testing.T) {
+		t.Parallel()
+
+		out, _, err := run(t, "", "decode", "--json", "--format", "json", payload)
+		if err != nil || !json.Valid([]byte(out)) {
+			t.Errorf("--json --format json: err = %v, valid JSON = %t", err, json.Valid([]byte(out)))
+		}
+	})
+
+	t.Run("summary modifies the html format", func(t *testing.T) {
+		t.Parallel()
+
+		if _, _, err := run(t, "", "decode", "--summary", "--format", "html", payload); err != nil {
+			t.Errorf("--summary --format html: %v", err)
+		}
+	})
+
+	t.Run("selected scalar honours junit", func(t *testing.T) {
+		t.Parallel()
+
+		stdout, _, err := run(t, "", "decode", "--select", "V1.Tx.Fee", "--format", "junit", payload)
+		if err != nil {
+			t.Fatalf("decode --select --format junit: %v", err)
+		}
+		if !strings.Contains(stdout, "<testsuite") {
+			t.Errorf("--select with --format junit did not emit JUnit XML:\n%s", stdout)
+		}
+	})
+
+	t.Run("selected scalar in tree format is still bare", func(t *testing.T) {
+		t.Parallel()
+
+		stdout, _, err := run(t, "", "decode", "--select", "V1.Tx.Fee", "--format", "tree", payload)
+		if err != nil {
+			t.Fatalf("decode --select --format tree: %v", err)
+		}
+		if strings.TrimSpace(stdout) != "58002" {
+			t.Errorf("selected scalar = %q, want a bare 58002", stdout)
+		}
+	})
+}
+
+func TestDecodeFormatCompletionMatchesValidation(t *testing.T) {
+	t.Parallel()
+
+	payload := fixture(t, "tx_success.env")
+	stdout, _, err := run(t, "", "__complete", "decode", "--format", "")
+	if err != nil {
+		t.Fatalf("__complete decode --format: %v", err)
+	}
+	var offered []string
+	for _, line := range strings.Split(stdout, "\n") {
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		offered = append(offered, line)
+	}
+	if len(offered) == 0 {
+		t.Fatalf("no format completions in %q", stdout)
+	}
+	for _, name := range offered {
+		if _, _, err := run(t, "", "decode", "--format", name, payload); err != nil {
+			t.Errorf("completion offers %q but decode rejects it: %v", name, err)
+		}
+	}
+}
