@@ -69,6 +69,9 @@ type corpusManifest struct {
 
 // corpusFixtureRecord is one captured transaction entry in the manifest.
 type corpusFixtureRecord struct {
+	// Type names the XDR type of a single-payload entry; transaction pairs
+	// leave it empty (the envelope and result types are implied).
+	Type           string `json:"type,omitempty"`
 	TxHash         string `json:"tx_hash"`
 	Description    string `json:"description"`
 	Successful     *bool  `json:"successful"`
