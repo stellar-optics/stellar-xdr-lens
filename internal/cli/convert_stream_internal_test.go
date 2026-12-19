@@ -53,9 +53,8 @@ func TestStreamConvertLargeRoundTripOneByteAtATime(t *testing.T) {
 // eofTracker records whether the reader was drained when the first write
 // happened.
 type eofTracker struct {
-	r       io.Reader
-	atEOF   bool
-	atFirst *bool
+	r     io.Reader
+	atEOF bool
 }
 
 func (e *eofTracker) Read(p []byte) (int, error) {
