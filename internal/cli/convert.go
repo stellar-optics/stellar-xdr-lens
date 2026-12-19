@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -37,7 +36,10 @@ func newConvertCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Com
 Base64 is what Horizon and Soroban RPC return, hex is what contract bytecode
 and hashes are written in, and raw binary is what files and pipes carry.
 Conversion never unmarshals the XDR, so it works on arbitrary bytes and cannot
-reject a structurally invalid value.
+reject a structurally invalid value. Data is converted in fixed-size chunks, so
+a large payload piped through stdin is never held in memory; output for the
+bytes before a malformed byte may already have been written when the error is
+reported.
 
 Input is read from the positional arguments, --file, or stdin in that order.
 Whitespace is ignored in base64 and hex input, so multi-line pastes work.
@@ -69,25 +71,13 @@ Malformed input is reported with its line, column and byte offset.`,
 				return err
 			}
 
-			data, err := readConvertInput(g, args, stdin)
+			src, closeSrc, isStdin, err := openConvertInput(g, args, stdin)
 			if err != nil {
 				return err
 			}
-			converted, err := convertPayload(data, fromFormat, toFormat)
-			if err != nil {
-				return err
-			}
+			defer closeSrc()
 
-			if _, err := stdout.Write(converted); err != nil {
-				return fmt.Errorf("writing converted payload: %w", err)
-			}
-			if toFormat == convertRaw {
-				return nil
-			}
-			if _, err := fmt.Fprintln(stdout); err != nil {
-				return fmt.Errorf("writing converted payload: %w", err)
-			}
-			return nil
+			return streamConvert(src, stdout, fromFormat, toFormat, isStdin)
 		},
 	}
 
@@ -114,153 +104,328 @@ func normaliseConvertFormat(name string) (string, error) {
 	}
 }
 
-// readConvertInput resolves the payload from --file, positional arguments, or
-// stdin. Raw input is returned untouched; text inputs keep their whitespace
-// until convertPayload strips it.
-func readConvertInput(g *globalFlags, args []string, stdin io.Reader) ([]byte, error) {
+// convertChunk is the size of the buffers used to move data through a
+// conversion.
+const convertChunk = 32 * 1024
+
+// openConvertInput resolves the payload source from --file, positional
+// arguments, or stdin. The returned bool reports whether the source is stdin,
+// where an empty payload is an error rather than an empty conversion.
+func openConvertInput(g *globalFlags, args []string, stdin io.Reader) (io.Reader, func(), bool, error) {
 	if g.file != "" {
-		data, err := os.ReadFile(g.file)
+		f, err := os.Open(g.file)
 		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", g.file, err)
+			return nil, nil, false, fmt.Errorf("reading %s: %w", g.file, err)
 		}
-		return data, nil
+		return f, func() { _ = f.Close() }, false, nil
 	}
 	if len(args) == 1 && args[0] == stdinMarker {
 		args = nil
 	}
 	if len(args) > 0 {
-		return []byte(strings.Join(args, "\n")), nil
+		return strings.NewReader(strings.Join(args, "\n")), func() {}, false, nil
 	}
-	data, err := io.ReadAll(stdin)
-	if err != nil {
-		return nil, fmt.Errorf("reading stdin: %w", err)
-	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return nil, errNoInput
-	}
-	return data, nil
+	return stdin, func() {}, true, nil
 }
 
-// convertPayload performs the conversion without unmarshalling the XDR.
-func convertPayload(data []byte, from, to string) ([]byte, error) {
-	var raw []byte
+// convertWriter labels write failures so they are not mistaken for bad input.
+type convertWriter struct{ w io.Writer }
 
+func (c convertWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("writing converted payload: %w", err)
+	}
+	return n, nil
+}
+
+// countingConvertReader counts the raw bytes read through it.
+type countingConvertReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingConvertReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// streamConvert moves a payload from src to dst in chunks, without
+// unmarshalling the XDR. Text input is validated as it is read, so a
+// malformed byte is reported with its line, column and byte offset without
+// buffering the stream. When requireInput is set an empty payload is
+// errNoInput.
+func streamConvert(src io.Reader, dst io.Writer, from, to string, requireInput bool) error {
+	var (
+		raw      io.Reader
+		consumed func() int
+	)
 	switch from {
 	case convertBase64:
-		clean, positions := stripConvertWhitespace(data)
-		decoded, err := base64.StdEncoding.DecodeString(string(clean))
-		if err != nil {
-			return nil, describeConvertError("base64", err, clean, positions, data, lens.ErrInvalidBase64)
-		}
-		raw = decoded
+		sc := &convertScanner{src: src}
+		raw = base64.NewDecoder(base64.StdEncoding, &base64Validator{sc: sc})
+		consumed = func() int { return sc.retained }
 	case convertHex:
-		clean, positions := stripConvertWhitespace(data)
-		clean, positions = trimHexPrefix(clean, positions)
-		decoded, err := decodeHexWithOffset(clean, positions, data)
-		if err != nil {
-			return nil, err
-		}
-		raw = decoded
+		sc := &convertScanner{src: src}
+		raw = &hexStream{sc: sc}
+		consumed = func() int { return sc.retained }
 	case convertRaw:
-		raw = data
+		cr := &countingConvertReader{r: src}
+		raw = cr
+		consumed = func() int { return cr.n }
 	default:
-		return nil, fmt.Errorf("%w: unknown input format %q", lens.ErrInvalidArgument, from)
+		return fmt.Errorf("%w: unknown input format %q", lens.ErrInvalidArgument, from)
 	}
 
+	out := convertWriter{w: dst}
+	var (
+		sink   io.Writer
+		finish = func() error { return nil }
+	)
 	switch to {
 	case convertBase64:
-		out := make([]byte, base64.StdEncoding.EncodedLen(len(raw)))
-		base64.StdEncoding.Encode(out, raw)
-		return out, nil
+		enc := base64.NewEncoder(base64.StdEncoding, out)
+		sink, finish = enc, enc.Close
 	case convertHex:
-		out := make([]byte, hex.EncodedLen(len(raw)))
-		hex.Encode(out, raw)
-		return out, nil
+		sink = hex.NewEncoder(out)
 	case convertRaw:
-		return raw, nil
+		sink = out
 	default:
-		return nil, fmt.Errorf("%w: unknown output format %q", lens.ErrInvalidArgument, to)
+		return fmt.Errorf("%w: unknown output format %q", lens.ErrInvalidArgument, to)
 	}
+
+	if _, err := io.CopyBuffer(sink, raw, make([]byte, convertChunk)); err != nil {
+		return err
+	}
+	if requireInput && consumed() == 0 {
+		return errNoInput
+	}
+	if err := finish(); err != nil {
+		return err
+	}
+	if to == convertRaw {
+		return nil
+	}
+	_, err := fmt.Fprintln(out)
+	return err
 }
 
-// stripConvertWhitespace removes spaces, tabs and newlines while remembering
-// each retained byte's position in the original input, so errors can report a
-// line and column rather than an offset into a rewritten string.
-func stripConvertWhitespace(data []byte) ([]byte, []int) {
-	clean := make([]byte, 0, len(data))
-	positions := make([]int, 0, len(data))
-	for i, b := range data {
+// convertPos is a position in the original input.
+type convertPos struct{ offset, line, column int }
+
+// String reports a one-based line and column plus the zero-based byte offset.
+func (p convertPos) String() string {
+	return fmt.Sprintf("line %d, column %d (byte offset %d)", p.line, p.column, p.offset)
+}
+
+// convertScanner yields the non-whitespace bytes of src one at a time, along
+// with each byte's position in the original input.
+type convertScanner struct {
+	src      io.Reader
+	buf      [convertChunk]byte
+	r, w     int
+	err      error
+	cursor   convertPos // position of the next unread byte
+	last     convertPos // position of the last byte returned
+	retained int        // number of non-whitespace bytes returned
+}
+
+func (s *convertScanner) nextByte() (byte, convertPos, error) {
+	for {
+		if s.r == s.w {
+			if s.err != nil {
+				return 0, convertPos{}, s.err
+			}
+			n, err := s.src.Read(s.buf[:])
+			s.r, s.w, s.err = 0, n, err
+			continue
+		}
+		b := s.buf[s.r]
+		s.r++
+		if s.cursor.line == 0 {
+			s.cursor = convertPos{line: 1, column: 1}
+		}
+		pos := s.cursor
+		s.cursor.offset++
+		if b == '\n' {
+			s.cursor.line++
+			s.cursor.column = 1
+		} else {
+			s.cursor.column++
+		}
 		switch b {
 		case ' ', '\t', '\n', '\r':
 			continue
+		}
+		s.retained++
+		s.last = pos
+		return b, pos, nil
+	}
+}
+
+// base64Validator passes through base64 text after checking the alphabet and
+// padding grammar, so the standard decoder behind it only sees valid input and
+// every failure carries an exact position.
+type base64Validator struct {
+	sc  *convertScanner
+	pad int // 0: none, 1: one '=' seen, second required, 2: padding complete
+	err error
+}
+
+func (v *base64Validator) Read(p []byte) (int, error) {
+	n := 0
+	for n < len(p) && v.err == nil {
+		b, pos, err := v.sc.nextByte()
+		if err != nil {
+			v.err = v.endOrFail(err)
+			break
+		}
+		if e := v.check(b, pos); e != nil {
+			v.err = e
+			break
+		}
+		p[n] = b
+		n++
+	}
+	if n > 0 {
+		return n, nil
+	}
+	return 0, v.err
+}
+
+func (v *base64Validator) endOrFail(err error) error {
+	if !errors.Is(err, io.EOF) {
+		return fmt.Errorf("reading input: %w", err)
+	}
+	if v.sc.retained%4 != 0 {
+		return convertPaddingError(v.sc.last)
+	}
+	return io.EOF
+}
+
+func convertPaddingError(pos convertPos) error {
+	return fmt.Errorf("%w: invalid base64 padding at %s", lens.ErrInvalidBase64, pos)
+}
+
+func (v *base64Validator) check(b byte, pos convertPos) error {
+	quantum := (v.sc.retained - 1) % 4
+	switch {
+	case v.pad == 2:
+		return convertPaddingError(pos)
+	case v.pad == 1:
+		if b != '=' {
+			return convertPaddingError(pos)
+		}
+		v.pad = 2
+	case b == '=':
+		switch quantum {
+		case 2:
+			v.pad = 1
+		case 3:
+			v.pad = 2
 		default:
-			clean = append(clean, b)
-			positions = append(positions, i)
+			return convertPaddingError(pos)
 		}
+	case !isBase64Char(b):
+		return fmt.Errorf("%w: illegal character %q in base64 at %s",
+			lens.ErrInvalidBase64, string(b), pos)
 	}
-	return clean, positions
+	return nil
 }
 
-// trimHexPrefix accepts the 0x/0X prefix developers habitually leave on hex.
-func trimHexPrefix(clean []byte, positions []int) ([]byte, []int) {
-	if len(clean) >= 2 && clean[0] == '0' && (clean[1] == 'x' || clean[1] == 'X') {
-		return clean[2:], positions[2:]
-	}
-	return clean, positions
+// hexStream decodes hex text into raw bytes as it is read, accepting an
+// optional leading 0x/0X.
+type hexStream struct {
+	sc      *convertScanner
+	queue   []queuedConvertByte
+	started bool
+	hi      byte
+	haveHi  bool
+	err     error
 }
 
-// decodeHexWithOffset validates every digit before decoding, so the reported
-// offset points at the first malformed byte rather than at the whole string.
-func decodeHexWithOffset(clean []byte, positions []int, original []byte) ([]byte, error) {
-	for i, b := range clean {
+type queuedConvertByte struct {
+	b   byte
+	pos convertPos
+}
+
+func (h *hexStream) get() (byte, convertPos, error) {
+	if len(h.queue) > 0 {
+		q := h.queue[0]
+		h.queue = h.queue[1:]
+		return q.b, q.pos, nil
+	}
+	return h.sc.nextByte()
+}
+
+// skipPrefix drops a leading 0x/0X, pushing back anything it read that was
+// not part of one.
+func (h *hexStream) skipPrefix() {
+	b0, p0, err := h.sc.nextByte()
+	if err != nil {
+		return // the scanner repeats the error on the next read
+	}
+	if b0 == '0' {
+		b1, p1, err := h.sc.nextByte()
+		if err == nil && (b1 == 'x' || b1 == 'X') {
+			return
+		}
+		h.queue = append(h.queue, queuedConvertByte{b0, p0})
+		if err == nil {
+			h.queue = append(h.queue, queuedConvertByte{b1, p1})
+		}
+		return
+	}
+	h.queue = append(h.queue, queuedConvertByte{b0, p0})
+}
+
+func (h *hexStream) Read(p []byte) (int, error) {
+	if !h.started {
+		h.started = true
+		h.skipPrefix()
+	}
+	n := 0
+	for n < len(p) && h.err == nil {
+		b, pos, err := h.get()
+		if err != nil {
+			switch {
+			case !errors.Is(err, io.EOF):
+				h.err = fmt.Errorf("reading input: %w", err)
+			case h.haveHi:
+				h.err = fmt.Errorf("%w: odd number of hex digits at %s", lens.ErrOddLengthHex, h.sc.last)
+			default:
+				h.err = io.EOF
+			}
+			break
+		}
 		if !isHexDigit(b) {
-			return nil, fmt.Errorf("%w: illegal character %q at %s",
-				lens.ErrInvalidHex, string(b), describeConvertOffset(original, positions[i]))
+			h.err = fmt.Errorf("%w: illegal character %q at %s", lens.ErrInvalidHex, string(b), pos)
+			break
 		}
+		if !h.haveHi {
+			h.hi, h.haveHi = b, true
+			continue
+		}
+		p[n] = hexNibble(h.hi)<<4 | hexNibble(b)
+		n++
+		h.haveHi = false
 	}
-	if len(clean)%2 != 0 {
-		return nil, fmt.Errorf("%w: odd number of hex digits at %s",
-			lens.ErrOddLengthHex, describeConvertOffset(original, positions[len(positions)-1]))
+	if n > 0 {
+		return n, nil
 	}
-
-	out := make([]byte, hex.DecodedLen(len(clean)))
-	if _, err := hex.Decode(out, clean); err != nil {
-		return nil, fmt.Errorf("%w: %w", lens.ErrInvalidHex, err)
-	}
-	return out, nil
+	return 0, h.err
 }
 
-// describeConvertError turns a base64 decoder error into a line/column report.
-func describeConvertError(format string, err error, clean []byte, positions []int, original []byte, sentinel error) error {
-	var corrupt base64.CorruptInputError
-	if errors.As(err, &corrupt) {
-		idx := int(corrupt)
-		if idx < 0 {
-			idx = 0
-		}
-		at := describeConvertOffset(original, positions[min(idx, len(positions)-1)])
-		if idx < len(clean) && !isBase64Char(clean[idx]) {
-			return fmt.Errorf("%w: illegal character %q in %s at %s",
-				sentinel, string(clean[idx]), format, at)
-		}
-		return fmt.Errorf("%w: invalid %s padding at %s", sentinel, format, at)
+func hexNibble(c byte) byte {
+	switch {
+	case c >= 'a':
+		return c - 'a' + 10
+	case c >= 'A':
+		return c - 'A' + 10
+	default:
+		return c - '0'
 	}
-	return fmt.Errorf("%w: invalid %s: %w", sentinel, format, err)
-}
-
-// describeConvertOffset reports a one-based line and column plus the zero-based
-// byte offset in the original input.
-func describeConvertOffset(original []byte, index int) string {
-	line, column := 1, 1
-	for i := 0; i < index && i < len(original); i++ {
-		if original[i] == '\n' {
-			line++
-			column = 1
-		} else {
-			column++
-		}
-	}
-	return fmt.Sprintf("line %d, column %d (byte offset %d)", line, column, index)
 }
 
 func isBase64Char(c byte) bool {
