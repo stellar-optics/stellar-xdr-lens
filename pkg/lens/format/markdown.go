@@ -37,6 +37,10 @@ func (f *MarkdownFormatter) FormatSummary(w io.Writer, s *lens.Summary) error {
 	}
 
 	var b strings.Builder
+	if badges := markdownBadges(s); badges != "" {
+		b.WriteString(badges)
+		b.WriteString("\n\n")
+	}
 	b.WriteString("| Transaction | Details |\n")
 	b.WriteString("| --- | --- |\n")
 	markdownRow(&b, "Summary", s.Headline)
@@ -76,39 +80,18 @@ func (f *MarkdownFormatter) FormatSummary(w io.Writer, s *lens.Summary) error {
 		markdownRow(&b, "Precondition", precondition)
 	}
 
-	b.WriteString("\n| # | Operation | Source | Description | Result | Status | Hint |\n")
-	b.WriteString("| ---: | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n| # | Operation | Source | Status | Details |\n")
+	b.WriteString("| ---: | --- | --- | --- | --- |\n")
 	if len(s.Operations) == 0 {
-		b.WriteString("| - | No operations | - | - | - | - | - |\n")
+		b.WriteString("| - | No operations | - | - | - |\n")
 	} else {
 		for _, op := range s.Operations {
-			result, status, hint := "-", "Not reported", "-"
+			status := "Not reported"
 			if op.Result != nil {
-				result = op.Result.Code + ": " + op.Result.Summary
-				if op.Result.Context != "" {
-					result += " — " + op.Result.Context
-				}
 				status = "Failed"
 				if op.Result.Success {
 					status = "Succeeded"
 				}
-				if op.Result.Hint != "" {
-					hint = op.Result.Hint
-				}
-			}
-			description := op.Detail
-			if len(op.Warnings) > 0 {
-				if description != "" {
-					description += " <br> " + strings.Join(op.Warnings, "<br>")
-				} else {
-					description = strings.Join(op.Warnings, "<br>")
-				}
-			}
-			if description == "" {
-				description = "-"
-			}
-			if op.Deprecation != "" {
-				description += " — " + op.Deprecation
 			}
 			source := op.Source
 			if source == "" {
@@ -118,12 +101,15 @@ func (f *MarkdownFormatter) FormatSummary(w io.Writer, s *lens.Summary) error {
 				fmt.Sprintf("%d", op.Index),
 				op.Type,
 				source,
-				description,
-				result,
 				status,
-				hint,
+				markdownOperationDetails(op),
 			)
 		}
+	}
+
+	if trace := markdownDiagnosticTrace(s); trace != "" {
+		b.WriteString("\n")
+		b.WriteString(trace)
 	}
 
 	if _, err := io.WriteString(w, b.String()); err != nil {
@@ -156,4 +142,108 @@ func escapeMarkdownCell(value string) string {
 		"\n", "<br>",
 	)
 	return replacer.Replace(value)
+}
+
+// markdownBadges renders the status and fee badges shown above the tables.
+// Each badge is an inline code span so it stands out in a pull request
+// comment. A badge is omitted when the summary has nothing to report for it.
+func markdownBadges(s *lens.Summary) string {
+	var badges []string
+	if s.Outcome != nil {
+		status := "FAILED"
+		if s.Outcome.Success {
+			status = "SUCCEEDED"
+		}
+		badges = append(badges, "[STATUS: "+status+"]")
+	}
+	switch {
+	case s.FeeCharged != 0:
+		badges = append(badges, fmt.Sprintf("[FEE: %d stroops]", s.FeeCharged))
+	case s.Fee != 0:
+		badges = append(badges, fmt.Sprintf("[FEE: %d stroops]", s.Fee))
+	}
+	for i, badge := range badges {
+		badges[i] = "`" + badge + "`"
+	}
+	return strings.Join(badges, " ")
+}
+
+// markdownOperationDetails combines everything known about one operation into
+// the Details cell: what it does, how it ended, the advice for fixing it and
+// any warnings.
+func markdownOperationDetails(op lens.OpSummary) string {
+	var parts []string
+	if op.Detail != "" {
+		detail := op.Detail
+		if op.Deprecation != "" {
+			detail += " — " + op.Deprecation
+		}
+		parts = append(parts, detail)
+	} else if op.Deprecation != "" {
+		parts = append(parts, op.Deprecation)
+	}
+	if op.Result != nil {
+		result := op.Result.Code
+		if op.Result.Summary != "" {
+			result += ": " + op.Result.Summary
+		}
+		if op.Result.Context != "" {
+			result += " — " + op.Result.Context
+		}
+		parts = append(parts, "Result: "+result)
+		if op.Result.Hint != "" {
+			parts = append(parts, "Hint: "+op.Result.Hint)
+		}
+	}
+	for _, warning := range op.Warnings {
+		parts = append(parts, "Warning: "+warning)
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	// A newline becomes a <br> when the cell is escaped.
+	return strings.Join(parts, "\n")
+}
+
+// markdownDiagnosticTrace renders the raw failure evidence in a collapsed
+// details block, so a long trace does not bury the tables in a pull request
+// comment. It returns "" for a transaction that did not fail and carries no
+// diagnostic events.
+func markdownDiagnosticTrace(s *lens.Summary) string {
+	var lines []string
+	if o := s.Outcome; o != nil {
+		if !o.Success {
+			lines = append(lines, "transaction: "+o.Reason.Code)
+			if o.InnerReason != nil {
+				lines = append(lines, "inner transaction: "+o.InnerReason.Code)
+			}
+			for _, op := range s.Operations {
+				if op.Result == nil || op.Result.Success {
+					continue
+				}
+				line := fmt.Sprintf("operation %d (%s): %s", op.Index, op.Type, op.Result.Code)
+				if op.Result.Context != "" {
+					line += " — " + op.Result.Context
+				}
+				lines = append(lines, line)
+			}
+		}
+		for _, event := range o.Diagnostics {
+			prefix := "  "
+			if event.Failed {
+				prefix = "! "
+			}
+			lines = append(lines, prefix+strings.ReplaceAll(event.Text, "\n", " "))
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+
+	body := strings.Join(lines, "\n")
+	fence := "```"
+	for strings.Contains(body, fence) {
+		fence += "`"
+	}
+	return "<details><summary>Diagnostic Trace</summary>\n\n" + fence + "text\n" + body + "\n" + fence + "\n\n</details>\n"
 }

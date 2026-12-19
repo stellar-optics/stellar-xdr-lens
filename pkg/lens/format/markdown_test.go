@@ -23,7 +23,8 @@ func TestMarkdownFormatterCanonicalFixtures(t *testing.T) {
 			result: "tx_success.res",
 			wantContain: []string{
 				"| Status | Succeeded |",
-				"| Operation | Source | Description | Result | Status | Hint |",
+				"| # | Operation | Source | Status | Details |",
+				"`[STATUS: SUCCEEDED]`",
 				"| Succeeded |",
 			},
 		},
@@ -32,6 +33,8 @@ func TestMarkdownFormatterCanonicalFixtures(t *testing.T) {
 			result: "tx_failed.res",
 			wantContain: []string{
 				"| Status | Failed |",
+				"`[STATUS: FAILED]`",
+				"<details><summary>Diagnostic Trace</summary>",
 				"invoke_host_function_trapped",
 				"| Failed |",
 			},
@@ -65,12 +68,20 @@ func TestMarkdownFormatterCanonicalFixtures(t *testing.T) {
 					t.Errorf("Markdown output does not contain %q:\n%s", want, got)
 				}
 			}
-			for _, line := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+			// Above the diagnostic trace, every line is a badge or a table row.
+			tables, trace, hasTrace := strings.Cut(got, "<details>")
+			if hasTrace != (tc.name != "tx_success.env") {
+				t.Errorf("diagnostic trace present = %t for %s:\n%s", hasTrace, tc.name, got)
+			}
+			if hasTrace && !strings.HasSuffix(trace, "</details>\n") {
+				t.Errorf("diagnostic trace is not closed:\n%s", trace)
+			}
+			for _, line := range strings.Split(strings.TrimSuffix(tables, "\n"), "\n") {
 				if line == "" {
 					continue
 				}
-				if !strings.HasPrefix(line, "|") {
-					t.Errorf("expected every output line to be a Markdown table row, got %q", line)
+				if !strings.HasPrefix(line, "|") && !strings.HasPrefix(line, "`[") {
+					t.Errorf("expected a badge or Markdown table row, got %q", line)
 				}
 			}
 		})
@@ -133,6 +144,10 @@ func TestMarkdownFormatterFormatSummaryEscapesAndHandlesOptionalFields(t *testin
 			{Index: 2, Type: "unknown"},
 		},
 		Outcome: &lens.Outcome{
+			Diagnostics: []lens.DiagnosticEventSummary{
+				{Index: 0, Kind: "fn_call", Failed: true, Text: "fn_call with ``` fence"},
+				{Index: 1, Kind: "log", Text: "log line"},
+			},
 			Success: false,
 			Reason: lens.Reason{
 				Code:    "tx_failed",
@@ -157,9 +172,13 @@ func TestMarkdownFormatterFormatSummaryEscapesAndHandlesOptionalFields(t *testin
 		"| Fee charged (stroops) | 80 |",
 		"| Memo | first line<br>second \\| line |",
 		"| Precondition | valid \\| condition |",
-		"| 0 | payment | op\\|source | send \\| funds<br>now | payment_underfunded: not enough \\| funds | Failed | add funds<br>first |",
-		"| 1 | manage_data | - | manage_data | success:  | Succeeded | - |",
-		"| 2 | unknown | - | - | - | Not reported | - |",
+		"`[STATUS: FAILED]` `[FEE: 80 stroops]`\n\n| Transaction | Details |",
+		"| 0 | payment | op\\|source | Failed | send \\| funds<br>now<br>Result: payment_underfunded: not enough \\| funds<br>Hint: add funds<br>first |",
+		"| 1 | manage_data | - | Succeeded | manage_data<br>Result: success |",
+		"| 2 | unknown | - | Not reported | - |",
+		"<details><summary>Diagnostic Trace</summary>\n\n````text\n",
+		"transaction: tx_failed\ninner transaction: inner_failed\noperation 0 (payment): payment_underfunded\n",
+		"! fn_call with ``` fence\n  log line\n````\n\n</details>\n",
 		"| Inner result | inner_failed: inner result |",
 	} {
 		if !strings.Contains(got, want) {
@@ -176,8 +195,12 @@ func TestMarkdownFormatterWithoutOutcomeOrOperations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FormatSummary() error = %v", err)
 	}
-	if !strings.Contains(out.String(), "| - | No operations | - | - | - | - | - |") {
+	if !strings.Contains(out.String(), "| - | No operations | - | - | - |") {
 		t.Errorf("output should explicitly show the empty operation list:\n%s", out.String())
+	}
+
+	if strings.Contains(out.String(), "`[") || strings.Contains(out.String(), "<details>") {
+		t.Errorf("a summary without outcome or fee must have no badges or trace:\n%s", out.String())
 	}
 
 	if err := format.NewMarkdownFormatter().FormatSummary(&out, nil); err == nil {

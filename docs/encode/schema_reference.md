@@ -292,8 +292,25 @@ Invokes a Soroban smart contract function.
 - `C...` contract strkey addresses.
 
 ### Amounts & Stroop Conversions
-- String amounts with decimals (e.g. `"10.5000000"`) are multiplied by $10^7$ into integer stroops (`105000000`).
-- Raw integer stroop counts are accepted directly (e.g. `105000000`).
+The unit of an amount comes from how it is written, never from the JSON or Go type alone:
+
+- **Bare integers are stroops**: `105000000`, `"105000000"` and `1` (one stroop).
+- **A decimal point or an `XLM` / asset-code suffix means whole units**, multiplied by $10^7$: `"10.5"`, `"10.5000000"`, `"1 XLM"` and `"3 USDC"` all name whole units.
+- **`"100 stroops"`** (or `"1 stroop"`) is stroops, written explicitly. It must be an integer.
+- **JSON numbers**: an integral number such as `100` is stroops, the same as the string `"100"`. A fractional number such as `1.5` is whole units (`15000000`). A number written with an exact integral float value like `1.0` reads as stroops (`1`) because a JSON parser cannot tell it from `1`; write `"1.0"` or `"1 XLM"` when you mean whole units.
+- **More than 7 decimal places** is an error, for strings and for numbers.
+
+| Input | Stroops |
+| --- | --- |
+| `1` / `"1"` | 1 |
+| `1.0` / `100` as a JSON number | 1 / 100 |
+| `"1.0"` | 10000000 |
+| `"1 XLM"` | 10000000 |
+| `"1.5 XLM"` | 15000000 |
+| `"1.0000000 XLM"` | 10000000 |
+| `"100 stroops"` | 100 |
+| `"1.00000001"` | error |
+
 - Underscores and thousands separators are stripped (`"1_000.50"`).
 
 ### Prices & Fractions

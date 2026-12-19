@@ -74,7 +74,7 @@ func choiceCompletions(values ...string) func(*cobra.Command, []string, string) 
 func staticChoices() map[string]map[string][]string {
 	return map[string]map[string][]string{
 		"decode": {
-			"format":  {"tree", "json", "summary", "txrep", "csv", "html", "mermaid", "junit", "latex", "dot"},
+			"format":  decodeFormats,
 			"network": networkFlagValues,
 		},
 		"explain": {
