@@ -208,8 +208,78 @@ func TestLintInvertedTimeBounds(t *testing.T) {
 		Type:       xdr.PreconditionTypePrecondTime,
 		TimeBounds: &xdr.TimeBounds{MinTime: 200, MaxTime: 0},
 	}
-	if issues := lens.LintEnvelope(lintEnvelope(100, []xdr.Operation{lintBumpOp()}, unbounded)); len(issues) != 0 {
-		t.Errorf("unbounded time bounds produced %d issue(s): %v", len(issues), issues)
+	issues = lens.LintEnvelope(lintEnvelope(100, []xdr.Operation{lintBumpOp()}, unbounded))
+	if findLintIssue(issues, "inverted-timebounds") != nil {
+		t.Errorf("unbounded time bounds were reported as inverted: %v", issues)
+	}
+}
+
+func TestLintTimeBounds(t *testing.T) {
+	t.Parallel()
+
+	const year2100 = 4102444800
+
+	timeCond := func(minTime, maxTime uint64) xdr.Preconditions {
+		return xdr.Preconditions{
+			Type:       xdr.PreconditionTypePrecondTime,
+			TimeBounds: &xdr.TimeBounds{MinTime: xdr.TimePoint(minTime), MaxTime: xdr.TimePoint(maxTime)},
+		}
+	}
+
+	tests := []struct {
+		name         string
+		cond         xdr.Preconditions
+		wantSeverity lens.LintSeverity
+		wantMessage  string
+	}{
+		{name: "unbounded maxTime warns", cond: timeCond(0, 0), wantSeverity: lens.LintWarning, wantMessage: "maxTime is 0"},
+		{name: "unbounded maxTime with minTime warns", cond: timeCond(200, 0), wantSeverity: lens.LintWarning, wantMessage: "maxTime is 0"},
+		{name: "expired maxTime is an error", cond: timeCond(0, 100), wantSeverity: lens.LintError, wantMessage: "expired at 1970-01-01T00:01:40Z"},
+		{name: "future maxTime is clean", cond: timeCond(0, year2100)},
+		{name: "no time bounds is not reported", cond: xdr.Preconditions{Type: xdr.PreconditionTypePrecondNone}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issues := lens.LintEnvelope(lintEnvelope(100, []xdr.Operation{lintBumpOp()}, tc.cond))
+			if tc.wantSeverity == "" {
+				if len(issues) != 0 {
+					t.Fatalf("clean envelope produced %d issue(s): %v", len(issues), issues)
+				}
+				return
+			}
+			if len(issues) != 1 {
+				t.Fatalf("got %d issue(s), want exactly one: %v", len(issues), issues)
+			}
+			issue := findLintIssue(issues, "timebounds")
+			if issue == nil {
+				t.Fatalf("missing timebounds finding: %v", issues)
+			}
+			if issue.Severity != tc.wantSeverity {
+				t.Errorf("severity = %q, want %q", issue.Severity, tc.wantSeverity)
+			}
+			if !strings.Contains(issue.Message, tc.wantMessage) {
+				t.Errorf("message %q does not contain %q", issue.Message, tc.wantMessage)
+			}
+			if issue.Path != "TimeBounds.MaxTime" || issue.Line != 1 || issue.Hint == "" {
+				t.Errorf("unexpected location or hint: %+v", *issue)
+			}
+		})
+	}
+}
+
+func TestLintTimeBoundsFeeBumpInnerTransaction(t *testing.T) {
+	t.Parallel()
+
+	env := lintFeeBumpEnvelope(200, 100, []xdr.Operation{lintBumpOp()})
+	env.FeeBump.Tx.InnerTx.V1.Tx.Cond = xdr.Preconditions{
+		Type:       xdr.PreconditionTypePrecondTime,
+		TimeBounds: &xdr.TimeBounds{MaxTime: 100},
+	}
+	issue := findLintIssue(lens.LintEnvelope(env), "timebounds")
+	if issue == nil || issue.Severity != lens.LintError {
+		t.Fatalf("expired inner time bounds were not reported as an error: %+v", issue)
 	}
 }
 
@@ -284,7 +354,7 @@ func TestLintRulesRegistered(t *testing.T) {
 		}
 		seen[rule.Name] = true
 	}
-	for _, want := range []string{"zero-fee-bid", "fee-below-minimum", "missing-signatures", "inverted-timebounds", "unreachable-operation"} {
+	for _, want := range []string{"zero-fee-bid", "fee-below-minimum", "missing-signatures", "inverted-timebounds", "timebounds", "unreachable-operation"} {
 		if !seen[want] {
 			t.Errorf("rule %q is not registered", want)
 		}

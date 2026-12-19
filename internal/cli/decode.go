@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -16,6 +18,91 @@ import (
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens/format"
 )
+
+// Output formats accepted by `lens decode --format`.
+const (
+	decodeFormatTree    = "tree"
+	decodeFormatJSON    = "json"
+	decodeFormatYAML    = "yaml"
+	decodeFormatSummary = "summary"
+	decodeFormatTxRep   = "txrep"
+	decodeFormatCSV     = "csv"
+	decodeFormatHTML    = "html"
+	decodeFormatMermaid = "mermaid"
+	decodeFormatJUnit   = "junit"
+	decodeFormatLaTeX   = "latex"
+	decodeFormatDOT     = "dot"
+)
+
+// decodeFormats is the single list of values `--format` accepts. Validation,
+// shell completion and the flag help all derive from it.
+var decodeFormats = []string{
+	decodeFormatTree, decodeFormatJSON, decodeFormatYAML, decodeFormatSummary,
+	decodeFormatTxRep, decodeFormatCSV, decodeFormatHTML, decodeFormatMermaid,
+	decodeFormatJUnit, decodeFormatLaTeX, decodeFormatDOT,
+}
+
+// decodeFormatList renders the accepted formats as a quoted list whose last
+// separator is lastSep, e.g. `"tree", "json", or "dot"`.
+func decodeFormatList(lastSep string) string {
+	quoted := make([]string, len(decodeFormats))
+	for i, name := range decodeFormats {
+		quoted[i] = strconv.Quote(name)
+	}
+	last := len(quoted) - 1
+	return strings.Join(quoted[:last], ", ") + lastSep + quoted[last]
+}
+
+// decodeBoolFormats carries the boolean flags that select an output format.
+type decodeBoolFormats struct {
+	json, yaml, csv, txrep, summary bool
+}
+
+// resolveDecodeFormat validates the --format value and reconciles it with the
+// boolean format flags. It returns the effective format, which is "tree" when
+// nothing selects another one. A boolean flag that selects a different format
+// than --format is rejected rather than silently overriding it; --summary
+// combined with --format html is allowed because it picks the HTML summary
+// layout.
+func resolveDecodeFormat(formatName string, flags decodeBoolFormats) (string, error) {
+	formatName = strings.ToLower(strings.TrimSpace(formatName))
+	if formatName != "" && !slices.Contains(decodeFormats, formatName) {
+		return "", fmt.Errorf("%w: unsupported --format %q; valid formats are %s",
+			lens.ErrInvalidArgument, formatName, decodeFormatList(" and "))
+	}
+
+	// Boolean flags in the precedence the renderer applies them.
+	var implied []string
+	if flags.yaml {
+		implied = append(implied, decodeFormatYAML)
+	}
+	if flags.summary {
+		implied = append(implied, decodeFormatSummary)
+	}
+	if flags.txrep {
+		implied = append(implied, decodeFormatTxRep)
+	}
+	if flags.csv {
+		implied = append(implied, decodeFormatCSV)
+	}
+	if flags.json {
+		implied = append(implied, decodeFormatJSON)
+	}
+
+	if formatName == "" {
+		if len(implied) > 0 {
+			return implied[0], nil
+		}
+		return decodeFormatTree, nil
+	}
+	for _, name := range implied {
+		if name == formatName || (name == decodeFormatSummary && formatName == decodeFormatHTML) {
+			continue
+		}
+		return "", fmt.Errorf("%w: --%s conflicts with --format %s", lens.ErrInvalidArgument, name, formatName)
+	}
+	return formatName, nil
+}
 
 func newDecodeCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Command {
 	var (
@@ -93,6 +180,21 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
   echo "$XDR" | lens decode --depth 3`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			formatName = strings.ToLower(strings.TrimSpace(formatName))
+			resolvedFormat, err := resolveDecodeFormat(formatName, decodeBoolFormats{
+				json:    asJSON,
+				yaml:    asYAML,
+				csv:     asCSV,
+				txrep:   asTxRep,
+				summary: asSummary,
+			})
+			if err != nil {
+				return err
+			}
+			if resolvedFormat == decodeFormatYAML {
+				// --format yaml is the same output as --yaml.
+				asYAML = true
+			}
 			if validateOnly && interactive {
 				return fmt.Errorf("%w: --validate-only cannot be combined with --interactive", lens.ErrInvalidArgument)
 			}
@@ -133,8 +235,9 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				return runMultiStream(r, stdout, g, typeName, isHex, asJSON, asYAML, compactOut, annotate, maxDepth, showTypes, explorerBaseURL(network))
 			}
 
-			// Helper to check if output format is tree (default)
-			isTreeFormat := !asJSON && formatName != "json" && !asYAML && !asCSV && formatName != "csv" && !asTxRep && formatName != "txrep" && !asSummary && formatName != "summary" && formatName != "html" && formatName != "mermaid" && formatName != "latex" && formatName != "dot"
+			// Only the default tree output may collapse a selected scalar to a
+			// bare value; every other format renders the selected node itself.
+			isTreeFormat := resolvedFormat == decodeFormatTree
 
 			render := func(w io.Writer, payload string) error {
 				if isHex || strings.HasPrefix(payload, "0x") || strings.HasPrefix(payload, "0X") {
@@ -376,7 +479,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().BoolVar(&asCSV, "csv", false, "emit a flat CSV row of the high-level transaction fields")
 	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "explore the decoded tree interactively")
 	cmd.Flags().StringVar(&specPath, "spec", "", "path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
-	cmd.Flags().StringVar(&formatName, "format", "", `output format: "tree", "json", "summary", "txrep", "csv", "html", "mermaid", "junit", "latex", or "dot"`)
+	cmd.Flags().StringVar(&formatName, "format", "", `output format: `+decodeFormatList(`, or `)+` (default "tree")`)
 	cmd.Flags().StringVar(&network, "network", "",
 		`network passphrase for txrep formatting, or "public"/"testnet" to link addresses to Stellar Expert`)
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -119,6 +120,11 @@ var lintRules = []LintRule{
 		Name:        "inverted-timebounds",
 		Description: "a time or ledger bound has max before min",
 		Check:       lintInvertedBounds,
+	},
+	{
+		Name:        "timebounds",
+		Description: "the time bounds are already expired or have no upper bound",
+		Check:       lintTimeBounds,
 	},
 	{
 		Name:        "unreachable-operation",
@@ -433,4 +439,48 @@ func lintUnreachableOperations(env *xdr.TransactionEnvelope) []LintIssue {
 		}
 	}
 	return issues
+}
+
+// lintTimeBounds checks the upper time bound of the envelope's preconditions.
+//
+// A maxTime in the past means the transaction can never be included in a
+// ledger, which is an error. A maxTime of zero means the time bounds carry no
+// expiry, so an unsubmitted transaction stays valid indefinitely and can be
+// replayed long after it was authored, which is a warning. An envelope with no
+// time bounds precondition at all is not reported: this rule only inspects time
+// bounds that were actually set.
+func lintTimeBounds(env *xdr.TransactionEnvelope) []LintIssue {
+	if envelopeArm(env) == variantInvalid {
+		return nil
+	}
+	tb := env.TimeBounds()
+	if tb == nil {
+		return nil
+	}
+	maxTime := uint64(tb.MaxTime)
+	if maxTime == 0 {
+		return []LintIssue{{
+			Rule:     "timebounds",
+			Severity: LintWarning,
+			Path:     "TimeBounds.MaxTime",
+			Line:     1,
+			Message:  "the time bounds have no upper limit (maxTime is 0), so the transaction never expires",
+			Hint:     "set maxTime to a near-future Unix timestamp so an unsubmitted transaction cannot be submitted later",
+		}}
+	}
+	now := time.Now().Unix()
+	if now < 0 || maxTime >= uint64(now) {
+		return nil
+	}
+	return []LintIssue{{
+		Rule:     "timebounds",
+		Severity: LintError,
+		Path:     "TimeBounds.MaxTime",
+		Line:     1,
+		Message: fmt.Sprintf(
+			"the transaction expired at %s (maxTime %d) and can no longer be included in a ledger",
+			time.Unix(int64(maxTime), 0).UTC().Format(time.RFC3339), maxTime,
+		),
+		Hint: "rebuild the transaction with a maxTime in the future and sign it again",
+	}}
 }
