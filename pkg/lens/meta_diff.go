@@ -86,40 +86,44 @@ func aggregateBatchStats(batch *xdr.LedgerCloseMetaBatch) (ledgerCount, txCount,
 	return
 }
 
+// isTxSuccess reports whether code is a successful transaction result. A
+// fee-bump transaction whose inner transaction succeeded reports
+// TxFeeBumpInnerSuccess, which is a success and must not be counted as a
+// failure.
+func isTxSuccess(code xdr.TransactionResultCode) bool {
+	return code == xdr.TransactionResultCodeTxSuccess ||
+		code == xdr.TransactionResultCodeTxFeeBumpInnerSuccess
+}
+
 func ledgerCloseMetaTxStats(meta xdr.LedgerCloseMeta) (txCount, failedTxCount int, feeCharged int64) {
+	count := func(result xdr.TransactionResult) {
+		txCount++
+		feeCharged += int64(result.FeeCharged)
+		if !isTxSuccess(result.Result.Code) {
+			failedTxCount++
+		}
+	}
 	switch meta.V {
 	case 0:
 		if meta.V0 == nil {
 			return
 		}
 		for _, tp := range meta.V0.TxProcessing {
-			txCount++
-			feeCharged += int64(tp.Result.Result.FeeCharged)
-			if tp.Result.Result.Result.Code != xdr.TransactionResultCodeTxSuccess {
-				failedTxCount++
-			}
+			count(tp.Result.Result)
 		}
 	case 1:
 		if meta.V1 == nil {
 			return
 		}
 		for _, tp := range meta.V1.TxProcessing {
-			txCount++
-			feeCharged += int64(tp.Result.Result.FeeCharged)
-			if tp.Result.Result.Result.Code != xdr.TransactionResultCodeTxSuccess {
-				failedTxCount++
-			}
+			count(tp.Result.Result)
 		}
 	case 2:
 		if meta.V2 == nil {
 			return
 		}
 		for _, tp := range meta.V2.TxProcessing {
-			txCount++
-			feeCharged += int64(tp.Result.Result.FeeCharged)
-			if tp.Result.Result.Result.Code != xdr.TransactionResultCodeTxSuccess {
-				failedTxCount++
-			}
+			count(tp.Result.Result)
 		}
 	}
 	return

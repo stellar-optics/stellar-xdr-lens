@@ -536,10 +536,16 @@ func Detect(payload string) ([]Candidate, error) {
 //   - the registry priority dominates, so common types win ties;
 //   - trees with more decoded content score higher, since a type that
 //     explains many bytes is a better fit than one that explains few;
-//   - for exactly 32-byte (256-bit) payloads, an additional disambiguation
-//     pass boosts AccountID when the first scalar looks like a G-address and
-//     boosts Hash when the value renders as 64 lowercase hex characters,
-//     reducing false positives when users paste raw keys or hashes.
+//   - short payloads (8 bytes or less) are ranked by priority alone.
+//
+// There is no 32-byte disambiguation pass. A bare 32-byte payload is an
+// opaque 256-bit value: LedgerKeyTtl (priority 38) is the registered type
+// that decodes it, because its wire form is a single Hash field. Hash,
+// AccountId, SignerKey and ClaimableBalanceId are not separate 32-byte
+// detection targets: AccountId and SignerKey carry a 4-byte union
+// discriminant and are 36 bytes on the wire. Because the bytes cannot
+// distinguish a raw hash from an ed25519 public key, users who need another
+// interpretation supply --type explicitly.
 func scoreCandidate(t xdrType, v *Value, rawLen int) int {
 	score := t.priority * 1000
 	score += countNodes(v.Node)
@@ -548,56 +554,7 @@ func scoreCandidate(t xdrType, v *Value, rawLen int) int {
 	if rawLen <= 8 {
 		score = t.priority * 1000
 	}
-	// 32-byte disambiguation: a G-address first scalar favours AccountID/
-	// SignerKey; a 64-char lowercase hex scalar favours Hash types.
-	if rawLen == 32 {
-		if firstScalar := firstScalarValue(v.Node); firstScalar != "" {
-			switch {
-			case strings.HasPrefix(firstScalar, "G") && len(firstScalar) == 56:
-				// Looks like a Stellar account address.
-				if t.name == "SignerKey" {
-					score += 500
-				}
-			case isLowercaseHex64(firstScalar):
-				// Looks like a raw hash rendered as hex.
-				if t.name == "Hash" {
-					score += 500
-				}
-			}
-		}
-	}
 	return score
-}
-
-// firstScalarValue returns the string representation of the first scalar node
-// in the tree, or "" when there is none.
-func firstScalarValue(n *Node) string {
-	if n == nil {
-		return ""
-	}
-	if n.Kind == KindScalar {
-		return fmt.Sprintf("%v", n.Value)
-	}
-	for _, child := range n.Children {
-		if s := firstScalarValue(child); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-// isLowercaseHex64 reports whether s is exactly 64 lowercase hexadecimal
-// characters, which is the canonical rendering of a 32-byte hash.
-func isLowercaseHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 func countNodes(n *Node) int {
@@ -672,8 +629,9 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 		return nil, err
 	}
 
+	entries := registryEntries()
 	if typeName != "" {
-		for _, t := range registry {
+		for _, t := range entries {
 			if strings.EqualFold(t.name, typeName) {
 				if err := unmarshalXDR(raw, t.new(), t.name); err != nil {
 					return nil, err
@@ -685,7 +643,7 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 	}
 
 	var closest *DecodeDiagnostic
-	for _, t := range registry {
+	for _, t := range entries {
 		if err := unmarshalXDR(raw, t.new(), t.name); err != nil {
 			var diag *DecodeDiagnostic
 			if errors.As(err, &diag) && (closest == nil || diag.Offset > closest.Offset) {
