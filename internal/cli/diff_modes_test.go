@@ -62,6 +62,47 @@ func TestDiffStatsFlag(t *testing.T) {
 	}
 }
 
+func TestDiffOperands(t *testing.T) {
+	t.Parallel()
+
+	left, right := fixture(t, "tx_soroban.res"), fixture(t, "tx_failed.res")
+	first, second := fixturePath("tx_soroban.res"), fixturePath("tx_failed.res")
+	want, _, err := run(t, "", "diff", first, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, stdin, a, b string }{
+		{"two lines", left + "\n" + right + "\n", "-", "-"},
+		{"blank lines and CRLF", "\r\n" + left + "\r\n \r\n" + right, "-", "-"},
+		{"stdin first", left, "-", second},
+		{"stdin second", right, first, "-"},
+		{"explicit files", "", "@" + first, "@" + second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, _, err := run(t, tc.stdin, "diff", tc.a, tc.b)
+			if err != nil || got != want {
+				t.Fatalf("diff = %q, %v, want %q, nil", got, err, want)
+			}
+		})
+	}
+}
+
+func TestDiffOperandErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, input := range []string{"", "one\n", "one\ntwo\nthree\n"} {
+		_, _, err := run(t, input, "diff", "-", "-")
+		if err == nil || !strings.Contains(err.Error(), "exactly two non-empty") {
+			t.Errorf("diff - - with %q: want a record count error, got %v", input, err)
+		}
+	}
+	_, _, err := run(t, "", "diff", "@"+fixturePath("missing"), fixturePath("tx_failed.res"))
+	if err == nil || !strings.Contains(err.Error(), "reading first value") {
+		t.Errorf("missing @path: want a file read error, got %v", err)
+	}
+}
+
 func TestDiffStatsJSON(t *testing.T) {
 	t.Parallel()
 
