@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -627,6 +629,81 @@ func TestValidate(t *testing.T) {
 			t.Errorf("error = %v, want ErrEmptyInput", err)
 		}
 	})
+
+	t.Run("ambiguous payload is ranked like decode", func(t *testing.T) {
+		t.Parallel()
+
+		decoded, err := lens.Decode("AAAAAA==")
+		if err != nil {
+			t.Fatalf("Decode() error = %v", err)
+		}
+		got, err := lens.Validate("AAAAAA==", "")
+		if err != nil {
+			t.Fatalf("Validate() error = %v", err)
+		}
+		if got.Type != decoded.Type {
+			t.Errorf("Validate() type = %q, Decode() type = %q", got.Type, decoded.Type)
+		}
+		if !got.Ambiguous {
+			t.Error("Validate() Ambiguous = false, want true for a payload with multiple matches")
+		}
+	})
+}
+
+// TestValidateAgreesWithDecodeOnCorpus guards that the fast validation path
+// reports the same detected type as full decoding for every fixture.
+func TestValidateAgreesWithDecodeOnCorpus(t *testing.T) {
+	t.Parallel()
+
+	entries, err := os.ReadDir(fixtureDir)
+	if err != nil {
+		t.Fatalf("reading fixture directory: %v", err)
+	}
+	count := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".txt") {
+			continue
+		}
+		name := entry.Name()
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			raw, err := os.ReadFile(filepath.Join(fixtureDir, name))
+			if err != nil {
+				t.Fatalf("reading fixture: %v", err)
+			}
+			payload := strings.TrimSpace(string(raw))
+			decoded, err := lens.Decode(payload)
+			if err != nil {
+				t.Fatalf("Decode() error = %v", err)
+			}
+			validated, err := lens.Validate(payload, "")
+			if err != nil {
+				t.Fatalf("Validate() error = %v", err)
+			}
+			if validated.Type != decoded.Type {
+				t.Errorf("Validate() type = %q, Decode() type = %q", validated.Type, decoded.Type)
+			}
+			if _, excluded := detectExcludedForTest(validated.Type); excluded {
+				t.Errorf("Validate() returned detection-excluded type %q", validated.Type)
+			}
+		})
+		count++
+	}
+	if count == 0 {
+		t.Fatal("no fixtures found")
+	}
+}
+
+// detectExcludedForTest mirrors the package's auto-detection exclusion list for
+// the public property test.
+func detectExcludedForTest(name string) (struct{}, bool) {
+	switch name {
+	case "ScpBallot", "ScpNomination", "TimeBounds", "LedgerBounds":
+		return struct{}{}, true
+	default:
+		return struct{}{}, false
+	}
 }
 
 // BenchmarkDecode and BenchmarkValidate quantify the fast path used by

@@ -652,6 +652,11 @@ type ValidationResult struct {
 	Type string
 	// Bytes is the size of the decoded binary payload.
 	Bytes int
+	// Ambiguous reports that more than one auto-detectable type validated
+	// for the payload. Type is still the highest-priority match, which is
+	// what Decode returns for payloads where the structural score does not
+	// override priority.
+	Ambiguous bool
 }
 
 // Validate checks that payload is syntactically valid XDR without building a
@@ -672,8 +677,9 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 		return nil, err
 	}
 
+	entries := registryEntries()
 	if typeName != "" {
-		for _, t := range registry {
+		for _, t := range entries {
 			if strings.EqualFold(t.name, typeName) {
 				if err := unmarshalXDR(raw, t.new(), t.name); err != nil {
 					return nil, err
@@ -684,8 +690,27 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 		return nil, fmt.Errorf("%w: %q (see `lens types` for the supported list)", ErrUnknownType, typeName)
 	}
 
+	// Auto-detection must apply the same exclusions as Detect, otherwise
+	// Validate can report a type such as TimeBounds that Decode never returns.
+	// Try candidates in priority order (descending) so the first success is
+	// the highest-priority match. Detect adds a structural node count to this
+	// ranking; for large payloads that tie-break can differ only when two
+	// distinct types both decode the same bytes with different tree sizes.
+	eligible := make([]xdrType, 0, len(entries))
+	for _, t := range entries {
+		if detectExcluded[t.name] {
+			continue
+		}
+		eligible = append(eligible, t)
+	}
+	sort.SliceStable(eligible, func(i, j int) bool {
+		return eligible[i].priority > eligible[j].priority
+	})
+
 	var closest *DecodeDiagnostic
-	for _, t := range registry {
+	var best *ValidationResult
+	matches := 0
+	for _, t := range eligible {
 		if err := unmarshalXDR(raw, t.new(), t.name); err != nil {
 			var diag *DecodeDiagnostic
 			if errors.As(err, &diag) && (closest == nil || diag.Offset > closest.Offset) {
@@ -693,7 +718,14 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 			}
 			continue
 		}
-		return &ValidationResult{Type: t.name, Bytes: len(raw)}, nil
+		matches++
+		if best == nil {
+			best = &ValidationResult{Type: t.name, Bytes: len(raw)}
+		}
 	}
-	return nil, &noMatchError{diagnostic: closest}
+	if best == nil {
+		return nil, &noMatchError{diagnostic: closest}
+	}
+	best.Ambiguous = matches > 1
+	return best, nil
 }
