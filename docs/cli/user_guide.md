@@ -16,6 +16,7 @@ This guide provides an end-to-end walkthrough of every command, practical Unix p
   - [`lens explain`](#lens-explain)
   - [`lens explore` (TUI)](#lens-explore-tui)
   - [`lens types`](#lens-types)
+  - [`lens lint`](#lens-lint)
   - [Secondary Subcommands](#secondary-subcommands)
     - [`lens encode`](#lens-encode)
     - [`lens asset`](#lens-asset)
@@ -295,6 +296,27 @@ LedgerCloseMeta               Ledger           64
 LedgerEntry                   State            36
 ScVal                         Soroban          4
 ```
+
+---
+
+### `lens lint`
+
+Runs offline transaction-envelope checks for invalid fees, signatures, bounds,
+operation ordering, and Soroban footprint mistakes.
+
+The footprint rules are:
+
+- `footprint-key-conflict` (ERROR): a canonical ledger key appears in both read-only and read-write sets.
+- `footprint-duplicate-key` (WARN): a canonical ledger key is repeated within one set.
+- `footprint-contract-instance-missing` (WARN): an `invoke_contract` target is missing its contract-instance key.
+
+```console
+$ lens lint "$ENVELOPE"
+$ cat tx.env | lens lint -
+$ lens lint --quiet "$ENVELOPE"
+```
+
+Exit code `0` means no findings, while `2` means findings were reported.
 
 ---
 

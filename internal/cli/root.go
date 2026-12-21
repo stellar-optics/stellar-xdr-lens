@@ -8,8 +8,10 @@ package cli
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/stellar/go-stellar-sdk/network"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens/format"
 )
@@ -142,11 +144,45 @@ func paletteForOutput(w io.Writer, mode string) (format.Palette, error) {
 // passphrase (as --network is for txrep) or a typo, and disables links rather
 // than guessing a network the addresses do not belong to.
 func explorerBaseURL(network string) string {
-	base, ok := format.ExplorerBaseURL(network)
+	_, label := resolveNetwork(network)
+	base, ok := format.ExplorerBaseURL(label)
 	if !ok {
 		return ""
 	}
 	return base
+}
+
+// resolveNetwork is the shared resolver used by every command that accepts
+// --network. Known names are canonicalized to passphrases and base URLs; all
+// unknown values remain usable as literal custom-network passphrases.
+func resolveNetwork(name string) (passphrase, label string) {
+	trimmed := strings.TrimSpace(name)
+	switch strings.ToLower(trimmed) {
+	case "mainnet", "public", "pubnet":
+		return network.PublicNetworkPassphrase, "mainnet"
+	case "testnet":
+		return network.TestNetworkPassphrase, "testnet"
+	case "futurenet":
+		return network.FutureNetworkPassphrase, "futurenet"
+	case "local", "standalone":
+		return "Standalone Network ; February 2017", "standalone"
+	default:
+		if trimmed == "" {
+			return "", ""
+		}
+		return trimmed, trimmed
+	}
+}
+
+func networkForExplorer(name string) string {
+	_, label := resolveNetwork(name)
+	if label == "mainnet" {
+		return "mainnet"
+	}
+	if label == "testnet" {
+		return "testnet"
+	}
+	return ""
 }
 
 func newVersionCmd(stdout io.Writer) *cobra.Command {

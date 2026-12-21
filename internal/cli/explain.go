@@ -313,7 +313,7 @@ lumen buying liabilities behind dest_full.`,
 	cmd.Flags().StringVar(&formatName, "format", "",
 		`output format: "sarif" emits SARIF 2.1.0 for GitHub Code Scanning and GitLab Security`)
 	cmd.Flags().StringVar(&network, "network", "public",
-		`Stellar Expert network for clickable address links: "public" or "testnet" (empty disables)`)
+		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
 
 	return cmd
 }

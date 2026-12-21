@@ -2,13 +2,18 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens/format"
+	"golang.org/x/term"
 )
 
 // treeRow represents a single visible line in the interactive tree explorer.
@@ -899,6 +904,14 @@ func (t *TUITree) HandleKey(key string) {
 		t.MoveTop()
 	case "G", "end":
 		t.MoveBottom()
+	case "pageup":
+		for i := 0; i < t.height; i++ {
+			t.MoveUp()
+		}
+	case "pagedown":
+		for i := 0; i < t.height; i++ {
+			t.MoveDown()
+		}
 	case "n":
 		t.NextMatch()
 	case "N":
@@ -1101,6 +1114,66 @@ func (t *TUITree) renderTabs() string {
 // Run executes the interactive loop reading key commands from in until quit.
 func (t *TUITree) Run() error {
 	reader := bufio.NewReader(t.in)
+	var tty *os.File
+	var restoreTerminal func() error
+
+	// A *os.File is the real process stdin. Tests and callers that inject a
+	// reader continue through the model-only path. In production, payload stdin
+	// may be a pipe, so keys come exclusively from the controlling terminal.
+	if _, injected := t.in.(*os.File); injected {
+		ttyName := "/dev/tty"
+		if runtime.GOOS == "windows" {
+			ttyName = "CONIN$"
+		}
+		var err error
+		tty, err = os.OpenFile(ttyName, os.O_RDWR, 0)
+		if err != nil {
+			return fmt.Errorf("lens explore requires an interactive TTY: %w", err)
+		}
+		fd := int(tty.Fd())
+		if !term.IsTerminal(fd) {
+			tty.Close()
+			return fmt.Errorf("lens explore requires an interactive TTY")
+		}
+		oldState, err := term.MakeRaw(fd)
+		if err != nil {
+			tty.Close()
+			return fmt.Errorf("putting terminal into raw mode: %w", err)
+		}
+		restoreTerminal = func() error {
+			restoreErr := term.Restore(fd, oldState)
+			_, _ = fmt.Fprint(t.out, "\x1b[?1049l\x1b[0m")
+			return restoreErr
+		}
+		defer func() {
+			_ = restoreTerminal()
+			_ = tty.Close()
+		}()
+		if _, err := fmt.Fprint(t.out, "\x1b[?1049h"); err != nil {
+			return fmt.Errorf("entering alternate screen: %w", err)
+		}
+		reader = bufio.NewReader(tty)
+
+		if width, height, err := term.GetSize(fd); err == nil {
+			t.HandleResize(width, height)
+		}
+		stopResize := make(chan struct{})
+		go func() {
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					if width, height, err := term.GetSize(fd); err == nil {
+						t.HandleResize(width, height)
+					}
+				case <-stopResize:
+					return
+				}
+			}
+		}()
+		defer close(stopResize)
+	}
 
 	for !t.quit {
 		screen := t.Render()
@@ -1110,7 +1183,7 @@ func (t *TUITree) Run() error {
 
 		key, err := readKey(reader)
 		if err != nil {
-			if errorsIsEOF(err) {
+			if errors.Is(err, io.EOF) {
 				break
 			}
 			return fmt.Errorf("reading input key: %w", err)
@@ -1166,6 +1239,22 @@ func readKey(r *bufio.Reader) (string, error) {
 				return "home", nil
 			case 'F':
 				return "end", nil
+			case '1', '4', '7', '8':
+				rest, err := r.ReadByte()
+				if err == nil && rest == '~' {
+					if code == '1' || code == '7' {
+						return "home", nil
+					}
+					return "end", nil
+				}
+			case '5', '6':
+				rest, err := r.ReadByte()
+				if err == nil && rest == '~' {
+					if code == '5' {
+						return "pageup", nil
+					}
+					return "pagedown", nil
+				}
 			case 'Z':
 				return "shift+tab", nil
 			}
@@ -1177,5 +1266,5 @@ func readKey(r *bufio.Reader) (string, error) {
 }
 
 func errorsIsEOF(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "EOF"))
+	return errors.Is(err, io.EOF)
 }
