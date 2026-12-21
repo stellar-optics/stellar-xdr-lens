@@ -86,11 +86,27 @@ func sanitizeID(s string) string {
 	return res
 }
 
+// mermaidEscaper replaces every character that can end a label early or be read
+// as markup with its Mermaid entity code, in a single pass.
+var mermaidEscaper = strings.NewReplacer(
+	`"`, "#quot;",
+	"#", "#35;",
+	";", "#59;",
+	"&", "#38;",
+	"|", "#124;",
+	"[", "#91;",
+	"]", "#93;",
+	"<", "#lt;",
+	">", "#gt;",
+	"`", "#96;",
+	"\r\n", " ",
+	"\r", " ",
+	"\n", " ",
+)
+
+// sanitizeLabel makes s safe inside a quoted node or edge label.
 func sanitizeLabel(s string) string {
-	// Escape quotes and ensure no bracket breaking
-	clean := strings.ReplaceAll(s, `"`, `'`)
-	clean = strings.ReplaceAll(clean, "\n", " ")
-	return clean
+	return mermaidEscaper.Replace(s)
 }
 
 func (f *MermaidFormatter) formatTransactionGraph(b *strings.Builder, s *lens.Summary) {

@@ -27,6 +27,7 @@ func newDecodeCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comm
 		asSummary     bool
 		asTxRep       bool
 		asCSV         bool
+		csvRaw        bool
 		interactive   bool
 		specPath      string
 		formatName    string
@@ -309,7 +310,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				}
 
 				if asCSV || formatName == "csv" {
-					return format.NewCSVFormatter().Format(w, value)
+					return format.NewCSVFormatter(format.WithCSVRaw(csvRaw)).Format(w, value)
 				}
 
 				if formatName == "mermaid" {
@@ -373,6 +374,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().BoolVar(&compactOut, "compact", false, "with --json, emit a single line")
 	cmd.Flags().BoolVar(&asSummary, "summary", false, "emit a terse single-line summary suitable for grep and pipelines")
 	cmd.Flags().BoolVar(&asTxRep, "txrep", false, "emit SEP-0011 TxRep format for transaction envelopes")
+	cmd.Flags().BoolVar(&csvRaw, "csv-raw", false, "with --csv, do not escape cells that spreadsheets would run as formulas")
 	cmd.Flags().BoolVar(&asCSV, "csv", false, "emit a flat CSV row of the high-level transaction fields")
 	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "explore the decoded tree interactively")
 	cmd.Flags().StringVar(&specPath, "spec", "", "path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")

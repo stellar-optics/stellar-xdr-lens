@@ -29,7 +29,14 @@ import (
 // Output is deterministic and strictly offline: the formatter only reads the
 // value it is handed and writes to the supplied writer. Nothing else — no
 // network, no clock, no environment — influences the bytes.
+//
+// String fields can carry attacker-controlled on-chain text, so any such cell
+// beginning with =, +, -, @, tab or carriage return is prefixed with a single
+// quote to stop spreadsheets evaluating it as a formula (CWE-1236, OWASP CSV
+// injection guidance). Numeric columns are never altered. Machine consumers
+// that need the exact bytes can disable this with WithCSVRaw.
 type CSVFormatter struct {
+	raw    bool
 	header bool
 	comma  rune
 }
@@ -50,6 +57,12 @@ func WithCSVHeader(on bool) CSVOption {
 // when the first row is written.
 func WithCSVDelimiter(r rune) CSVOption {
 	return func(c *CSVFormatter) { c.comma = r }
+}
+
+// WithCSVRaw disables formula-injection escaping when on is true. Do not open
+// raw output in a spreadsheet.
+func WithCSVRaw(on bool) CSVOption {
+	return func(c *CSVFormatter) { c.raw = on }
 }
 
 // NewCSVFormatter returns a CSVFormatter that emits a header row before its
@@ -203,6 +216,9 @@ func (c *CSVFormatter) write(w io.Writer, records [][]string) error {
 		}
 	}
 	for _, rec := range records {
+		if !c.raw {
+			rec = escapeFormulas(rec)
+		}
 		if err := cw.Write(rec); err != nil {
 			return fmt.Errorf("format: write csv row: %w", err)
 		}
@@ -336,4 +352,19 @@ func joinOperationTypes(ops []lens.OpSummary) string {
 		out = append(out, op.Type)
 	}
 	return strings.Join(out, "|")
+}
+
+// escapeFormulas returns a copy of rec with formula-like string cells quoted.
+func escapeFormulas(rec []string) []string {
+	out := slices.Clone(rec)
+	for i, cell := range out {
+		switch i {
+		case colSeqNum, colFee, colSignatures, colOperationCount, colFeeCharged:
+			continue
+		}
+		if cell != "" && strings.ContainsRune("=+-@\t\r", rune(cell[0])) {
+			out[i] = "'" + cell
+		}
+	}
+	return out
 }

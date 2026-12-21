@@ -44,8 +44,13 @@ func newDiffCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comman
 		Short: "Structurally compare two XDR values",
 		Long: `Compare two XDR values and report every path that differs.
 
-Each argument is either base64 XDR or a path to a file containing it; files
-are detected by existence, so no flag is needed to mix the two.
+Each argument is resolved in this order:
+
+  -       standard input; "lens diff - -" reads exactly two newline-separated
+          payloads, the first being <a>
+  @path   the file at path, which must exist
+  path    an existing file is read, so no flag is needed to mix files and XDR
+  other   base64 XDR
 
 Unlike a byte comparison, this names the fields that changed — so a one-line
 answer to "why does my rebuilt transaction not match" is the field, not a
@@ -147,13 +152,9 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 				return fmt.Errorf("%w: --mask-paths does not apply to --footprint", lens.ErrInvalidArgument)
 			}
 
-			left, err := readOperand(args[0], stdin)
+			left, right, err := readOperandPair(args[0], args[1], stdin)
 			if err != nil {
-				return fmt.Errorf("reading first value: %w", err)
-			}
-			right, err := readOperand(args[1], stdin)
-			if err != nil {
-				return fmt.Errorf("reading second value: %w", err)
+				return err
 			}
 
 			if footprintMode {
@@ -450,13 +451,49 @@ func writeKeySet(b *strings.Builder, set lens.FootprintKeySetDiff) {
 // a detected difference is a "diff found" condition, not a generic error, so
 // it exits with ExitDiffFound (2).
 
-// readOperand resolves a diff operand, which may be a file path, base64 XDR,
-// or "-" for stdin.
+// readOperandPair resolves both diff operands. When both are "-", stdin is read
+// once and must hold exactly two non-empty lines.
+func readOperandPair(a, b string, stdin io.Reader) (left, right string, err error) {
+	if a == stdinMarker && b == stdinMarker {
+		all, err := readOperand(a, stdin)
+		if err != nil {
+			return "", "", err
+		}
+		var records []string
+		for _, line := range strings.Split(all, "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				records = append(records, line)
+			}
+		}
+		if len(records) != 2 {
+			return "", "", fmt.Errorf("%w: \"- -\" needs exactly two newline-separated payloads on stdin, got %d",
+				lens.ErrInvalidArgument, len(records))
+		}
+		return records[0], records[1], nil
+	}
+	if left, err = readOperand(a, stdin); err != nil {
+		return "", "", fmt.Errorf("reading first value: %w", err)
+	}
+	if right, err = readOperand(b, stdin); err != nil {
+		return "", "", fmt.Errorf("reading second value: %w", err)
+	}
+	return left, right, nil
+}
+
+// readOperand resolves a diff operand: "-" for stdin, "@path" to force a file,
+// then an existing file path, and otherwise base64 XDR.
 func readOperand(arg string, stdin io.Reader) (string, error) {
 	if arg == stdinMarker {
 		b, err := io.ReadAll(stdin)
 		if err != nil {
 			return "", fmt.Errorf("reading stdin: %w", err)
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	if path, ok := strings.CutPrefix(arg, "@"); ok {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("reading %s: %w", path, err)
 		}
 		return strings.TrimSpace(string(b)), nil
 	}
