@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -645,5 +646,37 @@ func TestDiffAlignOpsFlagExposesReorderingDetection(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "reorder") && !strings.Contains(stdout, "Operations") {
 		t.Errorf("diff --align-ops output = %q, want Operations mention", stdout)
+	}
+}
+
+func TestDiffReadsOperandsFromStdinAndAtPath(t *testing.T) {
+	a := fixture(t, "tx_success.res")
+	b := fixture(t, "tx_failed.res")
+	run := func(stdin string, args ...string) (string, error) {
+		var out, errOut bytes.Buffer
+		err := cli.Execute(args, &out, &errOut, strings.NewReader(stdin))
+		return out.String(), err
+	}
+
+	want, err := run("", "diff", a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"diff", "-", "-"},
+		{"diff", "@" + fixturePath("tx_success.res"), "@" + fixturePath("tx_failed.res")},
+	} {
+		got, err := run(a+"\n"+b+"\n", args...)
+		if err != nil || got != want {
+			t.Errorf("%v: err = %v, output:\n%s\nwant:\n%s", args, err, got, want)
+		}
+	}
+	for _, stdin := range []string{a, a + "\n" + b + "\n" + a} {
+		if _, err := run(stdin, "diff", "-", "-"); err == nil || !strings.Contains(err.Error(), "exactly two") {
+			t.Errorf("error = %v, want a record count error", err)
+		}
+	}
+	if _, err := run("", "diff", "@missing-file", b); err == nil {
+		t.Error("missing @path: error = nil")
 	}
 }
