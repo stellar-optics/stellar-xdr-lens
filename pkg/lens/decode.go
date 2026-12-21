@@ -2,6 +2,7 @@ package lens
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -453,12 +454,19 @@ func unmarshalXDR(raw []byte, dest any, typeName string) (err error) {
 // decodeInto attempts to decode raw as the given registry entry. It returns a
 // Value on success.
 func decodeInto(t xdrType, raw []byte) (*Value, error) {
+	return decodeIntoCancel(nil, t, raw)
+}
+
+func decodeIntoCancel(c *canceller, t xdrType, raw []byte) (*Value, error) {
 	dest := t.new()
 	if err := unmarshalXDR(raw, dest, t.name); err != nil {
 		return nil, err
 	}
 	rv := reflect.ValueOf(dest).Elem()
-	node := buildNode("", rv, 0)
+	node := buildNodeCancel(c, "", rv, 0)
+	if c != nil && c.err != nil {
+		return nil, fmt.Errorf("lens: tree build interrupted: %w", c.err)
+	}
 	if node == nil {
 		return nil, fmt.Errorf("%w: %s produced an empty tree", ErrInvalidXDR, t.name)
 	}
@@ -494,6 +502,16 @@ func (e *noMatchError) Unwrap() []error {
 // Memo and a native Asset, for example, are both the four zero bytes
 // "AAAAAA==". Callers that need certainty should use DecodeAs.
 func Detect(payload string) ([]Candidate, error) {
+	return DetectContext(context.Background(), payload)
+}
+
+// DetectContext is Detect bounded by ctx, which is checked between registry
+// candidates and while trees are built. A single XDR unmarshal is not
+// interruptible, so cap the payload size as well.
+func DetectContext(ctx context.Context, payload string) ([]Candidate, error) {
+	if err := interrupted(ctx, "detect"); err != nil {
+		return nil, err
+	}
 	payload = normalizeInput(payload)
 	if payload == "" {
 		return nil, ErrEmptyInput
@@ -509,7 +527,13 @@ func Detect(payload string) ([]Candidate, error) {
 		if detectExcluded[t.name] {
 			continue
 		}
-		v, decErr := decodeInto(t, raw)
+		if err := interrupted(ctx, "detect"); err != nil {
+			return nil, err
+		}
+		v, decErr := decodeIntoCancel(newCanceller(ctx), t, raw)
+		if err := interrupted(ctx, "detect"); err != nil {
+			return nil, err
+		}
 		if decErr != nil {
 			var diag *DecodeDiagnostic
 			if errors.As(decErr, &diag) && (closest == nil || diag.Offset > closest.Offset) {
@@ -616,7 +640,12 @@ func countNodes(n *Node) int {
 // Use Detect when the caller needs to know that the input was ambiguous, or
 // DecodeAs when the type is already known.
 func Decode(payload string) (*Value, error) {
-	cands, err := Detect(payload)
+	return DecodeContext(context.Background(), payload)
+}
+
+// DecodeContext is Decode bounded by ctx. See DetectContext.
+func DecodeContext(ctx context.Context, payload string) (*Value, error) {
+	cands, err := DetectContext(ctx, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -626,6 +655,14 @@ func Decode(payload string) (*Value, error) {
 // DecodeAs decodes payload as the named XDR type. The name is matched
 // case-insensitively against TypeNames.
 func DecodeAs(payload, typeName string) (*Value, error) {
+	return DecodeAsContext(context.Background(), payload, typeName)
+}
+
+// DecodeAsContext is DecodeAs bounded by ctx.
+func DecodeAsContext(ctx context.Context, payload, typeName string) (*Value, error) {
+	if err := interrupted(ctx, "decode"); err != nil {
+		return nil, err
+	}
 	payload = normalizeInput(payload)
 	if payload == "" {
 		return nil, ErrEmptyInput
@@ -636,7 +673,10 @@ func DecodeAs(payload, typeName string) (*Value, error) {
 	}
 	for _, t := range registryEntries() {
 		if strings.EqualFold(t.name, typeName) {
-			v, decErr := decodeInto(t, raw)
+			v, decErr := decodeIntoCancel(newCanceller(ctx), t, raw)
+			if err := interrupted(ctx, "decode"); err != nil {
+				return nil, err
+			}
 			if decErr != nil {
 				return nil, decErr
 			}
