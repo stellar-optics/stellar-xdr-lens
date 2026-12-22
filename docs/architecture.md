@@ -47,6 +47,21 @@ explicitly offline-first: it runs with the standard proxy variables cleared to
 ensure no network pathway is introduced by the command wrapper or default
 runtime environment.
 
+## Decode diagnostics
+
+Both decoding stages report a byte offset instead of a generic failure. Base64
+failures distinguish an illegal character from malformed padding and index the
+normalised base64 text; XDR failures index the decoded binary payload and
+distinguish `truncated payload`, `trailing bytes`, and `malformed structure`.
+`DecodeDiagnostic` (in `pkg/lens/decode.go`) carries the stage, reason, offset,
+total length and type name, and unwraps to both the stage sentinel and the
+underlying decoder error, so `errors.Is`/`errors.As` keep working. The decoder
+reads through a counting reader, which makes the start of the failing primitive
+the reported offset; for a truncated payload that is the end of the input.
+
+`lens.Validate` runs the same stages without building a `Node` tree, which is
+what `lens decode --validate-only` uses for ingestion pipelines.
+
 ## Package layout
 
 ```
@@ -55,6 +70,7 @@ internal/cli/          cobra commands — deliberately thin
   root.go              command tree, global flags, explore (TUI) command
   decode.go            decode + types commands, formatting and spec decoding flags
   encode.go            encode command for JSON -> base64 XDR
+  convert.go           base64 <-> hex <-> raw conversion with line/column errors
   explain.go           explain command, exit-code plumbing
   diff.go              diff command
   meta_diff.go         transaction metadata balance-diff command
@@ -63,10 +79,12 @@ internal/cli/          cobra commands — deliberately thin
   output.go            --quiet and atomic --output destination selection
   exitcodes.go         installed exit-code policy (0 / 1 / 2 / 3)
   completion.go        shell completion for bash/zsh/fish/powershell
-  tui_tree.go          interactive terminal tree explorer (TUI)
+  tui_tree.go          interactive terminal tree explorer (TUI), with per-tab
+                       Envelope/Result/Meta views for bundled payloads
 pkg/lens/              the library; this is the reusable surface
   errors.go            stable error kinds and errors.Is-compatible sentinels
-  decode.go            type registry, Detect, Decode, DecodeAs
+  decode.go            type registry, Detect, Decode, DecodeAs, Validate and
+                       byte-offset DecodeDiagnostic failures
   registry_index.go    introspection: RegistryIndex, categories, min sizes
   node.go              the neutral Node tree — the only file using reflection
   enrich.go            per-type human rendering (strkey, amounts, timestamps)
@@ -134,8 +152,12 @@ pkg/lens/              the library; this is the reusable surface
     csv.go             flat CSV export for batch ledger envelopes
     markdown.go        GitHub-flavored Markdown transaction reports
     html.go            self-contained offline HTML reports
-    mermaid.go         Mermaid flowchart (graph TD) transaction visualization
+    mermaid.go         Mermaid flowcharts and Soroban sequence diagrams
     junit.go           JUnit XML test reports for CI gatekeeping
+    sarif.go           SARIF 2.1.0 findings for Code Scanning
+    latex.go           LaTeX booktabs tables for reports and papers
+    dot.go             Graphviz DOT graphs of accounts, ops and contracts
+    soroban_flow.go    shared Soroban invocation extraction
     linediff.go        shared line alignment for unified and side-by-side diffs
     unified.go         standard unified diff for CI review comments
     json_patch.go      RFC 6902 JSON Patch output
@@ -193,7 +215,7 @@ Comparing XDR structures often involves equivalent binary payloads (such as tran
 
 ### Numeric delta threshold filter (`--diff-threshold`)
 
-When diffing ledger headers, transactions, or state trees, minor differences in timestamps, base fees, or sequence counters can clutter output when only major state changes are of interest. The `--diff-threshold <value>` flag (and `DiffOptions.Threshold` / `DiffOptions.DiffThreshold`) instructs the differ to suppress scalar numeric differences where the absolute difference $|left - right| \le \text{threshold}$.
+When diffing ledger headers, transactions, or state trees, minor differences in timestamps, base fees, or sequence counters can clutter output when only major state changes are of interest. The `--diff-threshold <value>` flag (and `DiffOptions.Threshold`; `DiffOptions.DiffThreshold` remains as a deprecated alias) instructs the differ to suppress scalar numeric differences where the absolute difference $|left - right| \le \text{threshold}$.
 
 ### Operation permutation detection
 
@@ -1364,12 +1386,35 @@ the [README](../README.md#lens-explain--why-did-this-fail) for usage.
 - Formats both transaction summaries (headline, outcome badge, operations table, preconditions) and complete hierarchical node trees.
 - Reachable from the CLI as `lens decode --format html`.
 
-## Mermaid flowchart formatter (`pkg/lens/format/mermaid.go`)
+## Mermaid formatter (`pkg/lens/format/mermaid.go`)
 
-`MermaidFormatter` converts transaction operations and participant accounts into Mermaid graph definitions (`graph TD`).
-- Renders source accounts, fee-bump wrappers, and directed arrows indicating operation details, asset transfers, or Soroban contract calls.
-- Provides fallback rendering of node hierarchies for general XDR types.
+`MermaidFormatter` renders Soroban invocation flows as sequence diagrams and everything else as a flowchart (`graph TD`).
+- A `TransactionEnvelope` with invoke-host-function operations, an `InvokeHostFunctionOp`, or a `SorobanAuthorizationEntry` becomes a `sequenceDiagram`: participants are the transaction, accounts and contracts, solid arrows are root calls and dashed arrows are authorised calls.
+- Other transactions render as a flowchart of source accounts, fee-bump wrappers, and directed operation arrows; general XDR types fall back to their node hierarchy.
 - Reachable from the CLI as `lens decode --format mermaid`.
+
+## SARIF formatter (`pkg/lens/format/sarif.go`)
+
+`SARIFFormatter` emits SARIF 2.1.0, the format GitHub Code Scanning and GitLab Security ingest.
+- Failed transactions, fee-bump inner failures and failed operations become `error` results; non-fatal lens warnings become `warning` results.
+- Each distinct result code is a rule keyed by its canonical id, so a scanner tracks the same rule across runs.
+- Output is deterministic, with rules sorted by id and results in transaction order.
+- Reachable from the CLI as `lens explain --format sarif`.
+
+## LaTeX formatter (`pkg/lens/format/latex.go`)
+
+`LaTeXFormatter` renders decoded values as a booktabs `table`/`tabular` environment for papers and reports.
+- Transactions export the high-level explain fields and one row per operation; other types flatten to dotted-path/value rows.
+- Every cell is escaped, so `_`, `$`, `&`, `%`, `#`, braces, `~` and `^` typeset literally.
+- Reachable from the CLI as `lens decode --format latex`.
+
+## Graphviz DOT formatter (`pkg/lens/format/dot.go`)
+
+`DOTFormatter` emits a `digraph` for `dot -Tsvg`.
+- Transactions show source and fee-bump accounts, operation nodes, payment destinations, and the contracts invoked by Soroban operations; edges are directed and labelled.
+- Other XDR types fall back to their decoded node tree.
+- Labels and ids are escaped and every edge endpoint is declared, so the output parses.
+- Reachable from the CLI as `lens decode --format dot`.
 
 ## JUnit XML test reports (`pkg/lens/format/junit.go`)
 
@@ -1419,13 +1464,14 @@ Jenkins, GitLab CI, CircleCI and other CI systems already know how to display.
 ## Contract spec-aware ScVal decoding (`pkg/lens/spec_decode.go`)
 
 Soroban smart contracts encode arguments, return types, storage entries, and events as opaque `xdr.ScVal` structures. `pkg/lens/spec_decode.go` resolves these generic values against contract specifications:
-- Accepts contract specs as raw XDR byte slices/streams or extracted from WebAssembly (`.wasm`) binaries via the `contractspecv0` custom section.
+- Accepts contract specs as raw XDR byte slices/streams, extracted from WebAssembly (`.wasm`) binaries via the `contractspecv0` custom section, or as the JSON export of `stellar contract info interface --output json` (`pkg/lens/spec_json.go`).
 - Resolves:
   - UDT Structs (`ScSpecUdtStructV0`): Maps tuple/map fields to human-readable struct member names.
   - UDT Enums (`ScSpecUdtEnumV0`): Maps numeric discriminant values to enum variant identifiers.
   - UDT Unions (`ScSpecUdtUnionV0`): Labels case names and associated values.
   - Function Invocations (`ScSpecFunctionV0`): Resolves function names and parameter lists in `InvokeHostFunctionOp`.
-- Usable via `--spec <spec.xdr|contract.wasm>` in `lens decode`.
+- Decoded `ScVal` trees are mapped by a `SpecResolver`: positions with a declared type (function arguments, struct fields, union payloads) are resolved against that type, and untyped values are matched by shape only when exactly one struct or union fits. Anything else keeps its wire shape.
+- Usable via `--spec <spec.xdr|contract.wasm|contract.json>` in `lens decode`.
 
 ## Streaming XDR Architecture (`stream_parser.go`)
 

@@ -1,7 +1,11 @@
 package lens_test
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -400,4 +404,118 @@ func TestRoundTripReportString(t *testing.T) {
 	if got := mismatch.String(); !strings.Contains(got, "mismatch") {
 		t.Errorf("mismatch report = %q", got)
 	}
+}
+
+// TestRoundtripAll runs the decode -> encode round trip over every fixture in
+// testdata/manifest.json and fails if a .txt file in testdata/ is not covered
+// by it, so a new fixture cannot be added without a registered type.
+//
+// The binary route must reproduce the original XDR byte for byte. The JSON
+// route (decode -> JSON -> encode) must too, except for the documented lossy
+// renderings in jsonLossyFixtures, which are asserted rather than skipped.
+func TestRoundtripAll(t *testing.T) {
+	t.Parallel()
+
+	cases := manifestRoundTripCases(t)
+
+	files, err := filepath.Glob(filepath.Join(fixtureDir, "*.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) != len(files) {
+		t.Errorf("manifest registers %d fixtures but testdata has %d .txt files", len(cases), len(files))
+	}
+
+	binary := lens.RunRoundTripSuite(lens.RoundTripBinary, cases)
+	t.Log(binary.Summary())
+	for _, report := range binary.Reports {
+		if !report.OK() {
+			t.Errorf("%s", report)
+			for _, change := range report.Changes {
+				t.Errorf("  %s", change)
+			}
+		}
+	}
+
+	jsonSuite := lens.RunRoundTripSuite(lens.RoundTripJSON, cases)
+	t.Log(jsonSuite.Summary())
+	for _, report := range jsonSuite.Reports {
+		reason, lossy := jsonLossyFiles[report.Name]
+		switch {
+		case !lossy && !report.OK():
+			t.Errorf("%s", report)
+			for _, change := range report.Changes {
+				t.Errorf("  %s", change)
+			}
+		case lossy && report.OK():
+			t.Errorf("%s: expected the documented loss (%s) but the trip passed", report, reason)
+		}
+	}
+}
+
+// manifestRoundTripCases builds one round-trip case per fixture file listed in
+// testdata/manifest.json. A captured transaction is an envelope/result pair; a
+// captured entry that records a "type" holds a single payload of that type in
+// its envelope_file. Synthetic fixtures carry their own type.
+func manifestRoundTripCases(t *testing.T) []lens.RoundTripCase {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join(fixtureDir, "manifest.json"))
+	if err != nil {
+		t.Fatalf("reading manifest: %v", err)
+	}
+	var manifest struct {
+		Fixtures map[string]struct {
+			Type         string `json:"type"`
+			EnvelopeFile string `json:"envelope_file"`
+			ResultFile   string `json:"result_file"`
+		} `json:"fixtures"`
+		Synthetic struct {
+			Fixtures map[string]struct {
+				Type string `json:"type"`
+			} `json:"fixtures"`
+		} `json:"synthetic_fixtures"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("parsing manifest: %v", err)
+	}
+
+	var cases []lens.RoundTripCase
+	add := func(name, typeName string) {
+		if typeName == "" {
+			t.Errorf("manifest fixture %q has no registered type", name)
+			return
+		}
+		payload, err := readFixture(name)
+		if err != nil {
+			t.Errorf("%v", err)
+			return
+		}
+		cases = append(cases, lens.RoundTripCase{Name: name, Type: typeName, Payload: payload})
+	}
+	for _, rec := range manifest.Fixtures {
+		if rec.EnvelopeFile != "" {
+			typeName := rec.Type
+			if typeName == "" {
+				typeName = "TransactionEnvelope"
+			}
+			add(strings.TrimSuffix(rec.EnvelopeFile, ".txt"), typeName)
+		}
+		if rec.ResultFile != "" {
+			add(strings.TrimSuffix(rec.ResultFile, ".txt"), "TransactionResult")
+		}
+	}
+	for name, rec := range manifest.Synthetic.Fixtures {
+		add(name, rec.Type)
+	}
+	sort.Slice(cases, func(i, j int) bool { return cases[i].Name < cases[j].Name })
+	return cases
+}
+
+// jsonLossyFiles is jsonLossyFixtures keyed by fixture file name.
+var jsonLossyFiles = map[string]string{
+	"claimable_balance_entry":        jsonLossyFixtures["claimable balance"],
+	"claimable_balance_entry_simple": jsonLossyFixtures["claimable balance simple"],
+	"overlay_peer_address_v6":        jsonLossyFixtures["overlay peer address v6"],
+	"overlay_peers":                  jsonLossyFixtures["overlay peers"],
 }

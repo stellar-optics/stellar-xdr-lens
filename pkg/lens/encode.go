@@ -687,7 +687,8 @@ func encodeSpecialJSON(rv reflect.Value, input any, path string) (bool, error) {
 		}
 		value, err := ParseClaimPredicate(expr)
 		if err != nil {
-			return true, wrapAt(err, path)
+			return true, fmt.Errorf("%w: %s: ClaimPredicate enrichment produces a human-readable expression that cannot be mechanically reversed (%v); use the JSON transaction builder with an explicit predicate structure or expression syntax, or encode using the raw XDR field values",
+				ErrUnsupportedType, displayPath(path), err)
 		}
 		rv.Set(reflect.ValueOf(value))
 		return true, nil

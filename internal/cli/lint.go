@@ -26,6 +26,8 @@ built incorrectly:
   missing-signatures    the envelope (or inner fee-bump transaction) is unsigned
   inverted-timebounds   a time or ledger bound has max before min
   unreachable-operation an operation follows an ACCOUNT_MERGE
+  redundant-operation   a path payment converts an asset to itself, or an
+                        operation repeats the one before it
 
 Each finding names the field path, its severity (ERROR or WARN), the affected
 line, and a remediation hint. The exit code is 0 when the envelope is clean and

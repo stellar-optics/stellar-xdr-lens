@@ -37,6 +37,7 @@ type MultiStreamRecord struct {
 // MultiStreamDecoder decodes concatenated newline-separated XDR payloads from an io.Reader.
 type MultiStreamDecoder struct {
 	scanner      *bufio.Scanner
+	maxBuffer    int
 	typeName     string
 	allowHex     bool
 	stopOnError  bool
@@ -46,6 +47,10 @@ type MultiStreamDecoder struct {
 }
 
 // MultiStreamOption configures a MultiStreamDecoder.
+//
+// Options are applied after the decoder's scanner is created and its default
+// buffer is allocated. WithMultiStreamMaxBuffer only changes the maximum size
+// and reuses that buffer, so options can be passed in any order.
 type MultiStreamOption func(*MultiStreamDecoder)
 
 // WithMultiStreamType enforces decoding as a specific registered XDR type name.
@@ -78,21 +83,26 @@ func WithMultiStreamComments(prefixes ...string) MultiStreamOption {
 }
 
 // WithMultiStreamMaxBuffer sets the maximum scan buffer capacity for oversized lines.
+//
+// It reuses the buffer allocated by NewMultiStreamDecoder; the option can be
+// combined with other options in any order.
 func WithMultiStreamMaxBuffer(maxBytes int) MultiStreamOption {
 	return func(d *MultiStreamDecoder) {
-		buf := make([]byte, 64*1024)
-		d.scanner.Buffer(buf, maxBytes)
+		d.maxBuffer = maxBytes
 	}
 }
 
 // NewMultiStreamDecoder creates a new decoder reading from r.
+//
+// Options are applied after the scanner and its default 64 KiB buffer are
+// created. WithMultiStreamMaxBuffer adjusts the maximum size of that same
+// buffer without allocating another one.
 func NewMultiStreamDecoder(r io.Reader, opts ...MultiStreamOption) *MultiStreamDecoder {
 	scanner := bufio.NewScanner(r)
-	buf := make([]byte, 64*1024)
-	scanner.Buffer(buf, DefaultMaxRecordBuffer)
 
 	d := &MultiStreamDecoder{
 		scanner:      scanner,
+		maxBuffer:    DefaultMaxRecordBuffer,
 		allowHex:     true,
 		stopOnError:  true,
 		commentChars: []string{"#", "//"},
@@ -101,6 +111,9 @@ func NewMultiStreamDecoder(r io.Reader, opts ...MultiStreamOption) *MultiStreamD
 	for _, opt := range opts {
 		opt(d)
 	}
+
+	buf := make([]byte, 64*1024)
+	scanner.Buffer(buf, d.maxBuffer)
 
 	return d
 }
@@ -271,6 +284,42 @@ func WriteMultiStreamHex(w io.Writer, values []*Value) error {
 		}
 	}
 	return nil
+}
+
+// IterateLedgerBatch calls fn for each LedgerCloseMeta record in a batch, in
+// the order they appear. It returns ErrEmptyMultiStream when the batch is nil
+// or contains no records, and propagates any error that fn returns.
+func IterateLedgerBatch(batch *xdr.LedgerCloseMetaBatch, fn func(seq uint32, meta xdr.LedgerCloseMeta) error) error {
+	if batch == nil || len(batch.LedgerCloseMetas) == 0 {
+		return ErrEmptyMultiStream
+	}
+	for _, meta := range batch.LedgerCloseMetas {
+		seq := ledgerCloseSeq(meta)
+		if err := fn(seq, meta); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ledgerCloseSeq extracts the ledger sequence number from a LedgerCloseMeta
+// union. It returns 0 when the arm is nil or unrecognised.
+func ledgerCloseSeq(meta xdr.LedgerCloseMeta) uint32 {
+	switch meta.V {
+	case 0:
+		if meta.V0 != nil {
+			return uint32(meta.V0.LedgerHeader.Header.LedgerSeq)
+		}
+	case 1:
+		if meta.V1 != nil {
+			return uint32(meta.V1.LedgerHeader.Header.LedgerSeq)
+		}
+	case 2:
+		if meta.V2 != nil {
+			return uint32(meta.V2.LedgerHeader.Header.LedgerSeq)
+		}
+	}
+	return 0
 }
 
 // SafeMarshalBase64 wraps xdr.MarshalBase64 with panic recovery.

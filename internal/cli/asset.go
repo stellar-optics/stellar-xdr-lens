@@ -17,6 +17,7 @@ import (
 // custom networks need.
 var knownNetworks = map[string]string{
 	"mainnet":   network.PublicNetworkPassphrase,
+	"public":    network.PublicNetworkPassphrase,
 	"testnet":   network.TestNetworkPassphrase,
 	"futurenet": network.FutureNetworkPassphrase,
 }

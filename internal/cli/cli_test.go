@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -582,8 +583,31 @@ func TestVersionCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
-	if strings.TrimSpace(stdout) == "" {
-		t.Error("version printed nothing")
+	for _, want := range []string{"lens ", "commit: ", "built: ", "go: go"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("version output missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestVersionJSON(t *testing.T) {
+	t.Parallel()
+
+	stdout, _, err := run(t, "", "version", "--json")
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	var got struct {
+		Version   string `json:"version"`
+		Commit    string `json:"commit"`
+		Date      string `json:"date"`
+		GoVersion string `json:"go_version"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("version --json is not valid JSON: %v\n%s", err, stdout)
+	}
+	if got.Version == "" || got.Commit == "" || got.Date == "" || !strings.HasPrefix(got.GoVersion, "go") {
+		t.Errorf("version --json has incomplete build information: %+v", got)
 	}
 }
 
@@ -1062,8 +1086,42 @@ func TestDecodeNewFormatsAndCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decode --format mermaid: %v", err)
 		}
-		if !strings.Contains(stdout, "graph TD") {
+		// fixturePayload is an invoke-host-function envelope, which renders
+		// as a sequence diagram; flowcharts are covered for non-Soroban XDR.
+		if !strings.HasPrefix(stdout, "sequenceDiagram") {
 			t.Errorf("unexpected mermaid output: %s", stdout)
+		}
+	})
+
+	t.Run("decode --format latex", func(t *testing.T) {
+		stdout, _, err := run(t, "", "decode", "--format", "latex", fixturePayload)
+		if err != nil {
+			t.Fatalf("decode --format latex: %v", err)
+		}
+		if !strings.Contains(stdout, `\begin{table}`) || !strings.Contains(stdout, `\toprule`) {
+			t.Errorf("unexpected latex output: %s", stdout)
+		}
+	})
+
+	t.Run("decode --format dot", func(t *testing.T) {
+		stdout, _, err := run(t, "", "decode", "--format", "dot", fixturePayload)
+		if err != nil {
+			t.Fatalf("decode --format dot: %v", err)
+		}
+		if !strings.HasPrefix(stdout, "digraph ") {
+			t.Errorf("unexpected dot output: %s", stdout)
+		}
+	})
+
+	t.Run("explain --format sarif", func(t *testing.T) {
+		stdout, _, err := run(t, "", "explain", fixture(t, "tx_failed.env"),
+			"--result", fixture(t, "tx_failed.res"), "--format", "sarif")
+		if err != nil {
+			t.Fatalf("explain --format sarif: %v", err)
+		}
+		if !strings.Contains(stdout, `"version": "2.1.0"`) ||
+			!strings.Contains(stdout, "invoke_host_function_trapped") {
+			t.Errorf("unexpected sarif output: %s", stdout)
 		}
 	})
 
@@ -1404,5 +1462,342 @@ func TestDecodeOpTypeFilter(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// contractSpecJSON is the output of
+//
+//	stellar contract info interface --wasm contract.wasm --output json
+//
+// (stellar-cli 27.1.0) for the module embedded in testdata/contract_code.txt.
+const contractSpecJSON = `[{"function_v0":{"doc":"Adds one to the counter","name":"increment","inputs":[{"doc":"account paying for the call","name":"caller","type_":"address"}],"outputs":["u32"]}},{"udt_struct_v0":{"doc":"A 2-D point","lib":"","name":"Point","fields":[{"doc":"","name":"x","type_":"u32"},{"doc":"","name":"y","type_":"u32"}]}},{"udt_union_v0":{"doc":"Maybe a counter","lib":"","name":"MaybeCounter","cases":[{"void_v0":{"doc":"","name":"None"}},{"tuple_v0":{"doc":"","name":"Some","type_":["u32"]}}]}},{"udt_enum_v0":{"doc":"Traffic light states","lib":"","name":"Color","cases":[{"doc":"","name":"Red","value":0},{"doc":"","name":"Green","value":1}]}},{"udt_error_enum_v0":{"doc":"Errors the contract can raise","lib":"","name":"Error","cases":[{"doc":"","name":"NotInitialized","value":1}]}},{"event_v0":{"doc":"Emitted on every increment","lib":"","name":"increment","prefix_topics":["counter"],"params":[{"doc":"","name":"value","type_":"u32","location":"data"}],"data_format":"single_value"}}]`
+
+// writeSpecFiles writes the contract_code fixture's WASM module and its JSON
+// spec export to a temporary directory and returns both paths.
+func writeSpecFiles(t *testing.T) (wasmPath, jsonPath string) {
+	t.Helper()
+	v, err := lens.DecodeAs(fixture(t, "contract_code"), "ContractCodeEntry")
+	if err != nil {
+		t.Fatalf("decoding contract_code fixture: %v", err)
+	}
+	entry, ok := v.Raw.(*xdr.ContractCodeEntry)
+	if !ok {
+		t.Fatalf("Raw = %T, want *xdr.ContractCodeEntry", v.Raw)
+	}
+	dir := t.TempDir()
+	wasmPath = filepath.Join(dir, "contract.wasm")
+	jsonPath = filepath.Join(dir, "contract.json")
+	if err := os.WriteFile(wasmPath, entry.Code, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jsonPath, []byte(contractSpecJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return wasmPath, jsonPath
+}
+
+func TestDecodeSpecFlag(t *testing.T) {
+	t.Parallel()
+
+	wasmPath, jsonPath := writeSpecFiles(t)
+	sym := func(s string) xdr.ScVal {
+		v := xdr.ScSymbol(s)
+		return xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &v}
+	}
+	u32 := func(n uint32) xdr.ScVal {
+		v := xdr.Uint32(n)
+		return xdr.ScVal{Type: xdr.ScValTypeScvU32, U32: &v}
+	}
+	scMap := func(entries ...xdr.ScMapEntry) string {
+		m := xdr.ScMap(entries)
+		p := &m
+		b64, err := xdr.MarshalBase64(xdr.ScVal{Type: xdr.ScValTypeScvMap, Map: &p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b64
+	}
+	point := scMap(
+		xdr.ScMapEntry{Key: sym("x"), Val: u32(3)},
+		xdr.ScMapEntry{Key: sym("y"), Val: u32(4)},
+	)
+	notPoint := scMap(
+		xdr.ScMapEntry{Key: sym("x"), Val: u32(3)},
+		xdr.ScMapEntry{Key: sym("z"), Val: u32(4)},
+	)
+
+	tests := []struct {
+		name        string
+		spec        string
+		payload     string
+		wantContain []string
+	}{
+		{name: "wasm spec", spec: wasmPath, payload: point,
+			wantContain: []string{"Type: ScValTypeScvMap  Point", "├─ x\n", "└─ y\n"}},
+		{name: "json spec", spec: jsonPath, payload: point,
+			wantContain: []string{"Type: ScValTypeScvMap  Point", "├─ x\n", "└─ y\n"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, _, err := run(t, "", "decode", "--color", "never", "--type", "ScVal", "--spec", tc.spec, tc.payload)
+			if err != nil {
+				t.Fatalf("decode --spec error = %v", err)
+			}
+			for _, want := range tc.wantContain {
+				if !strings.Contains(out, want) {
+					t.Errorf("output missing %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+
+	t.Run("falls back to the wire shape", func(t *testing.T) {
+		t.Parallel()
+		withSpec, _, err := run(t, "", "decode", "--color", "never", "--type", "ScVal", "--spec", jsonPath, notPoint)
+		if err != nil {
+			t.Fatalf("decode --spec error = %v", err)
+		}
+		plain, _, err := run(t, "", "decode", "--color", "never", "--type", "ScVal", notPoint)
+		if err != nil {
+			t.Fatalf("decode error = %v", err)
+		}
+		if withSpec != plain {
+			t.Errorf("unmatched value changed with --spec:\n%s\nwant:\n%s", withSpec, plain)
+		}
+	})
+
+	t.Run("invalid spec file", func(t *testing.T) {
+		t.Parallel()
+		bad := filepath.Join(t.TempDir(), "bad.json")
+		if err := os.WriteFile(bad, []byte(`[{"nope":{}}]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := run(t, "", "decode", "--type", "ScVal", "--spec", bad, point)
+		if !errors.Is(err, lens.ErrInvalidContractSpec) {
+			t.Errorf("error = %v, want ErrInvalidContractSpec", err)
+		}
+	})
+}
+
+func TestExplainMetaIncludesDiagnosticTrace(t *testing.T) {
+	t.Parallel()
+
+	fn := xdr.ScSymbol("fn_call")
+	errSym := xdr.ScSymbol("error")
+	harvest := xdr.ScSymbol("harvest")
+	callee := xdr.ScBytes(make([]byte, 32))
+	missing := xdr.ScErrorCodeScecMissingValue
+	msg := xdr.ScString("trying to invoke non-existent contract function")
+	meta := xdr.TransactionMeta{V: 4, V4: &xdr.TransactionMetaV4{DiagnosticEvents: []xdr.DiagnosticEvent{
+		{Event: xdr.ContractEvent{Type: xdr.ContractEventTypeDiagnostic, Body: xdr.ContractEventBody{V0: &xdr.ContractEventV0{
+			Topics: []xdr.ScVal{
+				{Type: xdr.ScValTypeScvSymbol, Sym: &fn},
+				{Type: xdr.ScValTypeScvBytes, Bytes: &callee},
+				{Type: xdr.ScValTypeScvSymbol, Sym: &harvest},
+			},
+			Data: xdr.ScVal{Type: xdr.ScValTypeScvVoid},
+		}}}},
+		{Event: xdr.ContractEvent{Type: xdr.ContractEventTypeDiagnostic, Body: xdr.ContractEventBody{V0: &xdr.ContractEventV0{
+			Topics: []xdr.ScVal{
+				{Type: xdr.ScValTypeScvSymbol, Sym: &errSym},
+				{Type: xdr.ScValTypeScvError, Error: &xdr.ScError{Type: xdr.ScErrorTypeSceWasmVm, Code: &missing}},
+			},
+			Data: xdr.ScVal{Type: xdr.ScValTypeScvString, Str: &msg},
+		}}}},
+	}}}
+	metaB64, err := xdr.MarshalBase64(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := run(t, "", "explain", "--color", "never",
+		"--file", fixturePath("tx_failed.env"), "--result-file", fixturePath("tx_failed.res"), "--meta", metaB64)
+	if err != nil {
+		t.Fatalf("explain --meta error = %v", err)
+	}
+	for _, want := range []string{
+		"Diagnostic events (2)",
+		"✗ [0] [failed] fn_call",
+		"✗ [1] [failed] error Error(WasmVm, MissingValue)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("explain output missing %q:\n%s", want, out)
+		}
+	}
+
+	jsonOut, _, err := run(t, "", "explain", "--json",
+		"--file", fixturePath("tx_failed.env"), "--result-file", fixturePath("tx_failed.res"), "--meta", metaB64)
+	if err != nil {
+		t.Fatalf("explain --json --meta error = %v", err)
+	}
+	var doc struct {
+		Outcome struct {
+			Diagnostics []lens.DiagnosticEventSummary `json:"diagnostics"`
+		} `json:"outcome"`
+	}
+	if err := json.Unmarshal([]byte(jsonOut), &doc); err != nil {
+		t.Fatalf("explain --json output is not JSON: %v", err)
+	}
+	if got := len(doc.Outcome.Diagnostics); got != 2 {
+		t.Fatalf("JSON outcome has %d diagnostics, want 2", got)
+	}
+	if got := doc.Outcome.Diagnostics[1].Error; got != "Error(WasmVm, MissingValue)" {
+		t.Errorf("diagnostics[1].error = %q, want Error(WasmVm, MissingValue)", got)
+	}
+}
+
+// outputDirFiles lists the file names in dir, sorted.
+func outputDirFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading output directory: %v", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	return names
+}
+
+func TestDecodeOutputDirBatch(t *testing.T) {
+	t.Parallel()
+
+	in := t.TempDir()
+	for name, content := range map[string]string{
+		"a.txt": fixture(t, "tx_success.env"),
+		"b.txt": fixture(t, "tx_failed.env"),
+	} {
+		if err := os.WriteFile(filepath.Join(in, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "nested", "out")
+
+	stdout, _, err := run(t, "", "decode", "--batch", in, "--type", "TransactionEnvelope", "--json", "--output-dir", out)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	want := []string{"0_TransactionEnvelope.json", "1_TransactionEnvelope.json"}
+	if got := outputDirFiles(t, out); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("files = %v, want %v", got, want)
+	}
+	if strings.Contains(stdout, "SourceAccount") {
+		t.Errorf("decoded content leaked to stdout:\n%s", stdout)
+	}
+	for _, name := range want {
+		data, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !json.Valid(data) {
+			t.Errorf("%s is not valid JSON", name)
+		}
+		if !strings.Contains(string(data), "TransactionEnvelope") {
+			t.Errorf("%s does not mention TransactionEnvelope", name)
+		}
+		if !strings.Contains(stdout, filepath.Join(out, name)) {
+			t.Errorf("stdout does not report %s:\n%s", name, stdout)
+		}
+	}
+}
+
+func TestDecodeOutputDirBatchKeepsGoodFilesOnFailure(t *testing.T) {
+	t.Parallel()
+
+	in := t.TempDir()
+	if err := os.WriteFile(filepath.Join(in, "a.txt"), []byte(fixture(t, "tx_success.env")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(in, "b.txt"), []byte("not xdr"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+
+	_, _, err := run(t, "", "decode", "--batch", in, "--type", "TransactionEnvelope", "--output-dir", out)
+	if err == nil {
+		t.Fatal("Execute() error = nil, want a batch failure")
+	}
+	if got := outputDirFiles(t, out); len(got) != 1 || got[0] != "0_TransactionEnvelope.txt" {
+		t.Errorf("files = %v, want only 0_TransactionEnvelope.txt", got)
+	}
+}
+
+func TestDecodeOutputDirMulti(t *testing.T) {
+	t.Parallel()
+
+	out := t.TempDir()
+	stdin := fixture(t, "tx_success.env") + "\n" + fixture(t, "tx_failed.env") + "\n"
+	if _, _, err := run(t, stdin, "decode", "--multi", "--type", "TransactionEnvelope", "--yaml", "--output-dir", out); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	want := []string{"0_TransactionEnvelope.yaml", "1_TransactionEnvelope.yaml"}
+	if got := outputDirFiles(t, out); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("files = %v, want %v", got, want)
+	}
+	data, err := os.ReadFile(filepath.Join(out, want[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "TransactionEnvelope") {
+		t.Errorf("%s does not describe a TransactionEnvelope:\n%s", want[0], data)
+	}
+}
+
+func TestDecodeOutputDirStream(t *testing.T) {
+	t.Parallel()
+
+	var framed bytes.Buffer
+	for _, name := range []string{"tx_success.env", "tx_failed.env", "tx_feebump.env"} {
+		raw, err := base64.StdEncoding.DecodeString(fixture(t, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lens.WriteRecordMarking(&framed, raw, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "records.xdr")
+	if err := os.WriteFile(file, framed.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+
+	if _, _, err := run(t, "", "decode", "--stream", "--file", file, "--type", "TransactionEnvelope", "--json", "--output-dir", out); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	want := []string{"0_TransactionEnvelope.json", "1_TransactionEnvelope.json", "2_TransactionEnvelope.json"}
+	if got := outputDirFiles(t, out); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("files = %v, want %v", got, want)
+	}
+}
+
+func TestDecodeOutputDirSinglePayloadUsesDetectedType(t *testing.T) {
+	t.Parallel()
+
+	out := t.TempDir()
+	if _, _, err := run(t, "", "decode", "--output-dir", out, fixture(t, "tx_success.env")); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if got := outputDirFiles(t, out); len(got) != 1 || got[0] != "0_TransactionEnvelope.txt" {
+		t.Errorf("files = %v, want [0_TransactionEnvelope.txt]", got)
+	}
+}
+
+func TestDecodeOutputDirRejectsConflictingFlags(t *testing.T) {
+	t.Parallel()
+
+	out := t.TempDir()
+	tests := [][]string{
+		{"decode", "--output-dir", out, "--output", filepath.Join(out, "x.txt"), "AAAA"},
+		{"decode", "--output-dir", out, "--interactive", "AAAA"},
+	}
+	for _, args := range tests {
+		_, _, err := run(t, "", args...)
+		if !errors.Is(err, lens.ErrInvalidArgument) {
+			t.Errorf("Execute(%v) error = %v, want ErrInvalidArgument", args, err)
+		}
 	}
 }

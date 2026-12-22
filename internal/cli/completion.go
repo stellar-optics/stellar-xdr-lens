@@ -74,14 +74,18 @@ func choiceCompletions(values ...string) func(*cobra.Command, []string, string) 
 func staticChoices() map[string]map[string][]string {
 	return map[string]map[string][]string{
 		"decode": {
-			"format":  {"tree", "json", "summary", "txrep", "csv", "html", "mermaid", "junit"},
+			"format":  {"tree", "json", "summary", "txrep", "csv", "html", "mermaid", "junit", "latex", "dot"},
 			"network": networkFlagValues,
+		},
+		"explain": {
+			"format":  {"sarif"},
+			"network": explorerNetworkFlagValues,
 		},
 		"asset": {
 			"network": networkFlagValues,
 		},
-		"explain": {
-			"network": explorerNetworkFlagValues,
+		"hash": {
+			"network": networkFlagValues,
 		},
 		"diff": {
 			"format": {"text", "json", "json-patch", "unified", "side-by-side", "stats"},
@@ -108,6 +112,7 @@ func typeFlaggedCommands() map[string][]string {
 		"explore": {"type", "t"},
 		"diff":    {"type", "t"},
 		"encode":  {"type", "t"},
+		"inspect": {"type", "t"},
 	}
 }
 

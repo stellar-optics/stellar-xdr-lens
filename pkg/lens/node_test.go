@@ -65,8 +65,8 @@ func TestBuildNodeRendersByteSequences(t *testing.T) {
 			if n == nil {
 				t.Fatal("nodeFor() = nil")
 			}
-			if n.Kind != KindScalar || n.Name != "Field" {
-				t.Errorf("node = %v %q, want scalar named Field", n.Kind, n.Name)
+			if n.Kind != KindBytes || n.Name != "Field" {
+				t.Errorf("node = %v %q, want bytes named Field", n.Kind, n.Name)
 			}
 			if n.Value != tc.wantValue {
 				t.Errorf("Value = %v, want %q", n.Value, tc.wantValue)

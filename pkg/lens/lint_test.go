@@ -3,6 +3,7 @@ package lens_test
 import (
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -119,6 +120,8 @@ func TestLintFeeSufficiency(t *testing.T) {
 			ops := make([]xdr.Operation, tc.ops)
 			for i := range ops {
 				ops[i] = lintBumpOp()
+				// Distinct operations, so the redundant-operation rule stays quiet.
+				ops[i].Body.BumpSequenceOp.BumpTo = xdr.SequenceNumber(7 + i)
 			}
 			issues := lens.LintEnvelope(lintEnvelope(tc.fee, ops, xdr.Preconditions{}))
 			if tc.wantRule == "" {
@@ -284,11 +287,47 @@ func TestLintRulesRegistered(t *testing.T) {
 		}
 		seen[rule.Name] = true
 	}
-	for _, want := range []string{"zero-fee-bid", "fee-below-minimum", "missing-signatures", "inverted-timebounds", "unreachable-operation"} {
+	for _, want := range []string{"zero-fee-bid", "fee-below-minimum", "missing-signatures", "inverted-timebounds", "unreachable-operation", "redundant-operation"} {
 		if !seen[want] {
 			t.Errorf("rule %q is not registered", want)
 		}
 	}
+}
+
+func TestLintConcurrentRegisterAndLint(t *testing.T) {
+	t.Parallel()
+
+	env := lintEnvelope(100, []xdr.Operation{lintBumpOp()}, xdr.Preconditions{})
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		lens.RegisterLintRule(lens.LintRule{
+			Name:        "concurrent-registration-test",
+			Description: "rule registered while linting runs",
+			Check: func(*xdr.TransactionEnvelope) []lens.LintIssue {
+				return nil
+			},
+		})
+	}()
+
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 100; j++ {
+				lens.LintEnvelope(env)
+				lens.LintRules()
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
 }
 
 func TestLintNilEnvelope(t *testing.T) {
@@ -302,4 +341,135 @@ func TestLintNilEnvelope(t *testing.T) {
 	if issue.Severity != lens.LintError {
 		t.Errorf("severity = %q, want ERROR", issue.Severity)
 	}
+}
+
+func lintPathPaymentOps(send, dest xdr.Asset, path []xdr.Asset) (xdr.Operation, xdr.Operation) {
+	to := xdr.MustMuxedAddress(lintAccount)
+	recv := xdr.Operation{Body: xdr.OperationBody{
+		Type: xdr.OperationTypePathPaymentStrictReceive,
+		PathPaymentStrictReceiveOp: &xdr.PathPaymentStrictReceiveOp{
+			SendAsset: send, SendMax: 100, Destination: to, DestAsset: dest, DestAmount: 90, Path: path,
+		},
+	}}
+	sendOp := xdr.Operation{Body: xdr.OperationBody{
+		Type: xdr.OperationTypePathPaymentStrictSend,
+		PathPaymentStrictSendOp: &xdr.PathPaymentStrictSendOp{
+			SendAsset: send, SendAmount: 100, Destination: to, DestAsset: dest, DestMin: 90, Path: path,
+		},
+	}}
+	return recv, sendOp
+}
+
+func redundantIssues(issues []lens.LintIssue) []lens.LintIssue {
+	var out []lens.LintIssue
+	for _, issue := range issues {
+		if issue.Rule == "redundant-operation" {
+			out = append(out, issue)
+		}
+	}
+	return out
+}
+
+func TestLintRedundantPathPayment(t *testing.T) {
+	t.Parallel()
+
+	usd := xdr.MustNewCreditAsset("USD", lintAccount)
+	eur := xdr.MustNewCreditAsset("EUR", lintAccount)
+	native := xdr.MustNewNativeAsset()
+
+	tests := []struct {
+		name string
+		send xdr.Asset
+		dest xdr.Asset
+		path []xdr.Asset
+		want int
+	}{
+		{"same credit asset, empty path", usd, usd, nil, 1},
+		{"same native asset, empty path", native, native, nil, 1},
+		{"different assets", usd, eur, nil, 0},
+		{"same asset with a path", usd, usd, []xdr.Asset{eur}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			recv, send := lintPathPaymentOps(tt.send, tt.dest, tt.path)
+			for label, op := range map[string]xdr.Operation{"strict receive": recv, "strict send": send} {
+				got := redundantIssues(lens.LintEnvelope(lintEnvelope(100, []xdr.Operation{op}, xdr.Preconditions{})))
+				if len(got) != tt.want {
+					t.Fatalf("%s: got %d redundant-operation issue(s), want %d: %v", label, len(got), tt.want, got)
+				}
+				if tt.want == 1 {
+					if got[0].Severity != lens.LintWarning || got[0].Line != 1 || got[0].Path != "Operations[0]" {
+						t.Errorf("%s: unexpected issue %+v", label, got[0])
+					}
+					if !strings.Contains(got[0].Message, "nothing is converted") {
+						t.Errorf("%s: message %q does not explain the conversion", label, got[0].Message)
+					}
+				}
+			}
+		})
+	}
+}
+
+func lintChangeTrustOp(limit int64) xdr.Operation {
+	return xdr.Operation{Body: xdr.OperationBody{
+		Type: xdr.OperationTypeChangeTrust,
+		ChangeTrustOp: &xdr.ChangeTrustOp{
+			Line:  xdr.ChangeTrustAsset{Type: xdr.AssetTypeAssetTypeCreditAlphanum4, AlphaNum4: &xdr.AlphaNum4{AssetCode: xdr.AssetCode4{'U', 'S', 'D', 0}, Issuer: xdr.MustAddress(lintAccount)}},
+			Limit: xdr.Int64(limit),
+		},
+	}}
+}
+
+func TestLintConsecutiveIdenticalOperations(t *testing.T) {
+	t.Parallel()
+
+	t.Run("identical neighbours are flagged once per repeat", func(t *testing.T) {
+		t.Parallel()
+		ops := []xdr.Operation{lintChangeTrustOp(500), lintChangeTrustOp(500), lintChangeTrustOp(500)}
+		got := redundantIssues(lens.LintEnvelope(lintEnvelope(300, ops, xdr.Preconditions{})))
+		if len(got) != 2 {
+			t.Fatalf("got %d issue(s), want 2: %v", len(got), got)
+		}
+		if got[0].Line != 2 || got[1].Line != 3 {
+			t.Errorf("lines = %d, %d; want 2, 3", got[0].Line, got[1].Line)
+		}
+		if !strings.Contains(got[0].Message, "identical to operation 0") {
+			t.Errorf("message = %q", got[0].Message)
+		}
+	})
+
+	t.Run("different limits are not duplicates", func(t *testing.T) {
+		t.Parallel()
+		ops := []xdr.Operation{lintChangeTrustOp(500), lintChangeTrustOp(600)}
+		if got := redundantIssues(lens.LintEnvelope(lintEnvelope(200, ops, xdr.Preconditions{}))); len(got) != 0 {
+			t.Errorf("unexpected issues: %v", got)
+		}
+	})
+
+	t.Run("identical operations that are not adjacent are not flagged", func(t *testing.T) {
+		t.Parallel()
+		ops := []xdr.Operation{lintChangeTrustOp(500), lintBumpOp(), lintChangeTrustOp(500)}
+		if got := redundantIssues(lens.LintEnvelope(lintEnvelope(300, ops, xdr.Preconditions{}))); len(got) != 0 {
+			t.Errorf("unexpected issues: %v", got)
+		}
+	})
+
+	t.Run("a different source account makes operations distinct", func(t *testing.T) {
+		t.Parallel()
+		other := xdr.MustMuxedAddress("GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H")
+		a, b := lintBumpOp(), lintBumpOp()
+		b.SourceAccount = &other
+		if got := redundantIssues(lens.LintEnvelope(lintEnvelope(200, []xdr.Operation{a, b}, xdr.Preconditions{}))); len(got) != 0 {
+			t.Errorf("unexpected issues: %v", got)
+		}
+	})
+
+	t.Run("fee bump inner operations are checked", func(t *testing.T) {
+		t.Parallel()
+		ops := []xdr.Operation{lintBumpOp(), lintBumpOp()}
+		if got := redundantIssues(lens.LintEnvelope(lintFeeBumpEnvelope(400, 200, ops))); len(got) != 1 {
+			t.Errorf("got %d issue(s), want 1: %v", len(got), got)
+		}
+	})
 }
