@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
 	"reflect"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -175,6 +177,13 @@ func EncodeJSONValue(typeName string, value any) (encoded string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			encoded = ""
+			// A malformed document can drive an XDR accessor to panic; that is an
+			// expected failure and is reported as ErrInvalidArgument. An unexpected
+			// panic (nil pointer dereference, assertion failure, ...) indicates a
+			// real bug in the encoder, so the panic value and stack trace are
+			// logged before the error is built, preventing the bug from being
+			// masked behind a generic "encoder panicked" message without a trace.
+			logEncoderPanic(t.name, r)
 			err = fmt.Errorf("%w: encoder panicked on %s input: %v", ErrInvalidArgument, t.name, r)
 		}
 	}()
@@ -192,6 +201,17 @@ func EncodeJSONValue(typeName string, value any) (encoded string, err error) {
 		return "", fmt.Errorf("%w: xdr encode %s: %w", ErrInvalidXDR, t.name, err)
 	}
 	return encoded, nil
+}
+
+// logEncoderPanic prints the panic value and a stack trace to stderr. The
+// encoder's recover converts every panic into ErrInvalidArgument so a malformed
+// document never crashes the process, but an unexpected panic (a real bug) is
+// still observable here instead of being silently masked. Expected panics, such
+// as those raised by XDR accessor methods on zero or malformed values, take the
+// same path and produce a normal invalid-argument error.
+func logEncoderPanic(typeName string, r any) {
+	_, _ = fmt.Fprintln(os.Stderr, "lens: encoder panicked on", typeName, "input:", r)
+	_, _ = fmt.Print(string(debug.Stack()))
 }
 
 // registryType resolves a type name case-insensitively.

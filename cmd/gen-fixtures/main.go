@@ -365,5 +365,124 @@ func main() {
 		writeFixture("trustline_entry_simple", mustMarshal(entry))
 	}
 
+	// ============================================================
+	// 8. OperationBody: a simple Payment operation body
+	// ============================================================
+	{
+		paymentDest := xdr.MustMuxedAddress("GAISEM2EKVTHPCEZVK54ZXPO74ABCIRTIRKWM54ITGVLXTG5537QAQZ5")
+		opBody := xdr.OperationBody{
+			Type: xdr.OperationTypePayment,
+			PaymentOp: &xdr.PaymentOp{
+				Destination: paymentDest,
+				Asset:       xdr.Asset{Type: xdr.AssetTypeAssetTypeNative},
+				Amount:      100_000_000, // 10 XLM
+			},
+		}
+		writeFixture("operation_body", mustMarshal(opBody))
+	}
+
+	// ============================================================
+	// 9. LedgerEntryChange: a created account entry
+	// ============================================================
+	{
+		acctID := mustAccountID("GAISEM2EKVTHPCEZVK54ZXPO74ABCIRTIRKWM54ITGVLXTG5537QAQZ5")
+		seqNum := xdr.SequenceNumber(1)
+		ledgerChange := xdr.LedgerEntryChange{
+			Type: xdr.LedgerEntryChangeTypeLedgerEntryCreated,
+			Created: &xdr.LedgerEntry{
+				LastModifiedLedgerSeq: 100,
+				Data: xdr.LedgerEntryData{
+					Type: xdr.LedgerEntryTypeAccount,
+					Account: &xdr.AccountEntry{
+						AccountId:     acctID,
+						Balance:       100_000_000,
+						SeqNum:        seqNum,
+						NumSubEntries: 0,
+						Flags:         0,
+					},
+				},
+			},
+		}
+		writeFixture("ledger_entry_change_created", mustMarshal(ledgerChange))
+	}
+
+	// ============================================================
+	// 10. LedgerEntryChange: an updated account entry
+	// ============================================================
+	{
+		acctID := mustAccountID("GAISEM2EKVTHPCEZVK54ZXPO74ABCIRTIRKWM54ITGVLXTG5537QAQZ5")
+		seqNum := xdr.SequenceNumber(1)
+		ledgerChange := xdr.LedgerEntryChange{
+			Type: xdr.LedgerEntryChangeTypeLedgerEntryUpdated,
+			Updated: &xdr.LedgerEntry{
+				LastModifiedLedgerSeq: 101,
+				Data: xdr.LedgerEntryData{
+					Type: xdr.LedgerEntryTypeAccount,
+					Account: &xdr.AccountEntry{
+						AccountId:     acctID,
+						Balance:       200_000_000,
+						SeqNum:        seqNum,
+						NumSubEntries: 0,
+						Flags:         0,
+					},
+				},
+			},
+		}
+		writeFixture("ledger_entry_change_updated", mustMarshal(ledgerChange))
+	}
+
+	// ============================================================
+	// 11. ClaimOfferAtom: a USDC/XLM DEX trade
+	// ============================================================
+	{
+		sellerID := mustAccountID("GAISEM2EKVTHPCEZVK54ZXPO74ABCIRTIRKWM54ITGVLXTG5537QAQZ5")
+		issuerID := mustAccountID("GAQSEIZEEUTCOKBJFIVSYLJOF4YDCMRTGQ2TMNZYHE5DWPB5HY7UAIOK")
+		claimAtom := xdr.ClaimOfferAtom{
+			SellerId: sellerID,
+			OfferId:  99,
+			AssetSold: xdr.Asset{
+				Type: xdr.AssetTypeAssetTypeCreditAlphanum4,
+				AlphaNum4: &xdr.AlphaNum4{
+					AssetCode: [4]byte{'U', 'S', 'D', 'C'},
+					Issuer:    issuerID,
+				},
+			},
+			AmountSold:   50_000_000,
+			AssetBought:  xdr.Asset{Type: xdr.AssetTypeAssetTypeNative},
+			AmountBought: 75_000_000,
+		}
+		writeFixture("claim_offer_atom", mustMarshal(claimAtom))
+	}
+
+	// ============================================================
+	// 12. ClaimOfferAtomV0: a legacy v0 trade record
+	// ============================================================
+	{
+		issuerID := mustAccountID("GAQSEIZEEUTCOKBJFIVSYLJOF4YDCMRTGQ2TMNZYHE5DWPB5HY7UAIOK")
+		claimAtomV0 := xdr.ClaimOfferAtomV0{
+			SellerEd25519: xdr.Uint256{1, 2, 3},
+			OfferId:       100,
+			AssetSold:     xdr.Asset{Type: xdr.AssetTypeAssetTypeNative},
+			AmountSold:    30_000_000,
+			AssetBought: xdr.Asset{
+				Type: xdr.AssetTypeAssetTypeCreditAlphanum4,
+				AlphaNum4: &xdr.AlphaNum4{
+					AssetCode: [4]byte{'U', 'S', 'D', 'C'},
+					Issuer:    issuerID,
+				},
+			},
+			AmountBought: 20_000_000,
+		}
+		writeFixture("claim_offer_atom_v0", mustMarshal(claimAtomV0))
+	}
+
+	// ============================================================
+	// 13. ConfigSettingId: ContractMaxSizeBytes (value 0)
+	// ============================================================
+	{
+		csID := xdr.ConfigSettingIdConfigSettingContractMaxSizeBytes
+		writeFixture("config_setting_id", mustMarshal(csID))
+	}
+
 	fmt.Println("All fixtures generated successfully!")
 }
