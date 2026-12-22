@@ -441,14 +441,43 @@ func FormatContractCall(fn xdr.SorobanAuthorizedFunction) string {
 		return fmt.Sprintf("%s.%s(%s)", contractName, fnName, strings.Join(argStrs, ", "))
 
 	case xdr.SorobanAuthorizedFunctionTypeSorobanAuthorizedFunctionTypeCreateContractHostFn:
-		return "create_contract(...)"
+		if fn.CreateContractHostFn == nil {
+			return "create_contract(...)"
+		}
+		return fmt.Sprintf("create_contract(%s)", formatContractIdPreimage(fn.CreateContractHostFn.ContractIdPreimage))
 
 	case xdr.SorobanAuthorizedFunctionTypeSorobanAuthorizedFunctionTypeCreateContractV2HostFn:
-		return "create_contract_v2(...)"
+		if fn.CreateContractV2HostFn == nil {
+			return "create_contract_v2(...)"
+		}
+		preimage := formatContractIdPreimage(fn.CreateContractV2HostFn.ContractIdPreimage)
+		args := make([]string, 0, len(fn.CreateContractV2HostFn.ConstructorArgs))
+		for _, arg := range fn.CreateContractV2HostFn.ConstructorArgs {
+			args = append(args, FormatScValShort(arg))
+		}
+		if len(args) == 0 {
+			return fmt.Sprintf("create_contract_v2(%s)", preimage)
+		}
+		return fmt.Sprintf("create_contract_v2(%s; constructor args: %s)", preimage, strings.Join(args, ", "))
 
 	default:
 		return "unknown_function()"
 	}
+}
+
+// formatContractIdPreimage renders the deployer preimage that determines a
+// contract's address: either the deploying address plus salt, or the wrapped
+// Stellar asset. This is what makes a create_contract auth entry attributable
+// to the account that signed the deployment.
+func formatContractIdPreimage(pre xdr.ContractIdPreimage) string {
+	if pre.Type == xdr.ContractIdPreimageTypeContractIdPreimageFromAddress && pre.FromAddress != nil {
+		deployer := formatContractAddress(pre.FromAddress.Address)
+		return fmt.Sprintf("deployer=%s, salt=%s", deployer, hex.EncodeToString(pre.FromAddress.Salt[:]))
+	}
+	if pre.Type == xdr.ContractIdPreimageTypeContractIdPreimageFromAsset && pre.FromAsset != nil {
+		return "asset=" + pre.FromAsset.StringCanonical()
+	}
+	return "preimage=unknown"
 }
 
 func formatContractAddress(addr xdr.ScAddress) string {
