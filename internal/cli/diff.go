@@ -445,6 +445,9 @@ func writeKeySet(b *strings.Builder, set lens.FootprintKeySetDiff) {
 	for _, key := range set.Added {
 		fmt.Fprintf(b, "  + %s\n", key)
 	}
+	if !set.Equal() {
+		fmt.Fprintf(b, "  key bytes: +%d -%d (net %+d)\n", set.AddedBytes, set.RemovedBytes, set.NetBytes())
+	}
 }
 
 // errValuesDiffer now lives in exitcodes.go with the strict exit-code policy:
