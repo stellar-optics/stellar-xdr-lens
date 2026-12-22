@@ -146,6 +146,7 @@ func canonicalAssetName(a xdr.Asset) (name string, ok bool) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			rethrowFatalRuntimePanic(r)
 			name, ok = "", false
 		}
 	}()

@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +62,25 @@ func init() {
 	registerDerivedNodeFields(reflect.TypeOf(xdr.LedgerCloseMetaV2{}), "EvictionSummary")
 }
 
+// isFatalRuntimePanic reports whether a recovered panic is a runtime resource
+// exhaustion error that must propagate rather than be treated as a malformed
+// value. Swallowing out-of-memory or stack-overflow hides genuine exhaustion.
+func isFatalRuntimePanic(r any) bool {
+	if _, ok := r.(runtime.Error); !ok {
+		return false
+	}
+	msg := strings.ToLower(fmt.Sprint(r))
+	return strings.Contains(msg, "out of memory") || strings.Contains(msg, "stack overflow")
+}
+
+// rethrowFatalRuntimePanic re-panics a fatal runtime error and is a no-op for
+// ordinary enricher panics caused by malformed values.
+func rethrowFatalRuntimePanic(r any) {
+	if isFatalRuntimePanic(r) {
+		panic(r)
+	}
+}
+
 // enrich looks up and applies the Enricher registered for rv's type.
 //
 // Generated XDR accessors dereference union arms without checking the
@@ -74,6 +95,7 @@ func enrich(rv reflect.Value) (display string, raw any, ok bool) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			rethrowFatalRuntimePanic(r)
 			display, raw, ok = "", nil, false
 		}
 	}()
@@ -260,6 +282,7 @@ func enrichField(fieldName string, rv reflect.Value) (note string, ok bool) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			rethrowFatalRuntimePanic(r)
 			note, ok = "", false
 		}
 	}()
@@ -655,6 +678,7 @@ func footprintContractID(key xdr.LedgerKey) (id string) {
 	// than failing the decode.
 	defer func() {
 		if r := recover(); r != nil {
+			rethrowFatalRuntimePanic(r)
 			id = ""
 		}
 	}()
