@@ -125,9 +125,15 @@ func TestParseDataValueInput(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "empty", input: ""},
-		{name: "hex", input: "776f726c64", want: "world"},
+		{name: "prefixed hex", input: "0x776f726c64", want: "world"},
+		{name: "prefixed hex upper", input: "0X776f726c64", want: "world"},
+		{name: "prefixed base64", input: "base64:d29ybGQ=", want: "world"},
+		{name: "hex text without prefix", input: "776f726c64", want: "776f726c64"},
+		{name: "hex-looking text stays text", input: "deadbeef", want: "deadbeef"},
 		{name: "odd length text", input: "abc", want: "abc"},
 		{name: "plain text", input: "hello", want: "hello"},
+		{name: "bad hex", input: "0xzz", wantErr: true},
+		{name: "bad base64", input: "base64:!!!!", wantErr: true},
 		{name: "byte array", input: []any{json.Number("1"), json.Number("2")}, want: "\x01\x02"},
 		{name: "byte array overflow", input: []any{json.Number("300")}, wantErr: true},
 		{name: "wrong type", input: 42, wantErr: true},
@@ -149,6 +155,65 @@ func TestParseDataValueInput(t *testing.T) {
 				t.Errorf("parseDataValueInput(%v) = %q, want %q", tc.input, got, tc.want)
 			}
 		})
+	}
+}
+
+// testWideEnum stands in for an enum whose constants sit outside the fast
+// probe window, which is the case issue #505 describes.
+type testWideEnum int32
+
+const (
+	testWideEnumZero  testWideEnum = 0
+	testWideEnumLarge testWideEnum = 100000
+)
+
+func (e testWideEnum) ValidEnum(v int32) bool {
+	return v == int32(testWideEnumZero) || v == int32(testWideEnumLarge)
+}
+
+func (e testWideEnum) String() string {
+	switch e {
+	case testWideEnumZero:
+		return "TestWideEnumZero"
+	case testWideEnumLarge:
+		return "TestWideEnumLarge"
+	default:
+		return ""
+	}
+}
+
+// TestEncodeEnumResolvesLargeConstants covers issue #505: a constant outside
+// the fast probe window must still encode by name, and a name that cannot be
+// resolved must say what range was searched and how to bypass it.
+func TestEncodeEnumResolvesLargeConstants(t *testing.T) {
+	t.Parallel()
+
+	newValue := func() reflect.Value {
+		return reflect.New(reflect.TypeOf(testWideEnum(0))).Elem()
+	}
+
+	rv := newValue()
+	if err := encodeEnum(rv, "TestWideEnumLarge", "Code"); err != nil {
+		t.Fatalf("encodeEnum(name) error = %v", err)
+	}
+	if got := rv.Int(); got != int64(testWideEnumLarge) {
+		t.Errorf("encodeEnum(name) = %d, want %d", got, int64(testWideEnumLarge))
+	}
+
+	rv = newValue()
+	if err := encodeEnum(rv, json.Number("100000"), "Code"); err != nil {
+		t.Fatalf("encodeEnum(number) error = %v", err)
+	}
+	if got := rv.Int(); got != int64(testWideEnumLarge) {
+		t.Errorf("encodeEnum(number) = %d, want %d", got, int64(testWideEnumLarge))
+	}
+
+	err := encodeEnum(newValue(), "NotAConstant", "Code")
+	if err == nil {
+		t.Fatal("encodeEnum(unknown name) error = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), "probed range") || !strings.Contains(err.Error(), "numeric value") {
+		t.Errorf("encodeEnum(unknown name) error = %v, want it to name the probed range and the numeric alternative", err)
 	}
 }
 

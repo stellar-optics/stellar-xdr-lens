@@ -155,9 +155,15 @@ func (n *Node) QueryPath(path string) *Node {
 }
 
 // findChildNode resolves a single path segment against n's subtree. It tries
-// a direct case-insensitive match first, then a case-insensitive prefix match
-// (so "payment" resolves to "PaymentOp"), and finally descends a few levels
-// to skip union-variant wrappers such as the "V1" arm of an envelope.
+// a direct case-insensitive match first, then an unambiguous case-insensitive
+// prefix match (so "payment" resolves to "PaymentOp"), and finally descends a
+// few levels to skip union-variant wrappers such as the "V1" arm of an
+// envelope.
+//
+// A prefix that matches more than one sibling is ambiguous: two fields such as
+// Amount and AmountBought both start with "Amount", so guessing between them
+// would silently return the wrong value. In that case the lookup returns nil
+// unless a deeper exact match resolves it.
 func findChildNode(n *Node, name string) *Node {
 	if n == nil || name == "" {
 		return nil
@@ -170,15 +176,20 @@ func findChildNode(n *Node, name string) *Node {
 			return c
 		}
 	}
-	// Prefix match (case-insensitive): "payment" -> "PaymentOp".
-	var prefixMatches []*Node
+	// Unambiguous prefix match (case-insensitive): "payment" -> "PaymentOp".
+	var only *Node
 	for _, c := range n.Children {
-		if strings.HasPrefix(strings.ToLower(c.Name), needle) && needle != "" {
-			prefixMatches = append(prefixMatches, c)
+		if !strings.HasPrefix(strings.ToLower(c.Name), needle) {
+			continue
 		}
+		if only != nil {
+			// Two siblings share the prefix. Do not pick one arbitrarily.
+			return findChildNodeDeep(n, needle, 3)
+		}
+		only = c
 	}
-	if len(prefixMatches) == 1 {
-		return prefixMatches[0]
+	if only != nil {
+		return only
 	}
 
 	// Descend into children to skip wrappers (e.g. V1 -> Tx). Bound the
@@ -186,25 +197,44 @@ func findChildNode(n *Node, name string) *Node {
 	return findChildNodeDeep(n, needle, 3)
 }
 
+// findChildNodeDeep searches n's subtree for name, preferring an exact match
+// over a prefix match at every level. It only returns a prefix match when it
+// is the single such sibling; an ambiguous prefix is never resolved to an
+// arbitrary child.
 func findChildNodeDeep(n *Node, needle string, depth int) *Node {
 	if n == nil || depth <= 0 {
 		return nil
 	}
+	// Exact matches win over prefix matches, at this level first and then
+	// deeper, so "Amount" resolves to Amount even when AmountBought exists.
 	for _, c := range n.Children {
 		if strings.ToLower(c.Name) == needle {
 			return c
 		}
-		if strings.HasPrefix(strings.ToLower(c.Name), needle) {
-			// ensure uniqueness among siblings at this level
-			return c
-		}
 	}
+	var only *Node
+	ambiguous := false
+	for _, c := range n.Children {
+		if !strings.HasPrefix(strings.ToLower(c.Name), needle) {
+			continue
+		}
+		if only == nil {
+			only = c
+			continue
+		}
+		ambiguous = true
+		break
+	}
+	// A deeper exact match beats a prefix match at this level.
 	for _, c := range n.Children {
 		if res := findChildNodeDeep(c, needle, depth-1); res != nil {
 			return res
 		}
 	}
-	return nil
+	if ambiguous {
+		return nil
+	}
+	return only
 }
 
 // String renders the scalar payload for display. Struct and list nodes render
