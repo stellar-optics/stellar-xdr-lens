@@ -1,0 +1,8 @@
+{
+  "source_account": "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW",
+  "fee": 100,
+  "sequence": 1,
+  "operations": [
+    {"type": "inflation"}
+  ]
+}

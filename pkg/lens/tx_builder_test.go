@@ -1832,3 +1832,150 @@ func TestBuildChangeTrustOp(t *testing.T) {
 		t.Fatalf("EncodeTransactionEnvelopeBase64 failed: %v", err)
 	}
 }
+
+func TestBuildRemainingClassicOperationsFromFixtures(t *testing.T) {
+	t.Parallel()
+
+	fixtures := []struct {
+		name    string
+		opType  xdr.OperationType
+		jsonDoc string
+	}{
+		{"allow_trust", xdr.OperationTypeAllowTrust, "tx_allow_trust.json"},
+		{"create_passive_sell_offer", xdr.OperationTypeCreatePassiveSellOffer, "tx_create_passive_sell_offer.json"},
+		{"inflation", xdr.OperationTypeInflation, "tx_inflation.json"},
+		{"path_payment_strict_receive", xdr.OperationTypePathPaymentStrictReceive, "tx_path_payment_strict_receive.json"},
+		{"path_payment_strict_send", xdr.OperationTypePathPaymentStrictSend, "tx_path_payment_strict_send.json"},
+		{"claim_claimable_balance", xdr.OperationTypeClaimClaimableBalance, "tx_claim_claimable_balance.json"},
+		{"begin_sponsoring_future_reserves", xdr.OperationTypeBeginSponsoringFutureReserves, "tx_begin_sponsoring_future_reserves.json"},
+		{"end_sponsoring_future_reserves", xdr.OperationTypeEndSponsoringFutureReserves, "tx_end_sponsoring_future_reserves.json"},
+		{"revoke_sponsorship", xdr.OperationTypeRevokeSponsorship, "tx_revoke_sponsorship.json"},
+		{"clawback", xdr.OperationTypeClawback, "tx_clawback.json"},
+		{"clawback_claimable_balance", xdr.OperationTypeClawbackClaimableBalance, "tx_clawback_claimable_balance.json"},
+		{"set_trust_line_flags", xdr.OperationTypeSetTrustLineFlags, "tx_set_trust_line_flags.json"},
+	}
+
+	for _, tc := range fixtures {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			jsonBytes, err := os.ReadFile("../../testdata/" + tc.jsonDoc)
+			if err != nil {
+				t.Fatalf("read JSON fixture: %v", err)
+			}
+			wantB64, err := os.ReadFile("../../testdata/tx_" + tc.name + ".env.txt")
+			if err != nil {
+				t.Fatalf("read XDR fixture: %v", err)
+			}
+
+			env, err := BuildTransactionEnvelopeFromJSONStrict(jsonBytes)
+			if err != nil {
+				t.Fatalf("strict build failed: %v", err)
+			}
+			if len(env.V1.Tx.Operations) != 1 {
+				t.Fatalf("expected 1 operation, got %d", len(env.V1.Tx.Operations))
+			}
+			if got := env.V1.Tx.Operations[0].Body.Type; got != tc.opType {
+				t.Fatalf("operation type = %v, want %v", got, tc.opType)
+			}
+
+			raw, err := env.MarshalBinary()
+			if err != nil {
+				t.Fatalf("marshal binary: %v", err)
+			}
+			gotB64 := base64.StdEncoding.EncodeToString(raw)
+			if gotB64 != strings.TrimSpace(string(wantB64)) {
+				t.Fatalf("encoded XDR mismatch:\n got %s\nwant %s", gotB64, strings.TrimSpace(string(wantB64)))
+			}
+
+			decoded, err := Decode(gotB64)
+			if err != nil {
+				t.Fatalf("round-trip decode failed: %v", err)
+			}
+			if decoded.Type != "TransactionEnvelope" {
+				t.Fatalf("decoded type = %q, want TransactionEnvelope", decoded.Type)
+			}
+		})
+	}
+}
+
+func TestBuildRemainingClassicOperationVariants(t *testing.T) {
+	t.Parallel()
+
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+	validDest := "GCJNHFXJEQEY54NPKU4DBMT5WOBJUHMYSFBDAQF4OMTEGJN4BQU7ZST6"
+
+	// AllowTrust accepts string authorization levels and bare asset codes.
+	at, err := buildAllowTrustOp(map[string]any{
+		"trustor":   validDest,
+		"asset":     "USD",
+		"authorize": "authorized_to_maintain_liabilities",
+	})
+	if err != nil {
+		t.Fatalf("buildAllowTrustOp failed: %v", err)
+	}
+	if at.Authorize != 2 || at.Asset.Type != xdr.AssetTypeAssetTypeCreditAlphanum4 {
+		t.Fatalf("unexpected AllowTrustOp: %+v", at)
+	}
+	if _, err := parseAllowTrustAuthorize(3); err == nil {
+		t.Fatal("expected error for authorize value 3")
+	}
+
+	// RevokeSponsorship signer variant.
+	rs, err := buildRevokeSponsorshipOp(nil, map[string]any{
+		"account_id": validDest,
+		"signer_key": validAccount,
+	})
+	if err != nil {
+		t.Fatalf("buildRevokeSponsorshipOp signer failed: %v", err)
+	}
+	if rs.Type != xdr.RevokeSponsorshipTypeRevokeSponsorshipSigner || rs.Signer == nil {
+		t.Fatalf("unexpected RevokeSponsorshipOp: %+v", rs)
+	}
+	if rs.Signer.AccountId.Address() != validDest {
+		t.Fatalf("signer account = %q, want %q", rs.Signer.AccountId.Address(), validDest)
+	}
+
+	// Path payments reject oversized paths and non-positive amounts.
+	if _, err := buildPathPaymentStrictSendOp(map[string]any{
+		"send_asset":  "native",
+		"send_amount": 1,
+		"destination": validDest,
+		"dest_asset":  "native",
+		"dest_min":    1,
+		"path":        []any{"native", "native", "native", "native", "native", "native"},
+	}); err == nil {
+		t.Fatal("expected error for path with more than 5 assets")
+	}
+	if _, err := buildPathPaymentStrictReceiveOp(map[string]any{
+		"send_asset":  "native",
+		"send_max":    0,
+		"destination": validDest,
+		"dest_asset":  "native",
+		"dest_amount": 1,
+	}); err == nil {
+		t.Fatal("expected error for zero send_max")
+	}
+
+	// SetTrustLineFlags parses names and rejects unknown bits.
+	flags, err := ParseTrustLineFlags([]any{"authorized", "trustline_clawback_enabled"})
+	if err != nil || flags != 5 {
+		t.Fatalf("ParseTrustLineFlags = %d, %v; want 5", flags, err)
+	}
+	if _, err := ParseTrustLineFlags(8); err == nil {
+		t.Fatal("expected error for unknown trustline flag bits")
+	}
+
+	// Strict validation rejects malformed new operations.
+	bad := []string{
+		`{"type":"claim_claimable_balance","balance_id":"not-a-balance"}`,
+		`{"type":"begin_sponsoring_future_reserves","sponsored_id":"bad"}`,
+		`{"type":"set_trust_line_flags","trustor":"` + validDest + `","asset":"USD:` + validAccount + `"}`,
+	}
+	for _, op := range bad {
+		doc := `{"source_account":"` + validAccount + `","fee":100,"sequence":1,"operations":[` + op + `]}`
+		if err := ValidateJSON([]byte(doc), StrictTxSpecSchema()); err == nil {
+			t.Errorf("expected strict validation error for %s", op)
+		}
+	}
+}

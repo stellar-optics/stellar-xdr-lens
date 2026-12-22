@@ -77,6 +77,10 @@ var registry = []xdrType{
 	{"TransactionEnvelope", func() any { return new(xdr.TransactionEnvelope) }, 100},
 	{"TransactionResult", func() any { return new(xdr.TransactionResult) }, 95},
 	{"TransactionMeta", func() any { return new(xdr.TransactionMeta) }, 90},
+	{"TransactionMetaV4", func() any { return new(xdr.TransactionMetaV4) }, 89},
+	{"OperationMetaV2", func() any { return new(xdr.OperationMetaV2) }, 20},
+	{"TransactionEvent", func() any { return new(xdr.TransactionEvent) }, 19},
+	{"SorobanTransactionMetaV2", func() any { return new(xdr.SorobanTransactionMetaV2) }, 18},
 	{"TransactionResultPair", func() any { return new(xdr.TransactionResultPair) }, 70},
 	{"Transaction", func() any { return new(xdr.Transaction) }, 65},
 	{"FeeBumpTransaction", func() any { return new(xdr.FeeBumpTransaction) }, 60},
@@ -107,6 +111,7 @@ var registry = []xdrType{
 	// Generalized transaction sets: the phase-based form introduced in
 	// protocol 19, and the legacy v0 set it replaced.
 	{"GeneralizedTransactionSet", func() any { return new(xdr.GeneralizedTransactionSet) }, 30},
+	{"ParallelTxsComponent", func() any { return new(xdr.ParallelTxsComponent) }, 29},
 	{"TransactionSetV1", func() any { return new(xdr.TransactionSetV1) }, 29},
 	{"TransactionSet", func() any { return new(xdr.TransactionSet) }, 28},
 

@@ -1,0 +1,8 @@
+{
+  "source_account": "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW",
+  "fee": 100,
+  "sequence": 1,
+  "operations": [
+    {"type": "path_payment_strict_send", "send_asset": "USD:GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW", "send_amount": "15.0", "destination": "GCJNHFXJEQEY54NPKU4DBMT5WOBJUHMYSFBDAQF4OMTEGJN4BQU7ZST6", "dest_asset": "native", "dest_min": "12.0", "path": ["EUR:GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"]}
+  ]
+}

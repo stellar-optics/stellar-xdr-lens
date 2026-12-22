@@ -320,6 +320,7 @@ func runNodeHook(n *Node, rv reflect.Value) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			rethrowFatalRuntimePanic(r)
 			return
 		}
 	}()
@@ -812,6 +813,7 @@ func opMatchesType(opNode *Node, targetOpType string) bool {
 func safeString(s fmt.Stringer) (out string) {
 	defer func() {
 		if r := recover(); r != nil {
+			rethrowFatalRuntimePanic(r)
 			out = ""
 		}
 	}()
