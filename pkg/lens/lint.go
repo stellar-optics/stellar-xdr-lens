@@ -24,6 +24,21 @@ import (
 // Stellar Core requires fee >= op_count * base_fee.
 const DefaultBaseFee uint64 = 100
 
+// DefaultAuthEntryTTLThreshold is the minimum number of ledgers between the
+// transaction's ledger hint and a Soroban auth entry's expiration ledger.
+// A smaller gap warns that a few ledgers of inclusion delay will expire the
+// authorization and make the transaction fail.
+const DefaultAuthEntryTTLThreshold uint32 = 10
+
+// LintOptions configures optional lint thresholds. A zero value uses the
+// package defaults, so LintEnvelope(env) behaves exactly like
+// LintEnvelopeWithOptions(env, LintOptions{}).
+type LintOptions struct {
+	// AuthEntryTTLThreshold is the minimum acceptable gap, in ledgers,
+	// between the current-ledger hint and SignatureExpirationLedger.
+	AuthEntryTTLThreshold uint32
+}
+
 // LintSeverity classifies a finding.
 type LintSeverity string
 
@@ -75,6 +90,9 @@ type LintRule struct {
 	Description string
 	// Check inspects an envelope and returns zero or more findings.
 	Check func(env *xdr.TransactionEnvelope) []LintIssue
+	// checkWithOptions lets a built-in rule honour LintOptions while keeping
+	// Check usable with the default settings.
+	checkWithOptions func(env *xdr.TransactionEnvelope, opts LintOptions) []LintIssue
 }
 
 // HasErrors reports whether any finding is an error.
@@ -125,6 +143,17 @@ var lintRules = []LintRule{
 		Description: "an operation follows an account merge",
 		Check:       lintUnreachableOperations,
 	},
+	{
+		Name:             "auth-entry-ttl-too-tight",
+		Description:      "a Soroban auth entry expires too soon after the transaction's ledger hint",
+		Check:            lintAuthEntryTTL,
+		checkWithOptions: lintAuthEntryTTLWithOptions,
+	},
+	{
+		Name:        "setopt-lockout-risk",
+		Description: "a SetOptions operation may remove every way to sign for the account",
+		Check:       lintSetOptionsLockout,
+	},
 }
 
 // LintRules returns a copy of the registered rules, for documentation,
@@ -153,11 +182,25 @@ func RegisterLintRule(rule LintRule) {
 	lintRules = append(lintRules, rule)
 }
 
-// LintEnvelope runs every registered rule against env and returns the findings
-// in deterministic order: by line, then severity, then rule name.
+// LintEnvelope runs every registered rule against env with the default
+// options and returns the findings in deterministic order: by line, then
+// severity, then rule name.
 func LintEnvelope(env *xdr.TransactionEnvelope) []LintIssue {
+	return LintEnvelopeWithOptions(env, LintOptions{})
+}
+
+// LintEnvelopeWithOptions runs every registered rule against env using the
+// supplied options. Zero-valued options fall back to the defaults.
+func LintEnvelopeWithOptions(env *xdr.TransactionEnvelope, opts LintOptions) []LintIssue {
+	if opts.AuthEntryTTLThreshold == 0 {
+		opts.AuthEntryTTLThreshold = DefaultAuthEntryTTLThreshold
+	}
 	var issues []LintIssue
 	for _, rule := range lintRules {
+		if rule.checkWithOptions != nil {
+			issues = append(issues, rule.checkWithOptions(env, opts)...)
+			continue
+		}
 		issues = append(issues, rule.Check(env)...)
 	}
 	sort.SliceStable(issues, func(i, j int) bool {
@@ -431,6 +474,156 @@ func lintUnreachableOperations(env *xdr.TransactionEnvelope) []LintIssue {
 		if op.Body.Type == xdr.OperationTypeAccountMerge {
 			mergedAt = i
 		}
+	}
+	return issues
+}
+
+// envelopeLedgerHint returns the transaction's current-ledger hint from its
+// ledger bounds: MinLedger when set, otherwise MaxLedger. It returns 0 when
+// the envelope carries no ledger bounds, so the caller can skip the gap check.
+func envelopeLedgerHint(env *xdr.TransactionEnvelope) uint32 {
+	var lb *xdr.LedgerBounds
+	switch envelopeArm(env) {
+	case variantV1:
+		lb = env.V1.Tx.LedgerBounds()
+	case variantFeeBump:
+		lb = env.FeeBump.Tx.InnerTx.V1.Tx.LedgerBounds()
+	default:
+		return 0
+	}
+	if lb == nil {
+		return 0
+	}
+	if lb.MinLedger != 0 {
+		return uint32(lb.MinLedger)
+	}
+	return uint32(lb.MaxLedger)
+}
+
+// authEntryAddressCredentials extracts the address credentials from any of
+// the address-bearing Soroban credentials arms.
+func authEntryAddressCredentials(c xdr.SorobanCredentials) (xdr.SorobanAddressCredentials, bool) {
+	switch c.Type {
+	case xdr.SorobanCredentialsTypeSorobanCredentialsAddress:
+		if c.Address != nil {
+			return *c.Address, true
+		}
+	case xdr.SorobanCredentialsTypeSorobanCredentialsAddressV2:
+		if c.AddressV2 != nil {
+			return *c.AddressV2, true
+		}
+	case xdr.SorobanCredentialsTypeSorobanCredentialsAddressWithDelegates:
+		if c.AddressWithDelegates != nil {
+			return c.AddressWithDelegates.AddressCredentials, true
+		}
+	}
+	return xdr.SorobanAddressCredentials{}, false
+}
+
+// lintAuthEntryTTL applies the default threshold. It is the Check entry point
+// so direct callers and rule introspection see the same behaviour.
+func lintAuthEntryTTL(env *xdr.TransactionEnvelope) []LintIssue {
+	return lintAuthEntryTTLWithOptions(env, LintOptions{AuthEntryTTLThreshold: DefaultAuthEntryTTLThreshold})
+}
+
+// lintAuthEntryTTLWithOptions flags Soroban authorization entries whose
+// signatureExpirationLedger is already past or too close to the current-ledger
+// hint. A tight TTL fails as soon as inclusion is delayed by a few ledgers.
+func lintAuthEntryTTLWithOptions(env *xdr.TransactionEnvelope, opts LintOptions) []LintIssue {
+	if envelopeArm(env) == variantInvalid {
+		return nil
+	}
+	threshold := opts.AuthEntryTTLThreshold
+	if threshold == 0 {
+		threshold = DefaultAuthEntryTTLThreshold
+	}
+	hint := envelopeLedgerHint(env)
+	ops := envelopeOperations(env)
+	var issues []LintIssue
+	for i, op := range ops {
+		if op.Body.Type != xdr.OperationTypeInvokeHostFunction {
+			continue
+		}
+		hostOp, ok := op.Body.GetInvokeHostFunctionOp()
+		if !ok {
+			continue
+		}
+		for j, entry := range hostOp.Auth {
+			creds, ok := authEntryAddressCredentials(entry.Credentials)
+			if !ok {
+				continue
+			}
+			expiration := uint32(creds.SignatureExpirationLedger)
+			var problem string
+			switch {
+			case hint == 0 && expiration == 0:
+				problem = "SignatureExpirationLedger is 0, so the authorization is already expired"
+			case hint == 0:
+				continue
+			case expiration <= hint:
+				problem = fmt.Sprintf(
+					"SignatureExpirationLedger %d is already at or behind the transaction's ledger hint %d",
+					expiration, hint)
+			case expiration-hint < threshold:
+				problem = fmt.Sprintf(
+					"SignatureExpirationLedger %d is only %d ledger(s) after the transaction's ledger hint %d, below the %d-ledger safety margin",
+					expiration, expiration-hint, hint, threshold)
+			default:
+				continue
+			}
+			issues = append(issues, LintIssue{
+				Rule:     "auth-entry-ttl-too-tight",
+				Severity: LintWarning,
+				Path:     fmt.Sprintf("Operations[%d].Body.InvokeHostFunctionOp.Auth[%d]", i, j),
+				Line:     i + 1,
+				Message:  problem + "; inclusion delayed by a few ledgers will expire the authorization",
+				Hint:     "raise SignatureExpirationLedger (or re-simulate the authorization) so it stays valid for enough ledgers beyond the transaction's ledger bounds",
+			})
+		}
+	}
+	return issues
+}
+
+// lintSetOptionsLockout flags SetOptions operations that would plausibly
+// remove every usable signer for the account: setting all signing thresholds
+// to zero, or zeroing the master weight while also removing a signer.
+func lintSetOptionsLockout(env *xdr.TransactionEnvelope) []LintIssue {
+	ops := envelopeOperations(env)
+	var issues []LintIssue
+	for i, op := range ops {
+		if op.Body.Type != xdr.OperationTypeSetOptions {
+			continue
+		}
+		body, ok := op.Body.GetSetOptionsOp()
+		if !ok {
+			continue
+		}
+		thresholdsZero := body.LowThreshold != nil && *body.LowThreshold == 0 &&
+			body.MedThreshold != nil && *body.MedThreshold == 0 &&
+			body.HighThreshold != nil && *body.HighThreshold == 0
+		masterZero := body.MasterWeight != nil && *body.MasterWeight == 0
+		masterKept := body.MasterWeight != nil && *body.MasterWeight > 0
+		removesSigner := body.Signer != nil && body.Signer.Weight == 0
+		signerKept := body.Signer != nil && body.Signer.Weight > 0
+
+		var problems []string
+		if thresholdsZero && !signerKept {
+			problems = append(problems, "sets low, medium and high signing thresholds to 0")
+		}
+		if removesSigner && !masterKept && !signerKept && (masterZero || body.MasterWeight == nil) {
+			problems = append(problems, "removes a signer (weight 0) with no positive signer weight or master weight left in the operation")
+		}
+		if len(problems) == 0 {
+			continue
+		}
+		issues = append(issues, LintIssue{
+			Rule:     "setopt-lockout-risk",
+			Severity: LintWarning,
+			Path:     fmt.Sprintf("Operations[%d].Body.SetOptionsOp", i),
+			Line:     i + 1,
+			Message:  "this SetOptions operation " + strings.Join(problems, " and ") + ", which can leave the account unable to sign for itself",
+			Hint:     "keep at least one signer with sufficient weight (or the master weight above 0) and leave signing thresholds usable before submitting",
+		})
 	}
 	return issues
 }

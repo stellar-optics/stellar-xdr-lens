@@ -303,3 +303,178 @@ func TestLintNilEnvelope(t *testing.T) {
 		t.Errorf("severity = %q, want ERROR", issue.Severity)
 	}
 }
+
+func uint32Ptr(v uint32) *xdr.Uint32 {
+	u := xdr.Uint32(v)
+	return &u
+}
+
+func lintAuthEnvelope(hint uint32, expiration uint32) *xdr.TransactionEnvelope {
+	contractID := xdr.ContractId{1}
+	addr := xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &contractID}
+	auth := xdr.SorobanAuthorizationEntry{
+		Credentials: xdr.SorobanCredentials{
+			Type: xdr.SorobanCredentialsTypeSorobanCredentialsAddress,
+			Address: &xdr.SorobanAddressCredentials{
+				Address:                   addr,
+				SignatureExpirationLedger: xdr.Uint32(expiration),
+				Signature:                 xdr.ScVal{Type: xdr.ScValTypeScvVoid},
+			},
+		},
+	}
+	op := xdr.Operation{Body: xdr.OperationBody{
+		Type: xdr.OperationTypeInvokeHostFunction,
+		InvokeHostFunctionOp: &xdr.InvokeHostFunctionOp{
+			HostFunction: xdr.HostFunction{
+				Type: xdr.HostFunctionTypeHostFunctionTypeInvokeContract,
+				InvokeContract: &xdr.InvokeContractArgs{
+					ContractAddress: addr,
+					FunctionName:    xdr.ScSymbol("f"),
+				},
+			},
+			Auth: []xdr.SorobanAuthorizationEntry{auth},
+		},
+	}}
+	cond := xdr.Preconditions{
+		Type: xdr.PreconditionTypePrecondV2,
+		V2: &xdr.PreconditionsV2{
+			LedgerBounds: &xdr.LedgerBounds{MinLedger: xdr.Uint32(hint), MaxLedger: xdr.Uint32(hint + 100)},
+		},
+	}
+	return lintEnvelope(100, []xdr.Operation{op}, cond)
+}
+
+func lintSetOptionsOp(op *xdr.SetOptionsOp) xdr.Operation {
+	return xdr.Operation{Body: xdr.OperationBody{
+		Type:         xdr.OperationTypeSetOptions,
+		SetOptionsOp: op,
+	}}
+}
+
+func TestLintAuthEntryTTLTooTight(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		hint       uint32
+		expiration uint32
+		wantIssue  bool
+	}{
+		{name: "already expired", hint: 100, expiration: 100, wantIssue: true},
+		{name: "tight below default threshold", hint: 100, expiration: 104, wantIssue: true},
+		{name: "safe gap", hint: 100, expiration: 150, wantIssue: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			issues := lens.LintEnvelope(lintAuthEnvelope(tc.hint, tc.expiration))
+			issue := findLintIssue(issues, "auth-entry-ttl-too-tight")
+			if tc.wantIssue {
+				if issue == nil {
+					t.Fatalf("auth-entry-ttl-too-tight did not fire: %v", issues)
+				}
+				if issue.Severity != lens.LintWarning {
+					t.Errorf("severity = %q, want WARN", issue.Severity)
+				}
+				if issue.Hint == "" {
+					t.Error("Hint is empty")
+				}
+				return
+			}
+			if issue != nil {
+				t.Errorf("auth-entry-ttl-too-tight fired unexpectedly: %+v", *issue)
+			}
+		})
+	}
+
+	t.Run("configurable threshold", func(t *testing.T) {
+		t.Parallel()
+
+		env := lintAuthEnvelope(100, 105)
+		if issue := findLintIssue(lens.LintEnvelope(env), "auth-entry-ttl-too-tight"); issue == nil {
+			t.Fatal("default threshold did not flag a 5-ledger gap")
+		}
+		relaxed := lens.LintEnvelopeWithOptions(env, lens.LintOptions{AuthEntryTTLThreshold: 3})
+		if issue := findLintIssue(relaxed, "auth-entry-ttl-too-tight"); issue != nil {
+			t.Errorf("threshold 3 flagged a 5-ledger gap: %+v", *issue)
+		}
+	})
+}
+
+func TestLintSetOptionsLockoutRisk(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		op        *xdr.SetOptionsOp
+		wantIssue bool
+	}{
+		{
+			name: "all thresholds zero",
+			op: &xdr.SetOptionsOp{
+				LowThreshold:  uint32Ptr(0),
+				MedThreshold:  uint32Ptr(0),
+				HighThreshold: uint32Ptr(0),
+			},
+			wantIssue: true,
+		},
+		{
+			name: "removes signer and zeroes master weight",
+			op: &xdr.SetOptionsOp{
+				MasterWeight: uint32Ptr(0),
+				Signer: &xdr.Signer{
+					Key:    xdr.SignerKey{Type: xdr.SignerKeyTypeSignerKeyTypeEd25519, Ed25519: &xdr.Uint256{1}},
+					Weight: 0,
+				},
+			},
+			wantIssue: true,
+		},
+		{
+			name: "master weight remains positive",
+			op: &xdr.SetOptionsOp{
+				MasterWeight: uint32Ptr(1),
+				Signer: &xdr.Signer{
+					Key:    xdr.SignerKey{Type: xdr.SignerKeyTypeSignerKeyTypeEd25519, Ed25519: &xdr.Uint256{1}},
+					Weight: 0,
+				},
+			},
+			wantIssue: false,
+		},
+		{
+			name: "signer weight remains positive",
+			op: &xdr.SetOptionsOp{
+				LowThreshold:  uint32Ptr(1),
+				MedThreshold:  uint32Ptr(1),
+				HighThreshold: uint32Ptr(1),
+				Signer: &xdr.Signer{
+					Key:    xdr.SignerKey{Type: xdr.SignerKeyTypeSignerKeyTypeEd25519, Ed25519: &xdr.Uint256{1}},
+					Weight: 10,
+				},
+			},
+			wantIssue: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := lintEnvelope(100, []xdr.Operation{lintSetOptionsOp(tc.op)}, xdr.Preconditions{})
+			issue := findLintIssue(lens.LintEnvelope(env), "setopt-lockout-risk")
+			if tc.wantIssue {
+				if issue == nil {
+					t.Fatal("setopt-lockout-risk did not fire")
+				}
+				if issue.Severity != lens.LintWarning {
+					t.Errorf("severity = %q, want WARN", issue.Severity)
+				}
+				return
+			}
+			if issue != nil {
+				t.Errorf("setopt-lockout-risk fired unexpectedly: %+v", *issue)
+			}
+		})
+	}
+}

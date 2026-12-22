@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 
@@ -11,6 +12,10 @@ import (
 )
 
 func newLintCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Command {
+	var (
+		asJSON           bool
+		authTTLThreshold uint32
+	)
 	cmd := &cobra.Command{
 		Use:   "lint [base64]",
 		Short: "Statically check a transaction envelope for common mistakes",
@@ -26,6 +31,8 @@ built incorrectly:
   missing-signatures    the envelope (or inner fee-bump transaction) is unsigned
   inverted-timebounds   a time or ledger bound has max before min
   unreachable-operation an operation follows an ACCOUNT_MERGE
+  auth-entry-ttl-too-tight  a Soroban auth entry expires too close to the ledger hint
+  setopt-lockout-risk   a SetOptions may leave the account unable to sign
 
 Each finding names the field path, its severity (ERROR or WARN), the affected
 line, and a remediation hint. The exit code is 0 when the envelope is clean and
@@ -54,8 +61,25 @@ still exit with 3.
 				return fmt.Errorf("%w: input is not a TransactionEnvelope", lens.ErrInvalidArgument)
 			}
 
-			issues := lens.LintEnvelope(env)
+			issues := lens.LintEnvelopeWithOptions(env, lens.LintOptions{
+				AuthEntryTTLThreshold: authTTLThreshold,
+			})
 			if g.quiet {
+				if len(issues) > 0 {
+					return errLintIssues
+				}
+				return nil
+			}
+
+			if asJSON {
+				if issues == nil {
+					issues = []lens.LintIssue{}
+				}
+				enc := json.NewEncoder(stdout)
+				enc.SetIndent("", "  ")
+				if err := enc.Encode(issues); err != nil {
+					return fmt.Errorf("encoding lint issues: %w", err)
+				}
 				if len(issues) > 0 {
 					return errLintIssues
 				}
@@ -94,5 +118,8 @@ still exit with 3.
 			return errLintIssues
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "emit lint issues as JSON")
+	cmd.Flags().Uint32Var(&authTTLThreshold, "auth-ttl-threshold", lens.DefaultAuthEntryTTLThreshold,
+		"minimum ledgers between the ledger hint and a Soroban auth entry expiration")
 	return cmd
 }
