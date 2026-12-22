@@ -34,6 +34,10 @@ type Candidate struct {
 	Type string
 	// Score ranks candidates; higher is more likely. See scoreCandidate.
 	Score int
+	// Priority is the registry priority of the candidate type.
+	Priority int
+	// Nodes is the number of nodes in the decoded tree.
+	Nodes int
 	// Value is the decoded payload for this candidate.
 	Value *Value
 }
@@ -462,11 +466,14 @@ func decodeIntoCancel(c *canceller, t xdrType, raw []byte) (*Value, error) {
 	if err := unmarshalXDR(raw, dest, t.name); err != nil {
 		return nil, err
 	}
+	return valueFromDecoded(t, dest)
+}
+
+// valueFromDecoded turns a freshly decoded SDK value into the neutral Value
+// tree used by formatters and the differ.
+func valueFromDecoded(t xdrType, dest any) (*Value, error) {
 	rv := reflect.ValueOf(dest).Elem()
-	node := buildNodeCancel(c, "", rv, 0)
-	if c != nil && c.err != nil {
-		return nil, fmt.Errorf("lens: tree build interrupted: %w", c.err)
-	}
+	node := buildNodeCancel(nil, "", rv, 0)
 	if node == nil {
 		return nil, fmt.Errorf("%w: %s produced an empty tree", ErrInvalidXDR, t.name)
 	}
@@ -502,6 +509,19 @@ func (e *noMatchError) Unwrap() []error {
 // Memo and a native Asset, for example, are both the four zero bytes
 // "AAAAAA==". Callers that need certainty should use DecodeAs.
 func Detect(payload string) ([]Candidate, error) {
+	return DetectContext(context.Background(), payload)
+}
+
+// DetectAll decodes payload against every registered XDR type and returns all
+// candidates that succeeded, ranked by confidence score, best first. Each
+// candidate includes its score, registry priority and decoded node count, so
+// callers can explain why detection chose a type or let users pick another.
+//
+// More than one candidate is normal and not a bug: short XDR values are
+// genuinely ambiguous because distinct types can share an encoding. An empty
+// Memo and a native Asset, for example, are both the four zero bytes
+// "AAAAAA==". Callers that need certainty should use DecodeAs.
+func DetectAll(payload string) ([]Candidate, error) {
 	return DetectContext(context.Background(), payload)
 }
 
@@ -541,10 +561,13 @@ func DetectContext(ctx context.Context, payload string) ([]Candidate, error) {
 			}
 			continue
 		}
+		nodes := countNodes(v.Node)
 		out = append(out, Candidate{
-			Type:  t.name,
-			Score: scoreCandidate(t, v, len(raw)),
-			Value: v,
+			Type:     t.name,
+			Score:    scoreCandidate(t, v, len(raw)),
+			Priority: t.priority,
+			Nodes:    nodes,
+			Value:    v,
 		})
 	}
 	if len(out) == 0 {

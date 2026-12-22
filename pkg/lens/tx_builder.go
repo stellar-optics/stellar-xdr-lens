@@ -1622,11 +1622,15 @@ func parseClaimPredicate(spec any) (xdr.ClaimPredicate, error) {
 
 	switch s := spec.(type) {
 	case string:
-		str := strings.ToLower(strings.TrimSpace(s))
-		if str == "unconditional" || str == "" {
+		str := strings.TrimSpace(s)
+		if strings.EqualFold(str, "unconditional") || str == "" {
 			return xdr.ClaimPredicate{Type: xdr.ClaimPredicateTypeClaimPredicateUnconditional}, nil
 		}
-		return xdr.ClaimPredicate{}, fmt.Errorf("%w: unknown claim predicate string %q", ErrInvalidTxSpec, s)
+		pred, err := ParseClaimPredicate(str)
+		if err != nil {
+			return xdr.ClaimPredicate{}, fmt.Errorf("%w: %w", ErrInvalidTxSpec, err)
+		}
+		return pred, nil
 
 	case xdr.ClaimPredicate:
 		return s, nil
