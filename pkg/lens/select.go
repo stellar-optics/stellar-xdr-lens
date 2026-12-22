@@ -18,13 +18,20 @@ import (
 // The error matches ErrNodeNotFound when the payload decodes but has nothing
 // at path.
 func DecodeSelected(payload, typeName, path string) (*Value, error) {
+	return DecodeSelectedContext(context.Background(), payload, typeName, path)
+}
+
+// DecodeSelectedContext is DecodeSelected bounded by ctx and honouring any
+// EnrichOptions attached to ctx.
+func DecodeSelectedContext(ctx context.Context, payload, typeName, path string) (*Value, error) {
+	opts := EnrichOptionsFromContext(ctx)
 	if typeName == "" {
-		best, err := detectBest(context.Background(), payload)
+		best, err := detectBest(ctx, payload)
 		if err != nil {
 			return nil, err
 		}
 		if best.value == nil {
-			return selectDecoded(best.t, best.dest, path)
+			return selectDecoded(ctx, opts, best.t, best.dest, path)
 		}
 		node := best.value.Node.QueryPath(path)
 		if node == nil {
@@ -33,6 +40,9 @@ func DecodeSelected(payload, typeName, path string) (*Value, error) {
 		return &Value{Type: best.value.Type, Node: node, Raw: best.value.Raw}, nil
 	}
 
+	if err := interrupted(ctx, "decode"); err != nil {
+		return nil, err
+	}
 	payload = normalizeInput(payload)
 	if payload == "" {
 		return nil, ErrEmptyInput
@@ -47,16 +57,19 @@ func DecodeSelected(payload, typeName, path string) (*Value, error) {
 			if err := unmarshalXDR(raw, dest, t.name); err != nil {
 				return nil, err
 			}
-			return selectDecoded(t, dest, path)
+			return selectDecoded(ctx, opts, t, dest, path)
 		}
 	}
 	return nil, fmt.Errorf("%w: %q (see `lens types` for the supported list)", ErrUnknownType, typeName)
 }
 
 // selectDecoded builds only the part of dest's tree that path selects.
-func selectDecoded(t xdrType, dest any, path string) (*Value, error) {
-	b := treeBuilder{deferred: map[*Node]deferredChildren{}}
+func selectDecoded(ctx context.Context, opts EnrichOptions, t xdrType, dest any, path string) (*Value, error) {
+	b := treeBuilder{c: newCanceller(ctx), opts: opts, deferred: map[*Node]deferredChildren{}}
 	root := b.build("", reflect.ValueOf(dest).Elem(), 0)
+	if err := interrupted(ctx, "decode"); err != nil {
+		return nil, err
+	}
 	if root == nil {
 		return nil, fmt.Errorf("%w: %s produced an empty tree", ErrInvalidXDR, t.name)
 	}
@@ -66,5 +79,8 @@ func selectDecoded(t xdrType, dest any, path string) (*Value, error) {
 		return nil, fmt.Errorf("%w: %q", ErrNodeNotFound, path)
 	}
 	b.complete(node)
+	if err := interrupted(ctx, "decode"); err != nil {
+		return nil, err
+	}
 	return &Value{Type: t.name, Node: node, Raw: dest}, nil
 }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -50,6 +52,7 @@ func newDecodeCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comm
 		accountFilter string
 		opTypeFilter  string
 		envName       string
+		ledgerCloseMs int
 	)
 
 	cmd := &cobra.Command{
@@ -99,6 +102,15 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
   echo "$XDR" | lens decode --depth 3`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if ledgerCloseMs < 0 {
+				return fmt.Errorf("%w: --ledger-close-ms must be non-negative, got %d", lens.ErrInvalidArgument, ledgerCloseMs)
+			}
+			decodeCtx := context.Background()
+			if ledgerCloseMs > 0 {
+				decodeCtx = lens.WithEnrichOptions(decodeCtx, lens.EnrichOptions{
+					LedgerCloseInterval: time.Duration(ledgerCloseMs) * time.Millisecond,
+				})
+			}
 			arg, err := payloadArg(cmd, args, g.file, envName)
 			if err != nil {
 				return err
@@ -136,7 +148,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 			}
 
 			if stream {
-				return runStream(stdout, g, arg, stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, dirSink)
+				return runStream(decodeCtx, stdout, g, arg, stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, dirSink)
 			}
 
 			if isMulti && outputDir == "" {
@@ -222,12 +234,12 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				var value *lens.Value
 				var err error
 				if selectPath != "" && !inspectWASM {
-					value, err = lens.DecodeSelected(payload, typeName, selectPath)
+					value, err = lens.DecodeSelectedContext(decodeCtx, payload, typeName, selectPath)
 					if errors.Is(err, lens.ErrNodeNotFound) {
 						return "", fmt.Errorf("path %q not found in decoded tree", selectPath)
 					}
 				} else {
-					value, err = decodeValue(payload, typeName)
+					value, err = decodeValueContext(decodeCtx, payload, typeName)
 				}
 				if err != nil {
 					if inspectWASM {
@@ -485,6 +497,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 		"read the XDR payload from this environment variable")
 	cmd.Flags().StringVar(&accountFilter, "account", "", "filter tree to only show nodes involving this account strkey (G...)")
 	cmd.Flags().StringVar(&opTypeFilter, "op-type", "", "filter operations by type (e.g., payment, invoke_host_function)")
+	cmd.Flags().IntVar(&ledgerCloseMs, "ledger-close-ms", 0, "target ledger close interval in milliseconds for TTL and archival duration notes (0 uses SCP timing if present, else 5000)")
 
 	return cmd
 }
@@ -730,7 +743,7 @@ func runBatchDecode(stdout io.Writer, pattern string, dirSink *DirectoryOutputSi
 	return nil
 }
 
-func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, typeName string, asJSON, compactOut, annotate bool, maxDepth int, showTypes, canonical bool, dirSink *DirectoryOutputSink) error {
+func runStream(ctx context.Context, stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, typeName string, asJSON, compactOut, annotate bool, maxDepth int, showTypes, canonical bool, dirSink *DirectoryOutputSink) error {
 	var r io.Reader
 	if g.file != "" {
 		f, err := os.Open(g.file)
@@ -775,7 +788,7 @@ func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, ty
 		}
 
 		b64 := base64.StdEncoding.EncodeToString(raw)
-		val, err := decodeValue(b64, typeName)
+		val, err := decodeValueContext(ctx, b64, typeName)
 		if err != nil {
 			return fmt.Errorf("chunk [%d]: %w", idx, err)
 		}
@@ -834,14 +847,20 @@ func looksLikeRawXDR(data []byte) bool {
 
 // decodeValue decodes a payload, honouring an explicit type when given.
 func decodeValue(payload, typeName string) (*lens.Value, error) {
+	return decodeValueContext(context.Background(), payload, typeName)
+}
+
+// decodeValueContext decodes a payload with ctx, honouring EnrichOptions and an
+// explicit type when given.
+func decodeValueContext(ctx context.Context, payload, typeName string) (*lens.Value, error) {
 	if typeName != "" {
-		v, err := lens.DecodeAs(payload, typeName)
+		v, err := lens.DecodeAsContext(ctx, payload, typeName)
 		if err != nil {
 			return nil, err
 		}
 		return v, nil
 	}
-	v, err := lens.Decode(payload)
+	v, err := lens.DecodeContext(ctx, payload)
 	if err != nil {
 		return nil, err
 	}

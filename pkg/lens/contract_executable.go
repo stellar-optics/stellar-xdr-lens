@@ -187,8 +187,8 @@ func decorateContractIdPreimage(n *Node, v any) {
 // union arm) errors inside ScAddress.String and the enrich recover upstream
 // falls back to the generic rendering.
 func externalRefExecutable(ref *xdr.ContractExecutableExternalRef) (string, any, bool) {
-	owner, err := ref.ExecutableOwner.String()
-	if err != nil || owner == "" {
+	owner, ok := ScAddressString(ref.ExecutableOwner)
+	if !ok {
 		return "", nil, false
 	}
 	value := owner

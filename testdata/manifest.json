@@ -539,6 +539,18 @@
       "soroban_auto_restore.env": {
         "type": "TransactionEnvelope",
         "description": "Soroban envelope whose Protocol 23 ArchivedSorobanEntries lists two read-write footprint indices."
+      },
+      "sc_address_muxed": {
+        "type": "ScVal",
+        "description": "Constructed Protocol 23 ScVal carrying an SC_ADDRESS_TYPE_MUXED_ACCOUNT address."
+      },
+      "sc_address_claimable_balance": {
+        "type": "ScVal",
+        "description": "Constructed Protocol 23 ScVal carrying an SC_ADDRESS_TYPE_CLAIMABLE_BALANCE address."
+      },
+      "sc_address_liquidity_pool": {
+        "type": "ScVal",
+        "description": "Constructed Protocol 23 ScVal carrying an SC_ADDRESS_TYPE_LIQUIDITY_POOL address."
       }
     }
   }

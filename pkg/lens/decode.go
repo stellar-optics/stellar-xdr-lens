@@ -461,19 +461,23 @@ func unmarshalXDR(raw []byte, dest any, typeName string) (err error) {
 	return nil
 }
 
-func decodeIntoCancel(c *canceller, t xdrType, raw []byte) (*Value, error) {
+func decodeIntoCancel(ctx context.Context, c *canceller, t xdrType, raw []byte) (*Value, error) {
 	dest := t.new()
 	if err := unmarshalXDR(raw, dest, t.name); err != nil {
 		return nil, err
 	}
-	return valueFromDecoded(t, dest)
+	return valueFromDecodedWithOptions(c, EnrichOptionsFromContext(ctx), t, dest)
 }
 
 // valueFromDecoded turns a freshly decoded SDK value into the neutral Value
 // tree used by formatters and the differ.
 func valueFromDecoded(t xdrType, dest any) (*Value, error) {
+	return valueFromDecodedWithOptions(nil, EnrichOptions{}, t, dest)
+}
+
+func valueFromDecodedWithOptions(c *canceller, opts EnrichOptions, t xdrType, dest any) (*Value, error) {
 	rv := reflect.ValueOf(dest).Elem()
-	node := buildNodeCancel(nil, "", rv, 0)
+	node := buildNodeWithOptions(c, opts, "", rv, 0)
 	if node == nil {
 		return nil, fmt.Errorf("%w: %s produced an empty tree", ErrInvalidXDR, t.name)
 	}
@@ -550,7 +554,7 @@ func DetectContext(ctx context.Context, payload string) ([]Candidate, error) {
 		if err := interrupted(ctx, "detect"); err != nil {
 			return nil, err
 		}
-		v, decErr := decodeIntoCancel(newCanceller(ctx), t, raw)
+		v, decErr := decodeIntoCancel(ctx, newCanceller(ctx), t, raw)
 		if err := interrupted(ctx, "detect"); err != nil {
 			return nil, err
 		}
@@ -637,7 +641,7 @@ func DecodeContext(ctx context.Context, payload string) (*Value, error) {
 	if best.value != nil {
 		return best.value, nil
 	}
-	v, err := valueFromDecoded(best.t, best.dest)
+	v, err := valueFromDecodedWithOptions(newCanceller(ctx), EnrichOptionsFromContext(ctx), best.t, best.dest)
 	if err := interrupted(ctx, "detect"); err != nil {
 		return nil, err
 	}
@@ -712,21 +716,29 @@ func detectBest(ctx context.Context, payload string) (probe, error) {
 	if len(decoded) == 0 {
 		return probe{}, &noMatchError{diagnostic: closest}
 	}
-	return pickWinner(decoded, len(raw))
+	return pickWinnerContext(ctx, decoded, len(raw))
 }
 
 // pickWinner ranks the non-empty candidates detectBest decoded, in registry
 // order, as DetectContext ranks them, and returns the first of the highest
 // scores. It builds trees only when the scores depend on them.
 func pickWinner(decoded []probe, rawLen int) (probe, error) {
+	return pickWinnerContext(context.Background(), decoded, rawLen)
+}
+
+func pickWinnerContext(ctx context.Context, decoded []probe, rawLen int) (probe, error) {
 	if len(decoded) == 1 {
 		return decoded[0], nil
 	}
+	opts := EnrichOptionsFromContext(ctx)
 	best, bestScore := 0, 0
 	for i := range decoded {
 		nodes := 0
 		if rawLen > 8 {
-			v, err := valueFromDecoded(decoded[i].t, decoded[i].dest)
+			v, err := valueFromDecodedWithOptions(newCanceller(ctx), opts, decoded[i].t, decoded[i].dest)
+			if err := interrupted(ctx, "detect"); err != nil {
+				return probe{}, err
+			}
 			if err != nil {
 				return probe{}, err // unreachable: empty trees were skipped
 			}
@@ -763,7 +775,7 @@ func DecodeAsContext(ctx context.Context, payload, typeName string) (*Value, err
 	}
 	for _, t := range registryEntries() {
 		if strings.EqualFold(t.name, typeName) {
-			v, decErr := decodeIntoCancel(newCanceller(ctx), t, raw)
+			v, decErr := decodeIntoCancel(ctx, newCanceller(ctx), t, raw)
 			if err := interrupted(ctx, "decode"); err != nil {
 				return nil, err
 			}
