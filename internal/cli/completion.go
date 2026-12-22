@@ -84,6 +84,9 @@ func staticChoices() map[string]map[string][]string {
 		"asset": {
 			"network": networkFlagValues,
 		},
+		"hash": {
+			"network": networkFlagValues,
+		},
 		"diff": {
 			"format": {"text", "json", "json-patch", "unified", "side-by-side", "stats"},
 			"redact": redactFlagValues,
@@ -109,6 +112,7 @@ func typeFlaggedCommands() map[string][]string {
 		"explore": {"type", "t"},
 		"diff":    {"type", "t"},
 		"encode":  {"type", "t"},
+		"inspect": {"type", "t"},
 	}
 }
 

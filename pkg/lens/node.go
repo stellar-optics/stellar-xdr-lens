@@ -343,6 +343,15 @@ func nodeFor(name string, v any) *Node {
 // differ, explain — operates on Node. Keeping the reflection confined here is
 // deliberate: adding a new output format never requires touching reflect.
 func buildNode(name string, rv reflect.Value, depth int) *Node {
+	return buildNodeCancel(nil, name, rv, depth)
+}
+
+// buildNodeCancel is buildNode with periodic cancellation checks. Once c has
+// stopped the partial tree is meaningless and the caller must discard it.
+func buildNodeCancel(c *canceller, name string, rv reflect.Value, depth int) *Node {
+	if c.stopped() {
+		return nil
+	}
 	if depth > maxDepth {
 		return &Node{Name: name, Kind: KindScalar, Value: "<max depth exceeded>"}
 	}
@@ -385,7 +394,7 @@ func buildNode(name string, rv reflect.Value, depth int) *Node {
 			if f.PkgPath != "" { // unexported
 				continue
 			}
-			child := buildNode(f.Name, rv.Field(i), depth+1)
+			child := buildNodeCancel(c, f.Name, rv.Field(i), depth+1)
 			if child == nil {
 				continue
 			}
@@ -434,7 +443,10 @@ func buildNode(name string, rv reflect.Value, depth int) *Node {
 			n.Children = make([]*Node, 0, rv.Len())
 		}
 		for i := range rv.Len() {
-			child := buildNode("", rv.Index(i), depth+1)
+			if c.stopped() {
+				break
+			}
+			child := buildNodeCancel(c, "", rv.Index(i), depth+1)
 			if child == nil {
 				child = &Node{Kind: KindScalar, Value: nil}
 			}
@@ -457,7 +469,10 @@ func buildNode(name string, rv reflect.Value, depth int) *Node {
 			n.Children = make([]*Node, 0, len(keys))
 		}
 		for _, k := range keys {
-			child := buildNode(fmt.Sprintf("%v", k), rv.MapIndex(k), depth+1)
+			if c.stopped() {
+				break
+			}
+			child := buildNodeCancel(c, fmt.Sprintf("%v", k), rv.MapIndex(k), depth+1)
 			if child == nil {
 				continue
 			}
