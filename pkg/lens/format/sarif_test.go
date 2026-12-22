@@ -242,6 +242,62 @@ func TestSARIFFormatterIsDeterministic(t *testing.T) {
 	}
 }
 
+func TestSARIFFormatterLint(t *testing.T) {
+	t.Parallel()
+
+	issues := []lens.LintIssue{
+		{
+			Rule:     "zero-fee-bid",
+			Severity: lens.LintError,
+			Path:     "V1.Tx.Fee",
+			Line:     1,
+			Message:  "the transaction bids a zero fee",
+			Hint:     "set the fee to at least 100 stroops",
+		},
+		{
+			Rule:     "fee-below-minimum",
+			Severity: lens.LintWarning,
+			Path:     "V1.Tx.Fee",
+			Line:     1,
+			Message:  "fee bid is below the minimum",
+			Hint:     "raise the fee",
+		},
+	}
+
+	var buf bytes.Buffer
+	if err := format.NewSARIFFormatter().FormatLint(&buf, issues, lens.LintRules()); err != nil {
+		t.Fatalf("FormatLint: %v", err)
+	}
+	doc := validateSARIF(t, buf.Bytes())
+	run := doc["runs"].([]any)[0].(map[string]any)
+	results := run["results"].([]any)
+	if len(results) != 2 {
+		t.Fatalf("results = %d, want 2", len(results))
+	}
+	first := results[0].(map[string]any)
+	if first["ruleId"] != "zero-fee-bid" || first["level"] != "error" {
+		t.Errorf("first result = %v, want zero-fee-bid at error", first)
+	}
+	second := results[1].(map[string]any)
+	if second["ruleId"] != "fee-below-minimum" || second["level"] != "warning" {
+		t.Errorf("second result = %v, want fee-below-minimum at warning", second)
+	}
+	props, _ := first["properties"].(map[string]any)
+	if props["path"] != "V1.Tx.Fee" || props["hint"] == "" {
+		t.Errorf("first result properties = %v, want path and hint", props)
+	}
+
+	buf.Reset()
+	if err := format.NewSARIFFormatter().FormatLint(&buf, nil, lens.LintRules()); err != nil {
+		t.Fatalf("FormatLint(empty): %v", err)
+	}
+	empty := validateSARIF(t, buf.Bytes())
+	emptyRun := empty["runs"].([]any)[0].(map[string]any)
+	if results, ok := emptyRun["results"].([]any); !ok || len(results) != 0 {
+		t.Errorf("empty lint SARIF results = %v, want []", emptyRun["results"])
+	}
+}
+
 func TestSARIFFormatterRejectsNilValue(t *testing.T) {
 	t.Parallel()
 

@@ -41,6 +41,8 @@ func init() {
 
 	nodeHooks[reflect.TypeOf(xdr.ConfigSettingEntry{})] = decorateConfigSettingEntry
 	enricherFor[reflect.TypeOf(xdr.ConfigSettingId(0))] = enrichConfigSettingId
+	enricherFor[reflect.TypeOf(xdr.ContractCostType(0))] = enrichContractCostType
+	registerDerivedNodeFields(reflect.TypeOf(xdr.ContractCostParamEntry{}), "CostType")
 }
 
 func contractMaxSizeBytesNote(rv reflect.Value) (string, bool) {
@@ -260,6 +262,233 @@ func decorateConfigSettingEntry(n *Node, raw any) {
 				}
 			}
 		}
+
+	case xdr.ConfigSettingIdConfigSettingContractCostParamsCpuInstructions:
+		decorateContractCostParams(n, "ContractCostParamsCpuInsns", entry.ContractCostParamsCpuInsns, "CPU instructions")
+
+	case xdr.ConfigSettingIdConfigSettingContractCostParamsMemoryBytes:
+		decorateContractCostParams(n, "ContractCostParamsMemBytes", entry.ContractCostParamsMemBytes, "memory bytes")
+	}
+}
+
+// decorateContractCostParams names each cost parameter entry by its position,
+// which the protocol defines as the ContractCostType enum value. The name is
+// added as a derived CostType field so tree, JSON and diff output all show
+// which operation the const/linear terms price.
+func decorateContractCostParams(n *Node, field string, params *xdr.ContractCostParams, kind string) {
+	if params == nil {
+		return
+	}
+	n.Note = fmt.Sprintf("contract cost parameters for %s: %d cost type(s)", kind, len(*params))
+	list := n.Child(field)
+	if list == nil {
+		return
+	}
+	list.Note = fmt.Sprintf("%d entries indexed by ContractCostType", len(*params))
+	for i, child := range list.Children {
+		if i >= len(*params) {
+			break
+		}
+		costType := xdr.ContractCostType(i)
+		child.Children = append(child.Children, &Node{
+			Name:  "CostType",
+			Kind:  KindScalar,
+			Value: contractCostTypeName(costType),
+			Note:  costType.String(),
+		})
+	}
+}
+
+// enrichContractCostType renders a ContractCostType enum as its constant name
+// plus a short human-friendly label, e.g.
+// "ContractCostTypeBls12381Pairing (BLS12-381 pairing)".
+func enrichContractCostType(rv reflect.Value) (string, any, bool) {
+	id, ok := rv.Interface().(xdr.ContractCostType)
+	if !ok {
+		return "", nil, false
+	}
+	return id.String(), contractCostTypeName(id), true
+}
+
+// contractCostTypeName maps every ContractCostType enum value to a short
+// human-readable name, including the Protocol 23 BLS12-381 and BN254 crypto
+// cost types.
+func contractCostTypeName(id xdr.ContractCostType) string {
+	switch id {
+	case xdr.ContractCostTypeWasmInsnExec:
+		return "WASM instruction execution"
+	case xdr.ContractCostTypeMemAlloc:
+		return "memory allocation"
+	case xdr.ContractCostTypeMemCpy:
+		return "memory copy"
+	case xdr.ContractCostTypeMemCmp:
+		return "memory compare"
+	case xdr.ContractCostTypeDispatchHostFunction:
+		return "host function dispatch"
+	case xdr.ContractCostTypeVisitObject:
+		return "host object visit"
+	case xdr.ContractCostTypeValSer:
+		return "value serialization"
+	case xdr.ContractCostTypeValDeser:
+		return "value deserialization"
+	case xdr.ContractCostTypeComputeSha256Hash:
+		return "SHA-256 hash"
+	case xdr.ContractCostTypeComputeEd25519PubKey:
+		return "Ed25519 public key derivation"
+	case xdr.ContractCostTypeVerifyEd25519Sig:
+		return "Ed25519 signature verification"
+	case xdr.ContractCostTypeVmInstantiation:
+		return "WASM VM instantiation"
+	case xdr.ContractCostTypeVmCachedInstantiation:
+		return "cached WASM VM instantiation"
+	case xdr.ContractCostTypeInvokeVmFunction:
+		return "WASM function invocation"
+	case xdr.ContractCostTypeComputeKeccak256Hash:
+		return "Keccak-256 hash"
+	case xdr.ContractCostTypeDecodeEcdsaCurve256Sig:
+		return "ECDSA secp256r1 signature decode"
+	case xdr.ContractCostTypeRecoverEcdsaSecp256k1Key:
+		return "ECDSA secp256k1 key recovery"
+	case xdr.ContractCostTypeInt256AddSub:
+		return "256-bit integer add/subtract"
+	case xdr.ContractCostTypeInt256Mul:
+		return "256-bit integer multiply"
+	case xdr.ContractCostTypeInt256Div:
+		return "256-bit integer divide"
+	case xdr.ContractCostTypeInt256Pow:
+		return "256-bit integer exponentiation"
+	case xdr.ContractCostTypeInt256Shift:
+		return "256-bit integer shift"
+	case xdr.ContractCostTypeChaCha20DrawBytes:
+		return "ChaCha20 byte stream"
+	case xdr.ContractCostTypeParseWasmInstructions:
+		return "WASM parse: instructions"
+	case xdr.ContractCostTypeParseWasmFunctions:
+		return "WASM parse: functions"
+	case xdr.ContractCostTypeParseWasmGlobals:
+		return "WASM parse: globals"
+	case xdr.ContractCostTypeParseWasmTableEntries:
+		return "WASM parse: table entries"
+	case xdr.ContractCostTypeParseWasmTypes:
+		return "WASM parse: types"
+	case xdr.ContractCostTypeParseWasmDataSegments:
+		return "WASM parse: data segments"
+	case xdr.ContractCostTypeParseWasmElemSegments:
+		return "WASM parse: element segments"
+	case xdr.ContractCostTypeParseWasmImports:
+		return "WASM parse: imports"
+	case xdr.ContractCostTypeParseWasmExports:
+		return "WASM parse: exports"
+	case xdr.ContractCostTypeParseWasmDataSegmentBytes:
+		return "WASM parse: data segment bytes"
+	case xdr.ContractCostTypeInstantiateWasmInstructions:
+		return "WASM instantiate: instructions"
+	case xdr.ContractCostTypeInstantiateWasmFunctions:
+		return "WASM instantiate: functions"
+	case xdr.ContractCostTypeInstantiateWasmGlobals:
+		return "WASM instantiate: globals"
+	case xdr.ContractCostTypeInstantiateWasmTableEntries:
+		return "WASM instantiate: table entries"
+	case xdr.ContractCostTypeInstantiateWasmTypes:
+		return "WASM instantiate: types"
+	case xdr.ContractCostTypeInstantiateWasmDataSegments:
+		return "WASM instantiate: data segments"
+	case xdr.ContractCostTypeInstantiateWasmElemSegments:
+		return "WASM instantiate: element segments"
+	case xdr.ContractCostTypeInstantiateWasmImports:
+		return "WASM instantiate: imports"
+	case xdr.ContractCostTypeInstantiateWasmExports:
+		return "WASM instantiate: exports"
+	case xdr.ContractCostTypeInstantiateWasmDataSegmentBytes:
+		return "WASM instantiate: data segment bytes"
+	case xdr.ContractCostTypeSec1DecodePointUncompressed:
+		return "SEC1 uncompressed point decode"
+	case xdr.ContractCostTypeVerifyEcdsaSecp256r1Sig:
+		return "ECDSA secp256r1 signature verification"
+	case xdr.ContractCostTypeBls12381EncodeFp:
+		return "BLS12-381 Fp encoding"
+	case xdr.ContractCostTypeBls12381DecodeFp:
+		return "BLS12-381 Fp decoding"
+	case xdr.ContractCostTypeBls12381G1CheckPointOnCurve:
+		return "BLS12-381 G1 point-on-curve check"
+	case xdr.ContractCostTypeBls12381G1CheckPointInSubgroup:
+		return "BLS12-381 G1 subgroup check"
+	case xdr.ContractCostTypeBls12381G2CheckPointOnCurve:
+		return "BLS12-381 G2 point-on-curve check"
+	case xdr.ContractCostTypeBls12381G2CheckPointInSubgroup:
+		return "BLS12-381 G2 subgroup check"
+	case xdr.ContractCostTypeBls12381G1ProjectiveToAffine:
+		return "BLS12-381 G1 projective-to-affine"
+	case xdr.ContractCostTypeBls12381G2ProjectiveToAffine:
+		return "BLS12-381 G2 projective-to-affine"
+	case xdr.ContractCostTypeBls12381G1Add:
+		return "BLS12-381 G1 addition"
+	case xdr.ContractCostTypeBls12381G1Mul:
+		return "BLS12-381 G1 multiplication"
+	case xdr.ContractCostTypeBls12381G1Msm:
+		return "BLS12-381 G1 multi-scalar multiplication"
+	case xdr.ContractCostTypeBls12381MapFpToG1:
+		return "BLS12-381 map Fp to G1"
+	case xdr.ContractCostTypeBls12381HashToG1:
+		return "BLS12-381 hash to G1"
+	case xdr.ContractCostTypeBls12381G2Add:
+		return "BLS12-381 G2 addition"
+	case xdr.ContractCostTypeBls12381G2Mul:
+		return "BLS12-381 G2 multiplication"
+	case xdr.ContractCostTypeBls12381G2Msm:
+		return "BLS12-381 G2 multi-scalar multiplication"
+	case xdr.ContractCostTypeBls12381MapFp2ToG2:
+		return "BLS12-381 map Fp2 to G2"
+	case xdr.ContractCostTypeBls12381HashToG2:
+		return "BLS12-381 hash to G2"
+	case xdr.ContractCostTypeBls12381Pairing:
+		return "BLS12-381 pairing"
+	case xdr.ContractCostTypeBls12381FrFromU256:
+		return "BLS12-381 scalar from uint256"
+	case xdr.ContractCostTypeBls12381FrToU256:
+		return "BLS12-381 scalar to uint256"
+	case xdr.ContractCostTypeBls12381FrAddSub:
+		return "BLS12-381 scalar add/subtract"
+	case xdr.ContractCostTypeBls12381FrMul:
+		return "BLS12-381 scalar multiply"
+	case xdr.ContractCostTypeBls12381FrPow:
+		return "BLS12-381 scalar exponentiation"
+	case xdr.ContractCostTypeBls12381FrInv:
+		return "BLS12-381 scalar inversion"
+	case xdr.ContractCostTypeBn254EncodeFp:
+		return "BN254 Fp encoding"
+	case xdr.ContractCostTypeBn254DecodeFp:
+		return "BN254 Fp decoding"
+	case xdr.ContractCostTypeBn254G1CheckPointOnCurve:
+		return "BN254 G1 point-on-curve check"
+	case xdr.ContractCostTypeBn254G2CheckPointOnCurve:
+		return "BN254 G2 point-on-curve check"
+	case xdr.ContractCostTypeBn254G2CheckPointInSubgroup:
+		return "BN254 G2 subgroup check"
+	case xdr.ContractCostTypeBn254G1ProjectiveToAffine:
+		return "BN254 G1 projective-to-affine"
+	case xdr.ContractCostTypeBn254G1Add:
+		return "BN254 G1 addition"
+	case xdr.ContractCostTypeBn254G1Mul:
+		return "BN254 G1 multiplication"
+	case xdr.ContractCostTypeBn254Pairing:
+		return "BN254 pairing"
+	case xdr.ContractCostTypeBn254FrFromU256:
+		return "BN254 scalar from uint256"
+	case xdr.ContractCostTypeBn254FrToU256:
+		return "BN254 scalar to uint256"
+	case xdr.ContractCostTypeBn254FrAddSub:
+		return "BN254 scalar add/subtract"
+	case xdr.ContractCostTypeBn254FrMul:
+		return "BN254 scalar multiply"
+	case xdr.ContractCostTypeBn254FrPow:
+		return "BN254 scalar exponentiation"
+	case xdr.ContractCostTypeBn254FrInv:
+		return "BN254 scalar inversion"
+	case xdr.ContractCostTypeBn254G1Msm:
+		return "BN254 G1 multi-scalar multiplication"
+	default:
+		return fmt.Sprintf("unknown(%d)", int32(id))
 	}
 }
 

@@ -531,6 +531,14 @@
       "parallel_txs_component": {
         "type": "ParallelTxsComponent",
         "description": "Constructed SDK fixture for parallel txs component."
+      },
+      "tx_lint_issues.env": {
+        "type": "TransactionEnvelope",
+        "description": "Zero-fee, unsigned envelope used by lint --json and --format sarif smoke tests."
+      },
+      "soroban_auto_restore.env": {
+        "type": "TransactionEnvelope",
+        "description": "Soroban envelope whose Protocol 23 ArchivedSorobanEntries lists two read-write footprint indices."
       }
     }
   }

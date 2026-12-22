@@ -95,6 +95,20 @@ func (f *SummaryFormatter) Format(w io.Writer, s *lens.Summary) error {
 		f.field(&b, "Precondition", pc)
 	}
 
+	// Protocol 23 automatic restoration of archived footprint entries.
+	if len(s.AutoRestoredEntries) > 0 {
+		fmt.Fprintf(&b, "\n%sAutomatic restorations (%d)%s\n", p.Key, len(s.AutoRestoredEntries), p.Reset)
+		for _, entry := range s.AutoRestoredEntries {
+			fmt.Fprintf(&b, "  %s[%d]%s %s\n", p.Dim, entry.FootprintIndex, p.Reset, entry.Key)
+			if entry.Path != "" {
+				fmt.Fprintf(&b, "      %spath: %s%s\n", p.Dim, entry.Path, p.Reset)
+			}
+		}
+		if s.AutoRestoreCostNote != "" {
+			f.field(&b, "Restore cost", s.AutoRestoreCostNote)
+		}
+	}
+
 	// Operations.
 	if len(s.Operations) > 0 {
 		fmt.Fprintf(&b, "\n%sOperations (%d)%s\n", p.Key, len(s.Operations), p.Reset)
