@@ -105,21 +105,104 @@ func AttachDiagnosticEvents(s *Summary, events []xdr.DiagnosticEvent) {
 
 // Explain summarises a single decoded value.
 //
-// It accepts a TransactionEnvelope or a TransactionResult. For any other type
-// it returns an error, since a general-purpose "exexplanation" of an arbitrary
-// XDR struct would be no better than the decoded tree.
+// It accepts a TransactionEnvelope or a TransactionResult, and the compound
+// history types that carry a result: TransactionResultPair,
+// TransactionResultMeta and TransactionHistoryResultEntry. Compound values
+// are unwrapped automatically, so operators can feed history-archive and
+// Horizon payloads straight in. For any other type it returns an error, since
+// a general-purpose explanation of an arbitrary XDR struct would be no better
+// than the decoded tree.
 func Explain(v *Value) (*Summary, error) {
 	if v == nil {
 		return nil, fmt.Errorf("%w: nil value", ErrInvalidArgument)
 	}
 	switch raw := v.Raw.(type) {
 	case *xdr.TransactionEnvelope:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil TransactionEnvelope", ErrInvalidArgument)
+		}
 		return explainEnvelope(raw, nil)
 	case *xdr.TransactionResult:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil TransactionResult", ErrInvalidArgument)
+		}
 		return explainResult(raw)
+	case *xdr.TransactionResultPair:
+		res, ok := transactionResultOf(v)
+		if !ok {
+			return nil, fmt.Errorf("%w: TransactionResultPair carries no result", ErrInvalidArgument)
+		}
+		return explainResult(res)
+	case *xdr.TransactionResultMeta:
+		res, ok := transactionResultOf(v)
+		if !ok {
+			return nil, fmt.Errorf("%w: TransactionResultMeta carries no result", ErrInvalidArgument)
+		}
+		return explainResult(res)
+	case *xdr.TransactionHistoryResultEntry:
+		if raw == nil || len(raw.TxResultSet.Results) == 0 {
+			return nil, fmt.Errorf("%w: TransactionHistoryResultEntry contains no transaction results", ErrInvalidArgument)
+		}
+		res, ok := transactionResultOf(v)
+		if !ok {
+			return nil, fmt.Errorf("%w: TransactionHistoryResultEntry carries no result", ErrInvalidArgument)
+		}
+		return explainResult(res)
 	default:
-		return nil, fmt.Errorf("%w: cannot explain %s; explain supports TransactionEnvelope and TransactionResult", ErrUnsupportedType, v.Type)
+		return nil, fmt.Errorf("%w: cannot explain %s; explain supports TransactionEnvelope, TransactionResult, TransactionResultPair, TransactionResultMeta and TransactionHistoryResultEntry", ErrUnsupportedType, v.Type)
 	}
+}
+
+// transactionResultOf extracts the TransactionResult carried by v. It
+// unwraps the compound types that embed a result: TransactionResultPair,
+// TransactionResultMeta and TransactionHistoryResultEntry. For a history
+// result entry it returns the first result in the set.
+func transactionResultOf(v *Value) (*xdr.TransactionResult, bool) {
+	if v == nil {
+		return nil, false
+	}
+	switch raw := v.Raw.(type) {
+	case *xdr.TransactionResult:
+		if raw == nil {
+			return nil, false
+		}
+		return raw, true
+	case *xdr.TransactionResultPair:
+		if raw == nil {
+			return nil, false
+		}
+		return &raw.Result, true
+	case *xdr.TransactionResultMeta:
+		if raw == nil {
+			return nil, false
+		}
+		return &raw.Result.Result, true
+	case *xdr.TransactionHistoryResultEntry:
+		if raw == nil || len(raw.TxResultSet.Results) == 0 {
+			return nil, false
+		}
+		return &raw.TxResultSet.Results[0].Result, true
+	default:
+		return nil, false
+	}
+}
+
+// ResultValue returns a Value carrying the TransactionResult inside v, or nil
+// when v does not carry one. Compound history values are unwrapped, which lets
+// callers that need a plain TransactionResult (failure isolation, diagnostic
+// event correlation) accept them without special-casing.
+func ResultValue(v *Value) *Value {
+	if v == nil {
+		return nil
+	}
+	if res, ok := v.Raw.(*xdr.TransactionResult); ok && res != nil {
+		return v
+	}
+	res, ok := transactionResultOf(v)
+	if !ok {
+		return nil
+	}
+	return &Value{Type: "TransactionResult", Raw: res}
 }
 
 // ExplainPair summarises an envelope together with its result, attributing
@@ -136,7 +219,7 @@ func ExplainPair(envelope, result *Value) (*Summary, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: first value must be a TransactionEnvelope, got %s", ErrInvalidArgument, envelope.Type)
 	}
-	res, ok := result.Raw.(*xdr.TransactionResult)
+	res, ok := transactionResultOf(result)
 	if !ok {
 		return nil, fmt.Errorf("%w: second value must be a TransactionResult, got %s", ErrInvalidArgument, result.Type)
 	}

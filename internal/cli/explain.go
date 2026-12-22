@@ -243,13 +243,13 @@ lumen buying liabilities behind dest_full.`,
 
 				// If failure isolation requested, print the report
 				if isolate && summary.Outcome != nil {
-					var resVal *lens.Value
 					var envVal *lens.Value
-					if primary.Type == "TransactionResult" {
-						resVal = primary
-					} else {
+					if primary.Type == "TransactionEnvelope" {
 						envVal = primary
-						resVal = resultVal
+					}
+					resVal := resultVal
+					if resVal == nil {
+						resVal = lens.ResultValue(primary)
 					}
 					if resVal != nil {
 						if isolated, err := lens.IsolateFailureFromValue(resVal, envVal); err == nil {
@@ -261,11 +261,9 @@ lumen buying liabilities behind dest_full.`,
 
 				// If meta is supplied and transaction had trapped operations, display trap reason
 				if metaVal != nil && summary.Outcome != nil {
-					var resVal *lens.Value
-					if primary.Type == "TransactionResult" {
-						resVal = primary
-					} else {
-						resVal = resultVal
+					resVal := resultVal
+					if resVal == nil {
+						resVal = lens.ResultValue(primary)
 					}
 					if resVal != nil {
 						if trap, err := lens.CorrelateTrapFromValues(resVal, metaVal); err == nil && trap.Trapped {

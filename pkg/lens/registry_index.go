@@ -227,6 +227,8 @@ var typeDocs = map[string]typeDoc{
 		"The result of applying a transaction, including each operation's result."},
 	"TransactionResultPair": {CategoryTransaction,
 		"A transaction hash paired with its result, as stored in a result set."},
+	"TransactionResultMeta": {CategoryTransaction,
+		"A transaction result paired with the ledger-entry changes and metadata produced by applying it."},
 	"TransactionSet": {CategoryHistory,
 		"The legacy v0 transaction set: the previous ledger hash and a flat list of envelopes."},
 	"TransactionSetV1": {CategoryHistory,
