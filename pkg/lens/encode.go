@@ -1075,7 +1075,11 @@ func enumNamesBetween(t reflect.Type, lo, hi int64) []enumEntry {
 				continue
 			}
 		}
-		name := safeString(rv.Interface().(fmt.Stringer))
+		stringer, ok := rv.Interface().(fmt.Stringer)
+		if !ok {
+			continue
+		}
+		name := safeString(stringer)
 		if name == "" {
 			continue
 		}
