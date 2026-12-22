@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,13 +12,93 @@ import (
 	"testing"
 )
 
-func repoRoot(t *testing.T) string {
-	t.Helper()
+// sharedLensBinary is built once in TestMain and reused by every E2E test.
+// Tests may run in parallel because the executable is read-only after build.
+var sharedLensBinary string
+
+func TestMain(m *testing.M) {
+	code, err := runE2ESuite(m)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "e2e setup:", err)
+		os.Exit(1)
+	}
+	os.Exit(code)
+}
+
+func runE2ESuite(m *testing.M) (int, error) {
+	root, err := repoRootPath()
+	if err != nil {
+		return 0, err
+	}
+	bin, cleanup, err := prepareLensBinary(root, os.Getenv("LENS_E2E_BINARY"))
+	if err != nil {
+		return 0, err
+	}
+	defer cleanup()
+	sharedLensBinary = bin
+	return m.Run(), nil
+}
+
+func repoRootPath() (string, error) {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
-		t.Fatal("runtime.Caller failed")
+		return "", fmt.Errorf("runtime.Caller failed")
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..")), nil
+}
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	root, err := repoRootPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
+// prepareLensBinary returns the executable for the E2E suite. When override
+// (LENS_E2E_BINARY) is set it is used as-is and no build runs. Otherwise the
+// binary is built once into a temporary directory; cleanup removes it.
+func prepareLensBinary(root, override string) (string, func(), error) {
+	if override != "" {
+		abs, err := filepath.Abs(override)
+		if err != nil {
+			return "", nil, fmt.Errorf("resolving LENS_E2E_BINARY: %w", err)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return "", nil, fmt.Errorf("LENS_E2E_BINARY %s: %w", abs, err)
+		}
+		if info.IsDir() {
+			return "", nil, fmt.Errorf("LENS_E2E_BINARY %s is a directory", abs)
+		}
+		return abs, func() {}, nil
+	}
+
+	dir, err := os.MkdirTemp("", "lens-e2e-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("creating temporary directory: %w", err)
+	}
+	bin := filepath.Join(dir, "lens"+exeSuffix())
+	args := []string{"build"}
+	if e2eRaceEnabled {
+		args = append(args, "-race")
+	}
+	args = append(args, "-o", bin, "./cmd/lens")
+	cmd := exec.Command("go", args...)
+	cmd.Dir = root
+	if output, err := cmd.CombinedOutput(); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", nil, fmt.Errorf("building lens binary: %w\n%s", err, output)
+	}
+	return bin, func() { _ = os.RemoveAll(dir) }, nil
 }
 
 func fixturePath(t *testing.T, name string) string {
@@ -36,17 +117,36 @@ func fixtureValue(t *testing.T, name string) string {
 
 func lensBinary(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "lens")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
+	if sharedLensBinary == "" {
+		t.Fatal("shared lens binary was not built; TestMain must run first")
 	}
-	cmd := exec.Command("go", "build", "-o", bin, "./cmd/lens")
-	cmd.Dir = repoRoot(t)
-	output, err := cmd.CombinedOutput()
+	return sharedLensBinary
+}
+
+func TestSharedLensBinaryIsReused(t *testing.T) {
+	first := lensBinary(t)
+	second := lensBinary(t)
+	if first != second {
+		t.Fatalf("lensBinary returned different paths: %q and %q", first, second)
+	}
+	if _, err := os.Stat(first); err != nil {
+		t.Fatalf("shared lens binary %s is not accessible: %v", first, err)
+	}
+}
+
+func TestPrepareLensBinaryHonoursOverride(t *testing.T) {
+	exe, err := os.Executable()
 	if err != nil {
-		t.Fatalf("building lens binary: %v\n%s", err, output)
+		t.Fatalf("os.Executable: %v", err)
 	}
-	return bin
+	bin, cleanup, err := prepareLensBinary("", exe)
+	if err != nil {
+		t.Fatalf("prepareLensBinary with override: %v", err)
+	}
+	defer cleanup()
+	if bin != exe {
+		t.Fatalf("prepareLensBinary with override = %q, want %q", bin, exe)
+	}
 }
 
 func runLens(t *testing.T, env []string, args ...string) (string, string, error) {
