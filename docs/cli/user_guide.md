@@ -14,6 +14,8 @@ This guide provides an end-to-end walkthrough of every command, practical Unix p
   - [`lens diff`](#lens-diff)
   - [`lens meta-diff`](#lens-meta-diff)
   - [`lens explain`](#lens-explain)
+  - [`lens inspect`](#lens-inspect)
+  - [`lens hash`](#lens-hash)
   - [`lens explore` (TUI)](#lens-explore-tui)
   - [`lens types`](#lens-types)
   - [Secondary Subcommands](#secondary-subcommands)
@@ -195,6 +197,32 @@ GCS2...LK29                                             native  0.0000000       
 ```console
 $ lens meta-diff --json meta.xdr | jq '.changes[] | select(.asset == "native")'
 ```
+
+---
+
+### `lens inspect`
+
+Print one line of metrics per record of a payload or stream (newline-separated base64 or framed binary): index, type, bytes, transaction, operation and failed counts, fee charged and Soroban instructions.
+
+```bash
+$ lens inspect --file testdata/ledger_close_meta_batch.txt
+$ lens inspect --json --total --file records.xdr | jq .
+```
+
+`--type` forces the record type, `--json` emits NDJSON, and `--total` appends an aggregate line (its `index` is the record count).
+
+---
+
+### `lens hash`
+
+Compute a transaction hash or ledger header hash offline.
+
+```bash
+$ lens hash --file testdata/tx_success.env.txt --network testnet
+$ lens hash --file testdata/ledger_header_history.txt --json
+```
+
+Transactions require `--network` (`mainnet`, `testnet`, `futurenet` or a passphrase). For fee bumps `--json` also reports `innerHash`.
 
 ---
 

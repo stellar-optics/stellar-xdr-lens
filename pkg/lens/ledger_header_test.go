@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	ledgerHeaderHashNote = "08090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627"
+	ledgerHeaderHashNote = "da85a129af7c320fbd04bf3674e76d2fddcc39c3438b9ee568a110ebecb8443c"
 	previousHashNote     = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
 	closeTimeNote        = "2026-09-21T14:13:20Z"
 )

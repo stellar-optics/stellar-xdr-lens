@@ -176,6 +176,19 @@ jobs:
           ./lens asset --file testdata/asset_usdc.txt \
             | grep -q "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"
 
+      - name: hash prints a transaction hash
+        run: ./lens hash --network testnet --file testdata/tx_success.env.txt | grep -Eq '^[0-9a-f]{64}$'
+
+      - name: inspect --json emits valid NDJSON
+        run: ./lens inspect --json --file testdata/ledger_close_meta_batch.txt | jq -e '.type'
+
+      - name: no placeholder API files
+        run: |
+          if grep -rnE 'ScoreRate|StatusTag' --include='*.go' .; then
+            echo "::error::placeholder Evaluate*/ScoreRate code is not allowed"
+            exit 1
+          fi
+
       - name: types --json is a machine-readable index
         run: ./lens types --json | jq -e '.[] | select(.name == "Hello" and .category == "overlay")'
 

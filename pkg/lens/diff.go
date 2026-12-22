@@ -2,6 +2,7 @@ package lens
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -172,6 +173,9 @@ type DiffOptions struct {
 	// differ only in those fields compare equal. The zero value redacts
 	// nothing and preserves the historical behavior. See diff_redact.go.
 	Redaction RedactionPolicy
+
+	// cancel is set by DiffWithOptionsContext.
+	cancel *canceller
 }
 
 // nodeHashCache memoizes SHA-256 digests of Node subtrees. A digest is built
@@ -242,6 +246,29 @@ func Diff(left, right *Value) (*DiffResult, error) {
 // DiffWithOptions structurally compares two values using the supplied options.
 // The default Diff function remains positional for ordered XDR sequences.
 func DiffWithOptions(left, right *Value, options DiffOptions) (*DiffResult, error) {
+	return DiffWithOptionsContext(context.Background(), left, right, options)
+}
+
+// DiffContext is Diff bounded by ctx.
+func DiffContext(ctx context.Context, left, right *Value) (*DiffResult, error) {
+	return DiffWithOptionsContext(ctx, left, right, DiffOptions{})
+}
+
+// DiffWithOptionsContext is DiffWithOptions bounded by ctx, which is checked
+// throughout the walk and inside list alignment.
+func DiffWithOptionsContext(ctx context.Context, left, right *Value, options DiffOptions) (*DiffResult, error) {
+	if err := interrupted(ctx, "diff"); err != nil {
+		return nil, err
+	}
+	options.cancel = newCanceller(ctx)
+	res, err := diffValues(left, right, options)
+	if ctxErr := interrupted(ctx, "diff"); ctxErr != nil {
+		return nil, ctxErr
+	}
+	return res, err
+}
+
+func diffValues(left, right *Value, options DiffOptions) (*DiffResult, error) {
 	if left == nil || right == nil {
 		return nil, fmt.Errorf("%w: diff requires two decoded values", ErrInvalidArgument)
 	}
@@ -313,6 +340,9 @@ func DiffWithOptions(left, right *Value, options DiffOptions) (*DiffResult, erro
 
 // diffNodesWithOptions walks two subtrees in parallel, appending changes as it goes.
 func diffNodesWithOptions(a, b *Node, path string, out *[]Change, options DiffOptions) {
+	if options.cancel.stopped() {
+		return
+	}
 	// Check if this path is masked - if so, skip comparison entirely.
 	if options.Mask != nil && !options.Mask.Empty() && options.Mask.Matches(path) {
 		return
@@ -1048,10 +1078,16 @@ func diffAlignedLists(left, right []*Node, path string, out *[]Change, options D
 	cache := newNodeHashCache()
 	leftDigests := make([][sha256.Size]byte, len(left))
 	for i := range left {
+		if options.cancel.stopped() {
+			return
+		}
 		leftDigests[i] = cache.hash(left[i])
 	}
 	rightDigests := make([][sha256.Size]byte, len(right))
 	for j := range right {
+		if options.cancel.stopped() {
+			return
+		}
 		rightDigests[j] = cache.hash(right[j])
 	}
 	equal := func(i, j int) bool {
@@ -1064,10 +1100,16 @@ func diffAlignedLists(left, right []*Node, path string, out *[]Change, options D
 	rows, columns := len(left)+1, len(right)+1
 	lcs := make([][]int, rows)
 	for i := range rows {
+		if options.cancel.stopped() {
+			return
+		}
 		lcs[i] = make([]int, columns)
 	}
 	for i := len(left) - 1; i >= 0; i-- {
 		for j := len(right) - 1; j >= 0; j-- {
+			if options.cancel.stopped() {
+				return
+			}
 			if equal(i, j) {
 				lcs[i][j] = 1 + lcs[i+1][j+1]
 			} else if lcs[i+1][j] > lcs[i][j+1] {
@@ -1538,6 +1580,9 @@ func diffOperationLists(a, b *Node, path string, out *[]Change, options DiffOpti
 			continue
 		}
 		for j := 0; j < len(rightOps); j++ {
+			if options.cancel.stopped() {
+				return
+			}
 			if matchedRight[j] {
 				continue
 			}
@@ -1757,6 +1802,9 @@ func diffEventLists(a, b *Node, path string, out *[]Change, options DiffOptions)
 	// Pass 1: exact match on contract ID and full topic signature.
 	for i := range leftEvents {
 		for j := range rightEvents {
+			if options.cancel.stopped() {
+				return
+			}
 			if matchedRight[j] {
 				continue
 			}
@@ -1776,6 +1824,9 @@ func diffEventLists(a, b *Node, path string, out *[]Change, options DiffOptions)
 			continue
 		}
 		for j := range rightEvents {
+			if options.cancel.stopped() {
+				return
+			}
 			if matchedRight[j] {
 				continue
 			}
