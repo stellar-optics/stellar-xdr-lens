@@ -680,3 +680,22 @@ func TestDiffReadsOperandsFromStdinAndAtPath(t *testing.T) {
 		t.Error("missing @path: error = nil")
 	}
 }
+
+func TestDiffMarkdownFlagAndFormat(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"diff", "--markdown", fixturePath("tx_soroban.res"), fixturePath("tx_failed.res")},
+		{"diff", "--format", "markdown", fixturePath("tx_soroban.res"), fixturePath("tx_failed.res")},
+	} {
+		stdout, _, err := run(t, "", args...)
+		if err != nil {
+			t.Fatalf("%v: error = %v", args, err)
+		}
+		for _, want := range []string{"<details>", "<summary>", "| Path | Change | Before | After |", "</details>"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("%v: output missing %q:\n%s", args, want, stdout)
+			}
+		}
+	}
+}

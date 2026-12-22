@@ -1,0 +1,12 @@
+<details>
+<summary>1 changed, 1 added, 1 removed</summary>
+
+| Path | Change | Before | After |
+| --- | --- | --- | --- |
+| `V1.Tx.Fee` | modified | `100.0000000` | `200.0000000` |
+| `V1.Tx.Operations[0].Body.PaymentOp.Destination` | added |  | `GAAA` |
+| `V1.Tx.Memo.Text` | removed | `a\|b<br>c` |  |
+
+> warning: threshold below medium
+
+</details>

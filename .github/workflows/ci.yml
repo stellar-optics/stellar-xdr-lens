@@ -158,3 +158,12 @@ jobs:
 
       - name: types --json is a machine-readable index
         run: ./lens types --json | jq -e '.[] | select(.name == "Hello" and .category == "overlay")'
+
+      - name: version --json reports build information
+        run: |
+          ./lens version --json | jq -e '
+            (.version | length > 0) and
+            (.commit | length > 0) and
+            (.date | length > 0) and
+            (.go_version | startswith("go"))
+          '

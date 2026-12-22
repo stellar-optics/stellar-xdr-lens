@@ -582,8 +582,31 @@ func TestVersionCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
-	if strings.TrimSpace(stdout) == "" {
-		t.Error("version printed nothing")
+	for _, want := range []string{"lens ", "commit: ", "built: ", "go: go"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("version output missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestVersionJSON(t *testing.T) {
+	t.Parallel()
+
+	stdout, _, err := run(t, "", "version", "--json")
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	var got struct {
+		Version   string `json:"version"`
+		Commit    string `json:"commit"`
+		Date      string `json:"date"`
+		GoVersion string `json:"go_version"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("version --json is not valid JSON: %v\n%s", err, stdout)
+	}
+	if got.Version == "" || got.Commit == "" || got.Date == "" || !strings.HasPrefix(got.GoVersion, "go") {
+		t.Errorf("version --json has incomplete build information: %+v", got)
 	}
 }
 

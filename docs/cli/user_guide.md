@@ -345,9 +345,23 @@ $ source <(lens completion zsh)
 ```
 
 #### `lens version`
-Displays semantic version and Git build metadata.
+Displays the version, commit, build date, and Go version. Values not stamped at
+build time are read from the module build info, with `unknown` as the fallback.
 ```console
 $ lens version
+lens v0.2.0
+commit: 1a2b3c4d5e6f
+built: 2026-12-22T10:00:00Z
+go: go1.25.0
+
+# Machine-readable output for scripts and CI
+$ lens version --json
+{
+  "version": "v0.2.0",
+  "commit": "1a2b3c4d5e6f",
+  "date": "2026-12-22T10:00:00Z",
+  "go_version": "go1.25.0"
+}
 ```
 
 ---
