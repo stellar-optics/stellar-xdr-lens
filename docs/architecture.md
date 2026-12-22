@@ -215,7 +215,7 @@ Comparing XDR structures often involves equivalent binary payloads (such as tran
 
 ### Numeric delta threshold filter (`--diff-threshold`)
 
-When diffing ledger headers, transactions, or state trees, minor differences in timestamps, base fees, or sequence counters can clutter output when only major state changes are of interest. The `--diff-threshold <value>` flag (and `DiffOptions.Threshold` / `DiffOptions.DiffThreshold`) instructs the differ to suppress scalar numeric differences where the absolute difference $|left - right| \le \text{threshold}$.
+When diffing ledger headers, transactions, or state trees, minor differences in timestamps, base fees, or sequence counters can clutter output when only major state changes are of interest. The `--diff-threshold <value>` flag (and `DiffOptions.Threshold`; `DiffOptions.DiffThreshold` remains as a deprecated alias) instructs the differ to suppress scalar numeric differences where the absolute difference $|left - right| \le \text{threshold}$.
 
 ### Operation permutation detection
 

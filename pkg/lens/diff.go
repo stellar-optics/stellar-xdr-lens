@@ -164,6 +164,8 @@ type DiffOptions struct {
 	// Threshold ignores scalar numeric differences below or equal to the given delta.
 	Threshold float64
 	// DiffThreshold is an alias for Threshold.
+	//
+	// Deprecated: Use Threshold instead.
 	DiffThreshold float64
 	// Redaction normalizes dynamic cryptographic values — hashes, signatures
 	// and derived identifiers — before the walk, so that two values which
@@ -500,20 +502,50 @@ func extractMemoArm(n *Node) (string, any) {
 		return "None", nil
 	}
 	for _, child := range n.Children {
-		if child.Kind != KindScalar {
-			continue
-		}
-		// Memo arms: Type (enum), Text, Id, Hash, Return, HashX
+		// MemoHash and MemoReturn are byte sequences, so buildNode renders
+		// them as KindBytes instead of KindScalar. Accept both kinds for
+		// the hash arms and extract their hex string value.
 		switch child.Name {
 		case "Type":
 			continue // We'll determine type from which value arm is present
-		case "Text", "Id", "Hash", "Return", "HashX":
+		case "Text", "Id", "HashX":
+			if child.Kind != KindScalar {
+				continue
+			}
 			if child.Value != nil {
 				return child.Name, child.Value
+			}
+		case "Hash":
+			if child.Kind != KindScalar && child.Kind != KindBytes {
+				continue
+			}
+			if value, ok := memoArmValue(child); ok {
+				return "Hash", value
+			}
+		case "Return", "RetHash":
+			if child.Kind != KindScalar && child.Kind != KindBytes {
+				continue
+			}
+			if value, ok := memoArmValue(child); ok {
+				return "Return", value
 			}
 		}
 	}
 	return "None", nil
+}
+
+// memoArmValue returns the value of a memo arm node. KindBytes nodes carry
+// hex strings, but raw byte slices are normalized to hex as well.
+func memoArmValue(child *Node) (any, bool) {
+	if child.Value == nil {
+		return nil, false
+	}
+	if child.Kind == KindBytes {
+		if raw, ok := child.Value.([]byte); ok {
+			return hex.EncodeToString(raw), true
+		}
+	}
+	return child.Value, true
 }
 
 // memoValuesEquivalent checks if two memo arms represent semantically equivalent values.
@@ -692,15 +724,10 @@ func hasLedgerEntryData(n *Node) bool {
 	}
 	for _, child := range n.Children {
 		if child.Name == "Data" && child.Kind == KindStruct {
-			// Check if Data has a non-None type (i.e., not empty/void)
+			// All LedgerEntryType values indicate valid data; only an
+			// empty type field means the entry has no Data payload.
 			for _, dc := range child.Children {
 				if dc.Name == "Type" && dc.Value != nil {
-					typeStr := fmt.Sprintf("%v", dc.Value)
-					if typeStr != "LedgerEntryTypeAccount" && typeStr != "" {
-						// Actually, even Account is valid data. Just check it's not empty.
-						return true
-					}
-					// All LedgerEntryType values indicate valid data
 					return true
 				}
 			}
@@ -1475,6 +1502,15 @@ func operationCollectionName(path string, a, b *Node) string {
 func diffOperationLists(a, b *Node, path string, out *[]Change, options DiffOptions) {
 	leftOps := a.Children
 	rightOps := b.Children
+
+	// Pass 2 compares every unmatched pair, so its cost is proportional to
+	// len(leftOps) * len(rightOps). Bound that product the same way
+	// diffListsWithOptions bounds its alignment table, and fall back to
+	// positional comparison for oversized untrusted operation lists.
+	if len(leftOps) > 0 && len(rightOps) > maxAlignmentCells/len(leftOps) {
+		diffListsWithOptions(a, b, path, out, options)
+		return
+	}
 
 	matchedLeft := make([]bool, len(leftOps))
 	matchedRight := make([]bool, len(rightOps))

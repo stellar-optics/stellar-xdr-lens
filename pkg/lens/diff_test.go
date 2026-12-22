@@ -764,7 +764,7 @@ func TestDiffNumericThreshold(t *testing.T) {
 		left := mkVal("Fee", uint32(100))
 		right := mkVal("Fee", uint32(105))
 
-		res, err := lens.DiffWithOptions(left, right, lens.DiffOptions{DiffThreshold: 10})
+		res, err := lens.DiffWithOptions(left, right, lens.DiffOptions{DiffThreshold: 10}) //nolint:staticcheck // verifying the deprecated alias still works
 		if err != nil {
 			t.Fatalf("DiffWithOptions() error = %v", err)
 		}
