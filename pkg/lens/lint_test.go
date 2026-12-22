@@ -291,7 +291,7 @@ func TestLintZeroFeeBidSorobanHint(t *testing.T) {
 func TestLintFeeBumpMinimum(t *testing.T) {
 	t.Parallel()
 
-	underpaid := lens.LintEnvelope(lintFeeBumpEnvelope(400, 500, []xdr.Operation{lintBumpOp()}))
+	underpaid := lens.LintEnvelope(lintFeeBumpEnvelope(500, 500, []xdr.Operation{lintBumpOp()}))
 	issue := findLintIssue(underpaid, "fee-bump-fee-too-low")
 	if issue == nil {
 		t.Fatalf("missing fee-bump-fee-too-low; issues were %v", underpaid)
@@ -300,7 +300,7 @@ func TestLintFeeBumpMinimum(t *testing.T) {
 		t.Errorf("severity = %q, want ERROR", issue.Severity)
 	}
 
-	covered := lens.LintEnvelope(lintFeeBumpEnvelope(500, 500, []xdr.Operation{lintBumpOp()}))
+	covered := lens.LintEnvelope(lintFeeBumpEnvelope(1000, 500, []xdr.Operation{lintBumpOp()}))
 	if issue := findLintIssue(covered, "fee-bump-fee-too-low"); issue != nil {
 		t.Errorf("a covered fee bump was flagged: %v", *issue)
 	}

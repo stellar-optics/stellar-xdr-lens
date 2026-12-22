@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/stellar/go-stellar-sdk/network"
@@ -12,9 +11,6 @@ import (
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 )
 
-// knownNetworks maps the network names accepted by --network to their
-// passphrases. Anything else is treated as a raw passphrase, which is what
-// custom networks need.
 var knownNetworks = map[string]string{
 	"mainnet":   network.PublicNetworkPassphrase,
 	"public":    network.PublicNetworkPassphrase,
@@ -87,19 +83,8 @@ custom network passphrase.`,
 	}
 
 	cmd.Flags().StringVar(&networkName, "network", "mainnet",
-		`which network to derive the contract id for: "mainnet", "testnet", "futurenet", or a passphrase`)
+		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the asset details as JSON")
 
 	return cmd
-}
-
-// resolveNetwork maps a known network name to its passphrase and returns the
-// name back for display. A value that is not a known name is passed through
-// unchanged, on the assumption it is a custom passphrase.
-func resolveNetwork(name string) (passphrase, label string) {
-	trimmed := strings.TrimSpace(name)
-	if pass, ok := knownNetworks[strings.ToLower(trimmed)]; ok {
-		return pass, strings.ToLower(trimmed)
-	}
-	return name, name
 }

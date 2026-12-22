@@ -447,7 +447,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().StringVar(&specPath, "spec", "", "path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
 	cmd.Flags().StringVar(&formatName, "format", "", `output format: "tree", "json", "summary", "txrep", "csv", "html", "mermaid", "junit", "latex", or "dot"`)
 	cmd.Flags().StringVar(&network, "network", "",
-		`network passphrase for txrep formatting, or "public"/"testnet" to link addresses to Stellar Expert`)
+		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
 		"decode as this XDR type instead of detecting it (see `lens types`)")
 	cmd.Flags().IntVar(&maxDepth, "depth", 0, "limit tree depth (0 means unlimited)")
