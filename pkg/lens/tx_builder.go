@@ -126,18 +126,18 @@ func decodeFootprintSpec(items []json.RawMessage, field string) ([]string, error
 		if trimmed[0] == '"' {
 			var str string
 			if err := json.Unmarshal(trimmed, &str); err != nil {
-				return nil, fmt.Errorf("%w: soroban_data %s[%d]: %v", ErrInvalidTxSpec, field, i, err)
+				return nil, fmt.Errorf("%w: soroban_data %s[%d]: %w", ErrInvalidTxSpec, field, i, err)
 			}
 			out = append(out, str)
 			continue
 		}
 		var value any
 		if err := decodeJSONNumberValue(trimmed, &value); err != nil {
-			return nil, fmt.Errorf("%w: soroban_data %s[%d]: %v", ErrInvalidTxSpec, field, i, err)
+			return nil, fmt.Errorf("%w: soroban_data %s[%d]: %w", ErrInvalidTxSpec, field, i, err)
 		}
 		encoded, err := EncodeJSONValue("LedgerKey", value)
 		if err != nil {
-			return nil, fmt.Errorf("%w: soroban_data %s[%d]: %v", ErrInvalidTxSpec, field, i, err)
+			return nil, fmt.Errorf("%w: soroban_data %s[%d]: %w", ErrInvalidTxSpec, field, i, err)
 		}
 		out = append(out, encoded)
 	}
@@ -1436,7 +1436,7 @@ func parseLedgerKeyEntry(entry string) (xdr.LedgerKey, error) {
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		var value any
 		if err := decodeJSONNumberValue([]byte(trimmed), &value); err != nil {
-			return key, fmt.Errorf("%w: %v", ErrInvalidTxSpec, err)
+			return key, fmt.Errorf("%w: %w", ErrInvalidTxSpec, err)
 		}
 		encoded, err := EncodeJSONValue("LedgerKey", value)
 		if err != nil {

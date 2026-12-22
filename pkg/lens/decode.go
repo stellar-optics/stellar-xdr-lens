@@ -451,12 +451,6 @@ func unmarshalXDR(raw []byte, dest any, typeName string) (err error) {
 	return nil
 }
 
-// decodeInto attempts to decode raw as the given registry entry. It returns a
-// Value on success.
-func decodeInto(t xdrType, raw []byte) (*Value, error) {
-	return decodeIntoCancel(nil, t, raw)
-}
-
 func decodeIntoCancel(c *canceller, t xdrType, raw []byte) (*Value, error) {
 	dest := t.new()
 	if err := unmarshalXDR(raw, dest, t.name); err != nil {

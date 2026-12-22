@@ -236,17 +236,6 @@ func resolveNetwork(name string) (passphrase, label string) {
 	}
 }
 
-func networkForExplorer(name string) string {
-	_, label := resolveNetwork(name)
-	if label == "mainnet" {
-		return "mainnet"
-	}
-	if label == "testnet" {
-		return "testnet"
-	}
-	return ""
-}
-
 func newVersionCmd(stdout io.Writer) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
