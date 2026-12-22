@@ -384,4 +384,10 @@ func TestEncodeJSONClaimPredicateIsClassified(t *testing.T) {
 	if !strings.Contains(err.Error(), "ClaimPredicate") && !strings.Contains(err.Error(), "claim predicate") {
 		t.Errorf("error %q does not name the unsupported value", err)
 	}
+	if !strings.Contains(err.Error(), "cannot be mechanically reversed") {
+		t.Errorf("error %q does not explain why reversal is impossible", err)
+	}
+	if !strings.Contains(err.Error(), "JSON transaction builder") || !strings.Contains(err.Error(), "raw XDR") {
+		t.Errorf("error %q does not suggest an alternative", err)
+	}
 }

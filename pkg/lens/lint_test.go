@@ -3,6 +3,7 @@ package lens_test
 import (
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -289,6 +290,42 @@ func TestLintRulesRegistered(t *testing.T) {
 			t.Errorf("rule %q is not registered", want)
 		}
 	}
+}
+
+func TestLintConcurrentRegisterAndLint(t *testing.T) {
+	t.Parallel()
+
+	env := lintEnvelope(100, []xdr.Operation{lintBumpOp()}, xdr.Preconditions{})
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		lens.RegisterLintRule(lens.LintRule{
+			Name:        "concurrent-registration-test",
+			Description: "rule registered while linting runs",
+			Check: func(*xdr.TransactionEnvelope) []lens.LintIssue {
+				return nil
+			},
+		})
+	}()
+
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 100; j++ {
+				lens.LintEnvelope(env)
+				lens.LintRules()
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
 }
 
 func TestLintNilEnvelope(t *testing.T) {

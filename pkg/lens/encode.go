@@ -677,7 +677,7 @@ func encodeSpecialJSON(rv reflect.Value, input any, path string) (bool, error) {
 		return true, nil
 
 	case reflect.TypeOf(xdr.ClaimPredicate{}):
-		return true, fmt.Errorf("%w: %s: claim predicates render as an expression and cannot be encoded from JSON; encode the decoded value instead",
+		return true, fmt.Errorf("%w: %s: ClaimPredicate enrichment produces a human-readable expression that cannot be mechanically reversed; use the JSON transaction builder with explicit predicate structure, or encode using the raw XDR field values",
 			ErrUnsupportedType, displayPath(path))
 	}
 	return false, nil
