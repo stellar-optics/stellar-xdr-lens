@@ -1,6 +1,7 @@
 package lens_test
 
 import (
+	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -768,4 +769,45 @@ func TestOperationResultTrIsInTypeNames(t *testing.T) {
 		}
 	}
 	t.Error("TypeNames() does not include OperationResultTr")
+}
+
+// TestDetectRaw32BytePayloads pins the documented detection rule for bare
+// 32-byte values: a random hash and a raw ed25519 public key are opaque
+// 32-byte strings with no wire-level discriminating field, so both detect as
+// LedgerKeyTtl, the registered type whose wire form is a single Hash field.
+// AccountId and SignerKey carry a 4-byte union discriminant and are 36 bytes,
+// so use --type to decode those explicitly.
+func TestDetectRaw32BytePayloads(t *testing.T) {
+	t.Parallel()
+
+	seed := make([]byte, ed25519.SeedSize)
+	copy(seed, "stellar-xdr-lens-seed")
+	publicKey := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+	cases := []struct {
+		name string
+		raw  [32]byte
+	}{
+		{"random hash", [32]byte{0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc}},
+		{"ed25519 public key", [32]byte(publicKey)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			payload := base64.StdEncoding.EncodeToString(tc.raw[:])
+			cands, err := lens.Detect(payload)
+			if err != nil {
+				t.Fatalf("Detect() error = %v", err)
+			}
+			if len(cands) == 0 || cands[0].Type != "LedgerKeyTtl" {
+				t.Fatalf("top candidate = %+v, want LedgerKeyTtl", cands)
+			}
+			v, err := lens.DecodeAs(payload, "LedgerKeyTtl")
+			if err != nil {
+				t.Fatalf("DecodeAs(LedgerKeyTtl) error = %v", err)
+			}
+			if v.Type != "LedgerKeyTtl" {
+				t.Errorf("Type = %q, want LedgerKeyTtl", v.Type)
+			}
+		})
+	}
 }

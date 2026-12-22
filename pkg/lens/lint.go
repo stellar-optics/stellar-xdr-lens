@@ -107,8 +107,13 @@ var lintRules = []LintRule{
 	},
 	{
 		Name:        "fee-below-minimum",
-		Description: "the fee bid is below base fee times operation count",
+		Description: "the fee bid is below the minimum inclusion fee (base fee times operation count, plus the Soroban resource fee when present)",
 		Check:       lintFeeSufficiency,
+	},
+	{
+		Name:        "resource-fee-exceeds-fee",
+		Description: "the Soroban resource fee is larger than the transaction fee",
+		Check:       lintResourceFeeExceedsFee,
 	},
 	{
 		Name:        "fee-bump-fee-too-low",
@@ -274,6 +279,36 @@ func envelopeFee(env *xdr.TransactionEnvelope) uint64 {
 	}
 }
 
+// sorobanResourceFee returns the Soroban resource fee from a transaction
+// extension. The bool is false for a classic transaction (Ext.V != 1); it is
+// true for a Soroban transaction even when the resource fee is zero. A
+// negative resource fee is invalid, so it is reported as zero rather than
+// wrapping around to a huge uint64.
+func sorobanResourceFee(ext xdr.TransactionExt) (uint64, bool) {
+	if ext.V != 1 || ext.SorobanData == nil {
+		return 0, false
+	}
+	if ext.SorobanData.ResourceFee < 0 {
+		return 0, true
+	}
+	return uint64(ext.SorobanData.ResourceFee), true
+}
+
+// envelopeResourceFee returns the resource fee of the effective (inner for fee
+// bumps) transaction, and whether that transaction is a Soroban transaction.
+func envelopeResourceFee(env *xdr.TransactionEnvelope) (uint64, bool) {
+	switch envelopeArm(env) {
+	case variantV1:
+		return sorobanResourceFee(env.V1.Tx.Ext)
+	case variantV0:
+		return 0, false
+	case variantFeeBump:
+		return sorobanResourceFee(env.FeeBump.Tx.InnerTx.V1.Tx.Ext)
+	default:
+		return 0, false
+	}
+}
+
 func lintZeroFeeBid(env *xdr.TransactionEnvelope) []LintIssue {
 	if envelopeArm(env) == variantInvalid {
 		return nil
@@ -281,29 +316,65 @@ func lintZeroFeeBid(env *xdr.TransactionEnvelope) []LintIssue {
 	if envelopeFee(env) != 0 {
 		return nil
 	}
+	hint := "Stellar Core rejects zero-fee transactions; set the fee to at least the number of operations times the base fee (100 stroops)"
+	if resourceFee, isSoroban := envelopeResourceFee(env); isSoroban && resourceFee > 0 {
+		hint = fmt.Sprintf(
+			"Stellar Core rejects zero-fee transactions; for Soroban the fee must cover the resource fee (%d stroops) plus the number of operations times the base fee (%d stroops each)",
+			resourceFee, DefaultBaseFee,
+		)
+	}
 	return []LintIssue{{
 		Rule:     "zero-fee-bid",
 		Severity: LintError,
 		Path:     feePath(env),
 		Line:     1,
 		Message:  "the transaction bids a zero fee",
-		Hint:     "Stellar Core rejects zero-fee transactions; set the fee to at least the number of operations times the base fee (100 stroops)",
+		Hint:     hint,
 	}}
 }
 
-// lintFeeSufficiency implements issue #325: fee >= op_count * base fee.
+// lintFeeSufficiency implements issue #325: the inclusion fee must be at
+// least op_count * base fee. For a Soroban transaction the envelope fee is
+// inclusion fee + ResourceFee, so the resource fee is removed before the
+// comparison. Classic transactions are compared on the whole fee as before.
 func lintFeeSufficiency(env *xdr.TransactionEnvelope) []LintIssue {
 	if envelopeArm(env) == variantInvalid {
 		return nil
 	}
 	ops := envelopeOperations(env)
 	fee := envelopeFee(env)
+	resourceFee, isSoroban := envelopeResourceFee(env)
 	if fee == 0 {
 		// The zero-fee rule already reports the strongest form of this
-		// finding, so do not duplicate it here.
+		// finding, so do not duplicate it here. For a Soroban envelope with
+		// a resource fee, resource-fee-exceeds-fee reports the split.
+		return nil
+	}
+	if isSoroban && resourceFee > fee {
+		// Reported as an error by lintResourceFeeExceedsFee.
 		return nil
 	}
 	minFee := uint64(len(ops)) * DefaultBaseFee
+	if isSoroban {
+		inclusion := fee - resourceFee
+		if inclusion >= minFee {
+			return nil
+		}
+		return []LintIssue{{
+			Rule:     "fee-below-minimum",
+			Severity: LintWarning,
+			Path:     feePath(env),
+			Line:     1,
+			Message: fmt.Sprintf(
+				"fee %d = resource %d + inclusion %d; inclusion must be >= %d",
+				fee, resourceFee, inclusion, minFee,
+			),
+			Hint: fmt.Sprintf(
+				"set the fee to at least %d stroops (resource fee %d plus %d operation(s) times the %d stroop base fee)",
+				resourceFee+minFee, resourceFee, len(ops), DefaultBaseFee,
+			),
+		}}
+	}
 	if fee >= minFee {
 		return nil
 	}
@@ -317,6 +388,35 @@ func lintFeeSufficiency(env *xdr.TransactionEnvelope) []LintIssue {
 			fee, minFee, len(ops), DefaultBaseFee,
 		),
 		Hint: fmt.Sprintf("set the fee to at least %d stroops (operation count times %d)", minFee, DefaultBaseFee),
+	}}
+}
+
+// lintResourceFeeExceedsFee reports a Soroban transaction whose resource fee
+// is larger than its fee bid, which implies a negative inclusion fee. Stellar
+// Core rejects such a transaction.
+func lintResourceFeeExceedsFee(env *xdr.TransactionEnvelope) []LintIssue {
+	if envelopeArm(env) == variantInvalid {
+		return nil
+	}
+	resourceFee, isSoroban := envelopeResourceFee(env)
+	if !isSoroban {
+		return nil
+	}
+	fee := envelopeFee(env)
+	if resourceFee <= fee {
+		return nil
+	}
+	inclusion := int64(fee) - int64(resourceFee)
+	return []LintIssue{{
+		Rule:     "resource-fee-exceeds-fee",
+		Severity: LintError,
+		Path:     feePath(env),
+		Line:     1,
+		Message: fmt.Sprintf(
+			"fee %d = resource %d + inclusion %d; the Soroban resource fee exceeds the fee bid",
+			fee, resourceFee, inclusion,
+		),
+		Hint: "raise the fee to at least the resource fee plus the base fee for every operation",
 	}}
 }
 
