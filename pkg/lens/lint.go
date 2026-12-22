@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -88,6 +89,9 @@ func HasLintErrors(issues []LintIssue) bool {
 	return false
 }
 
+// lintRulesMu guards lintRules for concurrent registration and linting.
+var lintRulesMu sync.RWMutex
+
 // lintRules is the rule registry. Order defines the tie-break order of
 // findings that share a line, so output stays deterministic.
 var lintRules = []LintRule{
@@ -136,6 +140,8 @@ var lintRules = []LintRule{
 // LintRules returns a copy of the registered rules, for documentation,
 // introspection and tests.
 func LintRules() []LintRule {
+	lintRulesMu.RLock()
+	defer lintRulesMu.RUnlock()
 	rules := make([]LintRule, len(lintRules))
 	copy(rules, lintRules)
 	return rules
@@ -151,6 +157,8 @@ func RegisterLintRule(rule LintRule) {
 	if rule.Check == nil {
 		panic("lens: RegisterLintRule called with a nil Check for " + rule.Name)
 	}
+	lintRulesMu.Lock()
+	defer lintRulesMu.Unlock()
 	for _, existing := range lintRules {
 		if existing.Name == rule.Name {
 			panic("lens: duplicate lint rule " + rule.Name)
@@ -162,8 +170,13 @@ func RegisterLintRule(rule LintRule) {
 // LintEnvelope runs every registered rule against env and returns the findings
 // in deterministic order: by line, then severity, then rule name.
 func LintEnvelope(env *xdr.TransactionEnvelope) []LintIssue {
+	lintRulesMu.RLock()
+	rules := make([]LintRule, len(lintRules))
+	copy(rules, lintRules)
+	lintRulesMu.RUnlock()
+
 	var issues []LintIssue
-	for _, rule := range lintRules {
+	for _, rule := range rules {
 		issues = append(issues, rule.Check(env)...)
 	}
 	sort.SliceStable(issues, func(i, j int) bool {
