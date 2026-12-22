@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -242,6 +243,21 @@ var lintRules = []LintRule{
 		Name:        "redundant-operation",
 		Description: "a path payment converts an asset to itself, or an operation repeats the one before it",
 		Check:       lintRedundantOperations,
+	},
+	{
+		Name:        "duplicate-trustline-limit",
+		Description: "a ChangeTrust operation sets the same trustline to the same limit as an earlier operation in the transaction",
+		Check:       lintDuplicateTrustlineLimit,
+	},
+	{
+		Name:        "timebounds-unbounded",
+		Description: "the transaction has no upper time bound and remains valid indefinitely",
+		Check:       lintTimeBoundsUnbounded,
+	},
+	{
+		Name:        "timebounds-expired",
+		Description: "the transaction's upper time bound is in the past",
+		Check:       lintTimeBoundsExpired,
 	},
 }
 
@@ -1096,4 +1112,97 @@ func selfConvertingPathPayment(op xdr.Operation) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func lintDuplicateTrustlineLimit(env *xdr.TransactionEnvelope) []LintIssue {
+	ops := envelopeOperations(env)
+	type tlKey struct {
+		source string
+		line   string
+	}
+	seen := make(map[tlKey]xdr.Int64)
+	var issues []LintIssue
+	for i, op := range ops {
+		if op.Body.Type != xdr.OperationTypeChangeTrust {
+			continue
+		}
+		ct := op.Body.ChangeTrustOp
+		if ct == nil {
+			continue
+		}
+		lineBytes, err := ct.Line.MarshalBinary()
+		if err != nil {
+			continue
+		}
+		src := ""
+		if op.SourceAccount != nil {
+			src = op.SourceAccount.Address()
+		}
+		key := tlKey{source: src, line: hex.EncodeToString(lineBytes)}
+		if prevLimit, ok := seen[key]; ok && prevLimit == ct.Limit {
+			issues = append(issues, LintIssue{
+				Rule:     "duplicate-trustline-limit",
+				Severity: LintWarning,
+				Path:     fmt.Sprintf("Operations[%d]", i),
+				Line:     i + 1,
+				Message: fmt.Sprintf(
+					"operation %d sets the same ChangeTrust limit (%d) for the same trustline as an earlier operation",
+					i, ct.Limit,
+				),
+				Hint: "remove the redundant ChangeTrust operation",
+			})
+		}
+		seen[key] = ct.Limit
+	}
+	return issues
+}
+
+func lintTimeBoundsUnbounded(env *xdr.TransactionEnvelope) []LintIssue {
+	if envelopeArm(env) == variantInvalid {
+		return nil
+	}
+	tb := env.TimeBounds()
+	if tb == nil {
+		return nil
+	}
+	if uint64(tb.MaxTime) != 0 {
+		return nil
+	}
+	return []LintIssue{{
+		Rule:     "timebounds-unbounded",
+		Severity: LintWarning,
+		Path:     "TimeBounds.MaxTime",
+		Line:     1,
+		Message:  "the time bounds have no upper limit (maxTime is 0), so the transaction never expires",
+		Hint:     "set maxTime to a near-future Unix timestamp so an unsubmitted transaction cannot be replayed later",
+	}}
+}
+
+func lintTimeBoundsExpired(env *xdr.TransactionEnvelope) []LintIssue {
+	if envelopeArm(env) == variantInvalid {
+		return nil
+	}
+	tb := env.TimeBounds()
+	if tb == nil {
+		return nil
+	}
+	maxTime := uint64(tb.MaxTime)
+	if maxTime == 0 {
+		return nil
+	}
+	now := time.Now().Unix()
+	if now < 0 || maxTime >= uint64(now) {
+		return nil
+	}
+	return []LintIssue{{
+		Rule:     "timebounds-expired",
+		Severity: LintError,
+		Path:     "TimeBounds.MaxTime",
+		Line:     1,
+		Message: fmt.Sprintf(
+			"the transaction expired at %s (maxTime %d) and can no longer be included in a ledger",
+			time.Unix(int64(maxTime), 0).UTC().Format(time.RFC3339), maxTime,
+		),
+		Hint: "rebuild the transaction with a maxTime in the future and sign it again",
+	}}
 }
