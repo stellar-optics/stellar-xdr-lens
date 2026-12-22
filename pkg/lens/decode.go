@@ -78,6 +78,7 @@ var registry = []xdrType{
 	{"TransactionResult", func() any { return new(xdr.TransactionResult) }, 95},
 	{"TransactionMeta", func() any { return new(xdr.TransactionMeta) }, 90},
 	{"TransactionResultPair", func() any { return new(xdr.TransactionResultPair) }, 70},
+	{"TransactionResultMeta", func() any { return new(xdr.TransactionResultMeta) }, 71},
 	{"Transaction", func() any { return new(xdr.Transaction) }, 65},
 	{"FeeBumpTransaction", func() any { return new(xdr.FeeBumpTransaction) }, 60},
 	{"TransactionV0", func() any { return new(xdr.TransactionV0) }, 55},
