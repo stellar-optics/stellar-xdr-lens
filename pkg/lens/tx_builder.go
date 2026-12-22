@@ -68,48 +68,57 @@ type SorobanDataSpec struct {
 
 // OperationSpec defines an individual transaction operation.
 type OperationSpec struct {
-	Type            string `json:"type"`
-	SourceAccount   string `json:"source_account,omitempty"`
-	Destination     string `json:"destination,omitempty"`
-	StartingBalance any    `json:"starting_balance,omitempty"`
-	Asset           any    `json:"asset,omitempty"`
-	Line            any    `json:"line,omitempty"`
-	Amount          any    `json:"amount,omitempty"`
-	Price           any    `json:"price,omitempty"`
-	OfferID         any    `json:"offer_id,omitempty"`
-	Selling         any    `json:"selling,omitempty"`
-	Buying          any    `json:"buying,omitempty"`
-	BuyAmount       any    `json:"buy_amount,omitempty"`
-	SendAsset       any    `json:"send_asset,omitempty"`
-	SendMax         any    `json:"send_max,omitempty"`
-	SendAmount      any    `json:"send_amount,omitempty"`
-	DestAsset       any    `json:"dest_asset,omitempty"`
-	DestMin         any    `json:"dest_min,omitempty"`
-	DestAmount      any    `json:"dest_amount,omitempty"`
-	Path            []any  `json:"path,omitempty"`
-	DataName        string `json:"data_name,omitempty"`
-	DataValue       any    `json:"data_value,omitempty"`
-	BumpTo          any    `json:"bump_to,omitempty"`
-	InflationDest   string `json:"inflation_dest,omitempty"`
-	SetFlags        any    `json:"set_flags,omitempty"`
-	ClearFlags      any    `json:"clear_flags,omitempty"`
-	MasterWeight    any    `json:"master_weight,omitempty"`
-	LowThreshold    any    `json:"low_threshold,omitempty"`
-	MedThreshold    any    `json:"med_threshold,omitempty"`
-	HighThreshold   any    `json:"high_threshold,omitempty"`
-	HomeDomain      string `json:"home_domain,omitempty"`
-	Signer          any    `json:"signer,omitempty"`
-	Function        string `json:"function,omitempty"`
-	ContractID      string `json:"contract_id,omitempty"`
-	FunctionName    string `json:"function_name,omitempty"`
-	Args            []any  `json:"args,omitempty"`
-	Wasm            any    `json:"wasm,omitempty"`
-	Limit           any    `json:"limit,omitempty"`
-	Authorize       any    `json:"authorize,omitempty"`
-	Trustor         string `json:"trustor,omitempty"`
-	Auth            []any  `json:"auth,omitempty"`
-	LedgerKey       any    `json:"ledger_key,omitempty"`
-	ExtendTo        any    `json:"extend_to,omitempty"`
+	Type            string         `json:"type"`
+	SourceAccount   string         `json:"source_account,omitempty"`
+	Destination     string         `json:"destination,omitempty"`
+	StartingBalance any            `json:"starting_balance,omitempty"`
+	Asset           any            `json:"asset,omitempty"`
+	Line            any            `json:"line,omitempty"`
+	Amount          any            `json:"amount,omitempty"`
+	Price           any            `json:"price,omitempty"`
+	OfferID         any            `json:"offer_id,omitempty"`
+	Selling         any            `json:"selling,omitempty"`
+	Buying          any            `json:"buying,omitempty"`
+	BuyAmount       any            `json:"buy_amount,omitempty"`
+	SendAsset       any            `json:"send_asset,omitempty"`
+	SendMax         any            `json:"send_max,omitempty"`
+	SendAmount      any            `json:"send_amount,omitempty"`
+	DestAsset       any            `json:"dest_asset,omitempty"`
+	DestMin         any            `json:"dest_min,omitempty"`
+	DestAmount      any            `json:"dest_amount,omitempty"`
+	Path            []any          `json:"path,omitempty"`
+	DataName        string         `json:"data_name,omitempty"`
+	DataValue       any            `json:"data_value,omitempty"`
+	BumpTo          any            `json:"bump_to,omitempty"`
+	InflationDest   string         `json:"inflation_dest,omitempty"`
+	SetFlags        any            `json:"set_flags,omitempty"`
+	ClearFlags      any            `json:"clear_flags,omitempty"`
+	MasterWeight    any            `json:"master_weight,omitempty"`
+	LowThreshold    any            `json:"low_threshold,omitempty"`
+	MedThreshold    any            `json:"med_threshold,omitempty"`
+	HighThreshold   any            `json:"high_threshold,omitempty"`
+	HomeDomain      string         `json:"home_domain,omitempty"`
+	Signer          any            `json:"signer,omitempty"`
+	Function        string         `json:"function,omitempty"`
+	ContractID      string         `json:"contract_id,omitempty"`
+	FunctionName    string         `json:"function_name,omitempty"`
+	Args            []any          `json:"args,omitempty"`
+	Wasm            any            `json:"wasm,omitempty"`
+	Limit           any            `json:"limit,omitempty"`
+	Authorize       any            `json:"authorize,omitempty"`
+	Trustor         string         `json:"trustor,omitempty"`
+	Auth            []any          `json:"auth,omitempty"`
+	LedgerKey       any            `json:"ledger_key,omitempty"`
+	ExtendTo        any            `json:"extend_to,omitempty"`
+	Claimants       []ClaimantSpec `json:"claimants,omitempty"`
+}
+
+// ClaimantSpec defines one claimant of a create_claimable_balance operation.
+// Predicate uses the ParseClaimPredicate expression syntax, for example
+// "BEFORE_ABS(1735689600) AND NOT(BEFORE_REL(86400))".
+type ClaimantSpec struct {
+	Destination string `json:"destination"`
+	Predicate   string `json:"predicate,omitempty"`
 }
 
 // BuildTransactionEnvelopeFromJSON parses JSON bytes and constructs a TransactionEnvelope.
@@ -744,6 +753,54 @@ func buildOperation(op OperationSpec) (xdr.Operation, error) {
 				Amount:  xdr.Int64(amt),
 				Price:   price,
 				OfferId: xdr.Int64(offerID),
+			},
+		}
+		return operation, nil
+
+	case "create_claimable_balance":
+		amount, err := CoerceAmount(op.Amount)
+		if err != nil {
+			return operation, fmt.Errorf("create_claimable_balance amount: %w", err)
+		}
+		asset := xdr.Asset{Type: xdr.AssetTypeAssetTypeNative}
+		if op.Asset != nil {
+			parsed, err := CoerceAsset(op.Asset)
+			if err != nil {
+				return operation, fmt.Errorf("create_claimable_balance asset: %w", err)
+			}
+			asset = parsed
+		}
+		if len(op.Claimants) == 0 {
+			return operation, fmt.Errorf("%w: create_claimable_balance requires at least one claimant", ErrInvalidTxSpec)
+		}
+		claimants := make([]xdr.Claimant, len(op.Claimants))
+		for i, c := range op.Claimants {
+			dest, err := CoerceAccountID(c.Destination)
+			if err != nil {
+				return operation, fmt.Errorf("create_claimable_balance claimant [%d] destination: %w", i, err)
+			}
+			expr := strings.TrimSpace(c.Predicate)
+			if expr == "" {
+				expr = "UNCONDITIONAL"
+			}
+			pred, err := ParseClaimPredicate(expr)
+			if err != nil {
+				return operation, fmt.Errorf("create_claimable_balance claimant [%d] predicate: %w", i, err)
+			}
+			claimants[i] = xdr.Claimant{
+				Type: xdr.ClaimantTypeClaimantTypeV0,
+				V0: &xdr.ClaimantV0{
+					Destination: dest,
+					Predicate:   pred,
+				},
+			}
+		}
+		operation.Body = xdr.OperationBody{
+			Type: xdr.OperationTypeCreateClaimableBalance,
+			CreateClaimableBalanceOp: &xdr.CreateClaimableBalanceOp{
+				Asset:     asset,
+				Amount:    xdr.Int64(amount),
+				Claimants: claimants,
 			},
 		}
 		return operation, nil

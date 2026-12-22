@@ -36,6 +36,7 @@ func newDecodeCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comm
 		showTypes     bool
 		annotate      bool
 		listCands     bool
+		detectAll     bool
 		compactOut    bool
 		stream        bool
 		canonical     bool
@@ -67,6 +68,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 		Example: `  lens decode "$XDR"
   lens decode --hex "$HEX"
   lens decode --multi -f envelopes.txt
+  lens decode --multi --type TransactionEnvelope < archive.xdr
   lens decode --yaml "$XDR"
   lens decode --wasm "$WASM_OR_ENVELOPE"
   lens decode --json "$XDR" | jq '.value.V1.Tx.Fee'
@@ -146,6 +148,10 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 							return fmt.Errorf("canonical validation failed: %w", err)
 						}
 					}
+				}
+
+				if detectAll {
+					return runDetectAll(w, payload)
 				}
 
 				if listCands {
@@ -315,7 +321,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit stable JSON instead of a tree")
 	cmd.Flags().BoolVar(&asYAML, "yaml", false, "emit formatted YAML instead of a tree")
 	cmd.Flags().BoolVar(&isHex, "hex", false, "parse input as hexadecimal XDR instead of base64")
-	cmd.Flags().BoolVar(&isMulti, "multi", false, "decode multiple newline-separated XDR payloads")
+	cmd.Flags().BoolVar(&isMulti, "multi", false, "decode newline-separated payloads or raw concatenated XDR frames")
 	cmd.Flags().BoolVar(&inspectWASM, "wasm", false, "extract and inspect embedded WebAssembly bytecode")
 	cmd.Flags().BoolVar(&compactOut, "compact", false, "with --json, emit a single line")
 	cmd.Flags().BoolVar(&asSummary, "summary", false, "emit a terse single-line summary suitable for grep and pipelines")
@@ -332,6 +338,8 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().BoolVar(&showTypes, "show-types", false, "annotate tree nodes with their XDR type")
 	cmd.Flags().BoolVar(&listCands, "candidates", false,
 		"list every XDR type the input decodes as, best first")
+	cmd.Flags().BoolVar(&detectAll, "detect-all", false,
+		"list every matching XDR type with its score, priority and node count")
 	cmd.Flags().BoolVar(&stream, "stream", false, "stream and decode framed XDR chunks (RFC 5531 or length-prefixed)")
 	cmd.Flags().BoolVar(&canonical, "canonical", false, "verify that input adheres strictly to canonical XDR serialization")
 	cmd.Flags().StringVar(&batchPattern, "batch", "",
@@ -542,6 +550,21 @@ func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, ty
 	}
 }
 
+// looksLikeRawXDR reports whether data is binary rather than text lines, so
+// --multi can choose between concatenated raw frames and newline-delimited
+// base64 or hex payloads.
+func looksLikeRawXDR(data []byte) bool {
+	for _, b := range data {
+		if b == '\n' || b == '\r' || b == '\t' {
+			continue
+		}
+		if b < 0x20 || b > 0x7e {
+			return true
+		}
+	}
+	return false
+}
+
 // decodeValue decodes a payload, honouring an explicit type when given.
 func decodeValue(payload, typeName string) (*lens.Value, error) {
 	if typeName != "" {
@@ -558,20 +581,41 @@ func decodeValue(payload, typeName string) (*lens.Value, error) {
 	return v, nil
 }
 
-// runMultiStream decodes and formats multiple concatenated records.
+// runMultiStream decodes and formats multiple concatenated records. Text
+// input is read as newline-delimited base64/hex records; raw binary input is
+// read as concatenated XDR frames of typeName.
 func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName string, isHex, asJSON, asYAML, compactOut, annotate bool, maxDepth int, showTypes bool, hyperlinks string) error {
-	opts := []lens.MultiStreamOption{
-		lens.WithMultiStreamHex(isHex),
-		lens.WithMultiStreamStopOnError(true),
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return fmt.Errorf("reading multi-stream: %w", err)
 	}
-	if typeName != "" {
-		opts = append(opts, lens.WithMultiStreamType(typeName))
+	if len(data) == 0 {
+		return lens.ErrEmptyInput
 	}
 
-	decoder := lens.NewMultiStreamDecoder(r, opts...)
-	records, err := decoder.DecodeAll()
-	if err != nil {
-		return err
+	var records []*lens.MultiStreamRecord
+	if looksLikeRawXDR(data) {
+		values, decErr := lens.DecodeMulti(string(data), typeName)
+		if decErr != nil {
+			return decErr
+		}
+		records = make([]*lens.MultiStreamRecord, len(values))
+		for i, v := range values {
+			records[i] = &lens.MultiStreamRecord{Index: i, Value: v}
+		}
+	} else {
+		opts := []lens.MultiStreamOption{
+			lens.WithMultiStreamHex(isHex),
+			lens.WithMultiStreamStopOnError(true),
+		}
+		if typeName != "" {
+			opts = append(opts, lens.WithMultiStreamType(typeName))
+		}
+		decoder := lens.NewMultiStreamDecoder(bytes.NewReader(data), opts...)
+		records, err = decoder.DecodeAll()
+		if err != nil {
+			return err
+		}
 	}
 
 	if asYAML {
@@ -725,6 +769,29 @@ func runCandidates(stdout io.Writer, payload string) error {
 		if _, err := fmt.Fprintf(stdout,
 			"\n%d types matched; the starred one is used by default. Use --type to choose.\n",
 			len(cands)); err != nil {
+			return fmt.Errorf("writing candidates: %w", err)
+		}
+	}
+	return nil
+}
+
+// runDetectAll prints every candidate type with the score details that rank
+// them, which explains an ambiguous detection instead of hiding it.
+func runDetectAll(stdout io.Writer, payload string) error {
+	cands, err := lens.DetectAll(payload)
+	if err != nil {
+		return err
+	}
+	label := "matches"
+	if len(cands) == 1 {
+		label = "match"
+	}
+	if _, err := fmt.Fprintf(stdout, "Candidates (%d %s):\n", len(cands), label); err != nil {
+		return fmt.Errorf("writing candidates: %w", err)
+	}
+	for i, c := range cands {
+		if _, err := fmt.Fprintf(stdout, "  %d. %-24s score=%d  (priority=%d, nodes=%d)\n",
+			i+1, c.Type, c.Score, c.Priority, c.Nodes); err != nil {
 			return fmt.Errorf("writing candidates: %w", err)
 		}
 	}

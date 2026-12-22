@@ -677,8 +677,20 @@ func encodeSpecialJSON(rv reflect.Value, input any, path string) (bool, error) {
 		return true, nil
 
 	case reflect.TypeOf(xdr.ClaimPredicate{}):
-		return true, fmt.Errorf("%w: %s: claim predicates render as an expression and cannot be encoded from JSON; encode the decoded value instead",
-			ErrUnsupportedType, displayPath(path))
+		if _, isObject := input.(map[string]any); isObject {
+			return false, nil
+		}
+		expr, ok := input.(string)
+		if !ok {
+			return true, fmt.Errorf("%w: %s: expected a claim predicate expression string, got %T",
+				ErrInvalidArgument, displayPath(path), input)
+		}
+		value, err := ParseClaimPredicate(expr)
+		if err != nil {
+			return true, wrapAt(err, path)
+		}
+		rv.Set(reflect.ValueOf(value))
+		return true, nil
 	}
 	return false, nil
 }
