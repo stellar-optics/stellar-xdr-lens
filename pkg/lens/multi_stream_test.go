@@ -3,6 +3,7 @@ package lens
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,6 +105,35 @@ func TestMultiStreamDecoderCanonicalFixtures(t *testing.T) {
 	}
 	if len(reDecodedHex) != len(values) {
 		t.Fatalf("expected %d re-decoded hex values, got %d", len(values), len(reDecodedHex))
+	}
+}
+
+func TestMultiStreamMaxBufferHandlesLargeLine(t *testing.T) {
+	t.Parallel()
+
+	line := strings.Repeat("A", 70*1024)
+
+	decoder := NewMultiStreamDecoder(strings.NewReader(line+"\n"),
+		WithMultiStreamStopOnError(false),
+		WithMultiStreamMaxBuffer(1024*1024),
+	)
+	rec, err := decoder.Next()
+	if err != nil {
+		t.Fatalf("Next failed on a large line with a custom buffer: %v", err)
+	}
+	if len(rec.RawLine) != len(line) {
+		t.Errorf("raw line length = %d, want %d", len(rec.RawLine), len(line))
+	}
+	if _, err := decoder.Next(); !errors.Is(err, io.EOF) {
+		t.Errorf("second Next error = %v, want io.EOF", err)
+	}
+
+	// A max smaller than the line must still fail, proving the custom limit is applied.
+	limited := NewMultiStreamDecoder(strings.NewReader(line+"\n"),
+		WithMultiStreamMaxBuffer(1024),
+	)
+	if _, err := limited.Next(); err == nil {
+		t.Fatal("Next succeeded on a 70 KiB line with a 1 KiB max buffer")
 	}
 }
 

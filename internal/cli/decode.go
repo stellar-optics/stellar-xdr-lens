@@ -42,6 +42,7 @@ func newDecodeCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comm
 		canonical     bool
 		validateOnly  bool
 		batchPattern  string
+		outputDir     string
 		selectPath    string
 		rawOutput     bool
 		rawFormat     string
@@ -97,6 +98,14 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 			if validateOnly && interactive {
 				return fmt.Errorf("%w: --validate-only cannot be combined with --interactive", lens.ErrInvalidArgument)
 			}
+			if outputDir != "" {
+				if g.output != "" && g.output != stdinMarker {
+					return fmt.Errorf("%w: --output-dir cannot be combined with --output", lens.ErrInvalidArgument)
+				}
+				if interactive {
+					return fmt.Errorf("%w: --output-dir cannot be combined with --interactive", lens.ErrInvalidArgument)
+				}
+			}
 			if batchPattern != "" {
 				if stream || isMulti {
 					return fmt.Errorf("%w: --batch cannot be combined with --stream or --multi", lens.ErrInvalidArgument)
@@ -112,11 +121,14 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				}
 			}
 
-			if stream {
+			// With --output-dir the stream and multi branches are handled after
+			// render is defined, so each record goes through the same
+			// formatting pipeline as a single payload.
+			if stream && outputDir == "" {
 				return runStream(stdout, g, firstArg(args), stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, explorerBaseURL(network))
 			}
 
-			if isMulti {
+			if isMulti && outputDir == "" {
 				var r io.Reader
 				if g.file != "" {
 					f, err := os.Open(g.file)
@@ -137,6 +149,9 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 			// Helper to check if output format is tree (default)
 			isTreeFormat := !asJSON && formatName != "json" && !asYAML && !asCSV && formatName != "csv" && !asTxRep && formatName != "txrep" && !asSummary && formatName != "summary" && formatName != "html" && formatName != "mermaid" && formatName != "latex" && formatName != "dot"
 
+			// renderedType is the XDR type of the element render handled last;
+			// --output-dir uses it to name the file.
+			renderedType := ""
 			render := func(w io.Writer, payload string) error {
 				if isHex || strings.HasPrefix(payload, "0x") || strings.HasPrefix(payload, "0X") {
 					b64, convErr := lens.HexToBase64(payload)
@@ -165,6 +180,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 							return fmt.Errorf("canonical validation failed: %w", err)
 						}
 					}
+					renderedType = result.Type
 					if _, err := fmt.Fprintf(w, "valid XDR: %s (%d bytes)\n", result.Type, result.Bytes); err != nil {
 						return err
 					}
@@ -192,6 +208,9 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				}
 
 				value, err := decodeValue(payload, typeName)
+				if err == nil {
+					renderedType = value.Type
+				}
 				if err != nil {
 					if inspectWASM {
 						// Attempt direct WASM decode from payload
@@ -354,6 +373,52 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				return f.Format(w, value)
 			}
 
+			if outputDir != "" {
+				sink := newDirectoryOutputSink(outputDir,
+					outputExtension(asJSON, asYAML, asCSV, asTxRep, asSummary, formatName))
+				emit := func(index int, payload string) error {
+					var buf bytes.Buffer
+					renderedType = ""
+					if err := render(&buf, payload); err != nil {
+						return err
+					}
+					data := buf.Bytes()
+					if g.redactAddresses {
+						data = []byte(lens.RedactAddresses(string(data)))
+					}
+					path, err := sink.Write(index, renderedType, data)
+					if err != nil {
+						return err
+					}
+					_, err = fmt.Fprintf(stdout, "wrote %s\n", path)
+					return err
+				}
+				switch {
+				case batchPattern != "":
+					// Each file already gets its own header and failure
+					// accounting from runBatchDecode; the render step stores
+					// the element instead of printing it.
+					index := 0
+					return runBatchDecode(stdout, batchPattern, func(_ io.Writer, payload string) error {
+						i := index
+						index++
+						return emit(i, payload)
+					})
+				case isMulti:
+					return runMultiToDir(g, firstArg(args), stdin, typeName, isHex, emit)
+				case stream:
+					// Stream records are raw bytes, which emit receives as base64.
+					isHex = false
+					return runStreamToDir(g, firstArg(args), stdin, emit)
+				default:
+					payload, err := resolveInput(firstArg(args), g.file, stdin)
+					if err != nil {
+						return err
+					}
+					return emit(0, payload)
+				}
+			}
+
 			if batchPattern != "" {
 				return runBatchDecode(stdout, batchPattern, render)
 			}
@@ -393,6 +458,8 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 		"check that the payload is valid XDR without building or rendering the tree")
 	cmd.Flags().StringVar(&batchPattern, "batch", "",
 		"decode every file in a directory or matching a glob pattern, with per-file headers and a failure summary")
+	cmd.Flags().StringVar(&outputDir, "output-dir", "",
+		"write each decoded element (--batch file, --multi record or --stream chunk) to <dir>/<index>_<type>.<format> instead of stdout")
 	cmd.Flags().StringVar(&selectPath, "select", "", "select a subtree by dotted path (e.g., Tx.Fee, Signatures[0].Hint)")
 	cmd.Flags().StringVar(&selectPath, "query", "", "alias for --select")
 	cmd.Flags().BoolVar(&rawOutput, "raw", false, "emit raw bytes or base64 of the selected node (requires --select)")
@@ -455,6 +522,77 @@ Use arrow keys or j/k to navigate, Enter or Space to toggle node expansion,
 		"path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
 
 	return cmd
+}
+
+// openRecordSource picks the reader for --multi and --stream: --file, then the
+// positional payload, then stdin. The returned function releases the source.
+func openRecordSource(g *globalFlags, arg string, stdin io.Reader) (io.Reader, func(), error) {
+	switch {
+	case g.file != "":
+		f, err := os.Open(g.file)
+		if err != nil {
+			return nil, nil, fmt.Errorf("opening %s: %w", g.file, err)
+		}
+		return f, func() { _ = f.Close() }, nil
+	case arg != "" && arg != stdinMarker:
+		return strings.NewReader(arg), func() {}, nil
+	default:
+		return stdin, func() {}, nil
+	}
+}
+
+// runMultiToDir hands every record of a --multi source to emit, which writes
+// it to the --output-dir directory. The record's own text is passed on, so
+// --hex and 0x prefixes behave exactly as they do for a single payload.
+func runMultiToDir(g *globalFlags, arg string, stdin io.Reader, typeName string, isHex bool, emit func(index int, payload string) error) error {
+	r, release, err := openRecordSource(g, arg, stdin)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	opts := []lens.MultiStreamOption{
+		lens.WithMultiStreamHex(isHex),
+		lens.WithMultiStreamStopOnError(true),
+	}
+	if typeName != "" {
+		opts = append(opts, lens.WithMultiStreamType(typeName))
+	}
+	records, err := lens.NewMultiStreamDecoder(r, opts...).DecodeAll()
+	if err != nil {
+		return err
+	}
+	for _, rec := range records {
+		if err := emit(rec.Index, rec.RawLine); err != nil {
+			return fmt.Errorf("record %d (line %d): %w", rec.Index, rec.LineNumber, err)
+		}
+	}
+	return nil
+}
+
+// runStreamToDir hands every framed chunk of a --stream source to emit as
+// base64, which writes it to the --output-dir directory.
+func runStreamToDir(g *globalFlags, arg string, stdin io.Reader, emit func(index int, payload string) error) error {
+	r, release, err := openRecordSource(g, arg, stdin)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	parser := lens.NewStreamParser(r)
+	for {
+		raw, err := parser.Next()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		index := int(parser.ChunkIndex() - 1)
+		if err := emit(index, base64.StdEncoding.EncodeToString(raw)); err != nil {
+			return fmt.Errorf("chunk [%d]: %w", index, err)
+		}
+	}
 }
 
 // runBatchDecode processes files sequentially, buffering each file's output so

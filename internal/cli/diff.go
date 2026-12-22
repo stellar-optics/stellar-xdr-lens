@@ -29,6 +29,7 @@ func newDiffCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comman
 		statsOnly        bool
 		summaryOnly      bool
 		summaryDetail    bool
+		markdownOnly     bool
 		footprintMode    bool
 		includePaths     []string
 		excludePaths     []string
@@ -88,11 +89,12 @@ categories hashes, signatures, identifiers, or all, and --redact-fields
 additionally redacts named fields (globs allowed). Redacted paths are reported
 so the normalization is never silent.
 
-Three output formats render the difference for other tools:
+Four output formats render the difference for other tools:
 
   --json-patch   an RFC 6902 JSON Patch (add/remove/replace operations);
   --unified      a standard unified diff for code review comments;
-  --side-by-side a colourised two-column terminal view.
+  --side-by-side a colourised two-column terminal view;
+  --markdown     a collapsible Markdown table, ready for a pull request comment.
 
 These are mutually exclusive with each other and with --json/--stats/--summary.`,
 		Example: `  lens diff "$XDR_A" "$XDR_B"
@@ -110,6 +112,7 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
   lens diff --json-patch a.xdr b.xdr
   lens diff --unified a.xdr b.xdr
   lens diff --side-by-side a.xdr b.xdr
+  lens diff --markdown a.xdr b.xdr
   lens diff --stats before.xdr after.xdr
   lens diff --summary before.xdr after.xdr
   lens diff --summary-detail before.xdr after.xdr
@@ -138,12 +141,14 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 					summaryOnly = true
 				case "summary-detail":
 					summaryDetail = true
+				case "markdown", "md":
+					markdownOnly = true
 				default:
-					return fmt.Errorf("%w: unknown format %q (allowed: text, json, json-patch, patch, unified, side-by-side, stats, summary, summary-detail)",
+					return fmt.Errorf("%w: unknown format %q (allowed: text, json, json-patch, patch, unified, side-by-side, stats, summary, summary-detail, markdown)",
 						lens.ErrInvalidArgument, formatName)
 				}
 			}
-			if err := validateDiffModes(asJSON, statsOnly, summaryOnly, summaryDetail, jsonPatch, unified, sideBySide, footprintMode); err != nil {
+			if err := validateDiffModes(asJSON, statsOnly, summaryOnly, summaryDetail, jsonPatch, unified, sideBySide, footprintMode, markdownOnly); err != nil {
 				return err
 			}
 			if footprintMode && (len(includePaths) > 0 || len(excludePaths) > 0) {
@@ -267,6 +272,11 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 				if err := f.Format(stdout, leftValue, rightValue); err != nil {
 					return err
 				}
+			case markdownOnly:
+				f := format.NewDiffMarkdownFormatter()
+				if err := f.Format(stdout, result); err != nil {
+					return err
+				}
 			case sideBySide:
 				leftValue, err := decodeValue(left, typeName)
 				if err != nil {
@@ -320,11 +330,12 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
 		"decode both values as this XDR type instead of detecting each")
-	cmd.Flags().StringVar(&formatName, "format", "", "output format: text, json, json-patch, unified, side-by-side, stats, summary, summary-detail")
+	cmd.Flags().StringVar(&formatName, "format", "", "output format: text, json, json-patch, unified, side-by-side, stats, summary, summary-detail, markdown")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the diff as JSON")
 	cmd.Flags().BoolVar(&jsonPatch, "json-patch", false, "emit an RFC 6902 JSON Patch of the difference")
 	cmd.Flags().BoolVar(&unified, "unified", false, "emit a standard unified diff")
 	cmd.Flags().BoolVar(&sideBySide, "side-by-side", false, "emit a colourised two-column diff")
+	cmd.Flags().BoolVar(&markdownOnly, "markdown", false, "emit a collapsible Markdown diff for pull request comments")
 	cmd.Flags().StringArrayVar(&includePaths, "include-paths", nil,
 		"only report changes matching these path patterns (comma-separated, repeatable)")
 	cmd.Flags().StringArrayVar(&includePaths, "include-path", nil,
@@ -374,21 +385,21 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 // validateDiffModes rejects combinations of output modes that would otherwise
 // silently pick one. --stats --json is a single mode (the JSON statistics), so
 // it is allowed.
-func validateDiffModes(asJSON, statsOnly, summaryOnly, summaryDetail, jsonPatch, unified, sideBySide, footprint bool) error {
+func validateDiffModes(asJSON, statsOnly, summaryOnly, summaryDetail, jsonPatch, unified, sideBySide, footprint, markdown bool) error {
 	modes := 0
 	if asJSON || statsOnly || summaryOnly || summaryDetail {
 		modes++
 	}
-	for _, on := range []bool{jsonPatch, unified, sideBySide} {
+	for _, on := range []bool{jsonPatch, unified, sideBySide, markdown} {
 		if on {
 			modes++
 		}
 	}
 	if modes > 1 {
-		return fmt.Errorf("%w: choose one of --json/--stats/--summary/--summary-detail, --json-patch, --unified or --side-by-side", lens.ErrInvalidArgument)
+		return fmt.Errorf("%w: choose one of --json/--stats/--summary/--summary-detail, --json-patch, --unified, --side-by-side or --markdown", lens.ErrInvalidArgument)
 	}
-	if footprint && (jsonPatch || unified || sideBySide) {
-		return fmt.Errorf("%w: --footprint cannot be combined with --json-patch, --unified or --side-by-side", lens.ErrInvalidArgument)
+	if footprint && (jsonPatch || unified || sideBySide || markdown) {
+		return fmt.Errorf("%w: --footprint cannot be combined with --json-patch, --unified, --side-by-side or --markdown", lens.ErrInvalidArgument)
 	}
 	return nil
 }
@@ -458,6 +469,9 @@ func writeKeySet(b *strings.Builder, set lens.FootprintKeySetDiff) {
 	}
 	for _, key := range set.Added {
 		fmt.Fprintf(b, "  + %s\n", key)
+	}
+	if !set.Equal() {
+		fmt.Fprintf(b, "  key bytes: +%d -%d (net %+d)\n", set.AddedBytes, set.RemovedBytes, set.NetBytes())
 	}
 }
 

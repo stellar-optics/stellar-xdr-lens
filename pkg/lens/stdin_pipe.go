@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // StdinFraming describes how a piped payload is framed, as detected from the
@@ -316,4 +317,46 @@ func readTrimmed(r io.Reader) (string, error) {
 // base64, hex or TxRep-style payload carries between records.
 func isSpaceByte(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
+// RawEach is DecodeEach without decoding: it applies the same framing
+// detection and hands fn the binary XDR of each record.
+func (p *StdinPipe) RawEach(fn func(index int, raw []byte) error) error {
+	kind, err := p.Framing()
+	if err != nil {
+		return err
+	}
+	if kind == StdinFramingBinary {
+		parser := NewStreamParser(p.rdr)
+		for index := 0; ; index++ {
+			raw, err := parser.Next()
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if err := fn(index, raw); err != nil {
+				return fmt.Errorf("record %d: %w", index, err)
+			}
+		}
+	}
+	scanner := bufio.NewScanner(p.rdr)
+	scanner.Buffer(make([]byte, 64*1024), DefaultMaxRecordBuffer)
+	index := 0
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		raw, err := decodeBase64(normalizeInput(line))
+		if err == nil {
+			err = fn(index, raw)
+		}
+		if err != nil {
+			return fmt.Errorf("record %d: %w", index, err)
+		}
+		index++
+	}
+	return scanner.Err()
 }

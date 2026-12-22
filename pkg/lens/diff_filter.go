@@ -26,11 +26,36 @@ import (
 type PathFilter struct {
 	includes []string
 	excludes []string
+	// includeMatchers and excludeMatchers are the same patterns with their
+	// regex compiled and their glob segments split once, so Matches does no
+	// repeated parsing. They are parallel to includes and excludes.
+	includeMatchers []compiledPattern
+	excludeMatchers []compiledPattern
+}
+
+// compiledPattern is a validated path pattern ready to match. Exactly one of
+// re and segments is populated: re for /regex/ patterns, segments for globs.
+type compiledPattern struct {
+	raw      string
+	re       *regexp.Regexp
+	segments []string
+}
+
+// matches reports whether the pattern selects changePath, or a proper prefix
+// of it so that a field pattern also selects its subtree.
+func (p compiledPattern) matches(changePath string) bool {
+	if p.re != nil {
+		return p.re.MatchString(changePath)
+	}
+	return matchSegments(p.segments, pathSegments(changePath))
 }
 
 // NewPathFilter validates include and exclude patterns and returns a filter.
 // Each element may itself contain several comma-separated patterns. A
 // malformed pattern returns an error wrapping ErrInvalidArgument.
+//
+// Regex patterns are compiled here, once per pattern, so that a diff with
+// thousands of changes does not recompile them on every Matches call.
 func NewPathFilter(include, exclude []string) (*PathFilter, error) {
 	includes, err := normalizePatterns(include)
 	if err != nil {
@@ -40,7 +65,20 @@ func NewPathFilter(include, exclude []string) (*PathFilter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &PathFilter{includes: includes, excludes: excludes}, nil
+	includeMatchers, err := compilePatterns(includes)
+	if err != nil {
+		return nil, err
+	}
+	excludeMatchers, err := compilePatterns(excludes)
+	if err != nil {
+		return nil, err
+	}
+	return &PathFilter{
+		includes:        includes,
+		excludes:        excludes,
+		includeMatchers: includeMatchers,
+		excludeMatchers: excludeMatchers,
+	}, nil
 }
 
 // Empty reports whether the filter selects every path, that is, it has no
@@ -55,10 +93,10 @@ func (f *PathFilter) Matches(changePath string) bool {
 	if f == nil {
 		return true
 	}
-	if len(f.includes) > 0 {
+	if len(f.includeMatchers) > 0 {
 		selected := false
-		for _, pattern := range f.includes {
-			if matchChangePattern(pattern, changePath) {
+		for _, pattern := range f.includeMatchers {
+			if pattern.matches(changePath) {
 				selected = true
 				break
 			}
@@ -67,8 +105,8 @@ func (f *PathFilter) Matches(changePath string) bool {
 			return false
 		}
 	}
-	for _, pattern := range f.excludes {
-		if matchChangePattern(pattern, changePath) {
+	for _, pattern := range f.excludeMatchers {
+		if pattern.matches(changePath) {
 			return false
 		}
 	}
@@ -125,43 +163,63 @@ func isRegexPattern(pattern string) bool {
 	return len(pattern) >= 2 && pattern[0] == '/' && pattern[len(pattern)-1] == '/'
 }
 
+// compilePattern validates one pattern and returns it ready to match. Regex
+// patterns are compiled here; glob patterns have their segments split here.
+func compilePattern(pattern string) (compiledPattern, error) {
+	if isRegexPattern(pattern) {
+		re, err := regexp.Compile(pattern[1 : len(pattern)-1])
+		if err != nil {
+			return compiledPattern{}, fmt.Errorf("%w: invalid regex pattern %q: %w", ErrInvalidArgument, pattern, err)
+		}
+		return compiledPattern{raw: pattern, re: re}, nil
+	}
+	segments := pathSegments(pattern)
+	for _, segment := range segments {
+		if segment == "**" {
+			continue
+		}
+		if _, err := path.Match(segment, ""); err != nil {
+			return compiledPattern{}, fmt.Errorf("%w: invalid path pattern %q: %w", ErrInvalidArgument, pattern, err)
+		}
+	}
+	return compiledPattern{raw: pattern, segments: segments}, nil
+}
+
+// compilePatterns compiles every pattern in order.
+func compilePatterns(patterns []string) ([]compiledPattern, error) {
+	out := make([]compiledPattern, 0, len(patterns))
+	for _, pattern := range patterns {
+		compiled, err := compilePattern(pattern)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, compiled)
+	}
+	return out, nil
+}
+
 // validatePattern rejects a malformed glob or regex before it can reach the matcher.
 // Regex patterns use the /regex/ delimited syntax and are matched against the full
 // dot-separated path (not individual segments). Glob patterns use the standard
 // shell glob metacharacters and are matched segment-by-segment.
 func validatePattern(pattern string) error {
-	if isRegexPattern(pattern) {
-		inner := pattern[1 : len(pattern)-1]
-		if _, err := regexp.Compile(inner); err != nil {
-			return fmt.Errorf("%w: invalid regex pattern %q: %w", ErrInvalidArgument, pattern, err)
-		}
-		return nil
-	}
-	for _, segment := range pathSegments(pattern) {
-		if segment == "**" {
-			continue
-		}
-		if _, err := path.Match(segment, ""); err != nil {
-			return fmt.Errorf("%w: invalid path pattern %q: %w", ErrInvalidArgument, pattern, err)
-		}
-	}
-	return nil
+	_, err := compilePattern(pattern)
+	return err
 }
 
 // matchChangePattern reports whether pattern matches changePath, or matches a
 // proper prefix of it so that a field pattern also selects its subtree.
 // Regex patterns (/regex/) are matched against the full path string; glob
 // patterns are matched segment-by-segment with ** support.
+//
+// It is the one-shot form of the matcher: a PathFilter compiles its patterns
+// once in NewPathFilter instead of calling this per change.
 func matchChangePattern(pattern, changePath string) bool {
-	if isRegexPattern(pattern) {
-		inner := pattern[1 : len(pattern)-1]
-		re, err := regexp.Compile(inner)
-		if err != nil {
-			return false
-		}
-		return re.MatchString(changePath)
+	compiled, err := compilePattern(pattern)
+	if err != nil {
+		return false
 	}
-	return matchSegments(pathSegments(pattern), pathSegments(changePath))
+	return compiled.matches(changePath)
 }
 
 func matchSegments(pattern, segments []string) bool {

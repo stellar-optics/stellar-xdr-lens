@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -582,8 +583,31 @@ func TestVersionCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
-	if strings.TrimSpace(stdout) == "" {
-		t.Error("version printed nothing")
+	for _, want := range []string{"lens ", "commit: ", "built: ", "go: go"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("version output missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+func TestVersionJSON(t *testing.T) {
+	t.Parallel()
+
+	stdout, _, err := run(t, "", "version", "--json")
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	var got struct {
+		Version   string `json:"version"`
+		Commit    string `json:"commit"`
+		Date      string `json:"date"`
+		GoVersion string `json:"go_version"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("version --json is not valid JSON: %v\n%s", err, stdout)
+	}
+	if got.Version == "" || got.Commit == "" || got.Date == "" || !strings.HasPrefix(got.GoVersion, "go") {
+		t.Errorf("version --json has incomplete build information: %+v", got)
 	}
 }
 
@@ -1620,5 +1644,160 @@ func TestExplainMetaIncludesDiagnosticTrace(t *testing.T) {
 	}
 	if got := doc.Outcome.Diagnostics[1].Error; got != "Error(WasmVm, MissingValue)" {
 		t.Errorf("diagnostics[1].error = %q, want Error(WasmVm, MissingValue)", got)
+	}
+}
+
+// outputDirFiles lists the file names in dir, sorted.
+func outputDirFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading output directory: %v", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	return names
+}
+
+func TestDecodeOutputDirBatch(t *testing.T) {
+	t.Parallel()
+
+	in := t.TempDir()
+	for name, content := range map[string]string{
+		"a.txt": fixture(t, "tx_success.env"),
+		"b.txt": fixture(t, "tx_failed.env"),
+	} {
+		if err := os.WriteFile(filepath.Join(in, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "nested", "out")
+
+	stdout, _, err := run(t, "", "decode", "--batch", in, "--type", "TransactionEnvelope", "--json", "--output-dir", out)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	want := []string{"0_TransactionEnvelope.json", "1_TransactionEnvelope.json"}
+	if got := outputDirFiles(t, out); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("files = %v, want %v", got, want)
+	}
+	if strings.Contains(stdout, "SourceAccount") {
+		t.Errorf("decoded content leaked to stdout:\n%s", stdout)
+	}
+	for _, name := range want {
+		data, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !json.Valid(data) {
+			t.Errorf("%s is not valid JSON", name)
+		}
+		if !strings.Contains(string(data), "TransactionEnvelope") {
+			t.Errorf("%s does not mention TransactionEnvelope", name)
+		}
+		if !strings.Contains(stdout, filepath.Join(out, name)) {
+			t.Errorf("stdout does not report %s:\n%s", name, stdout)
+		}
+	}
+}
+
+func TestDecodeOutputDirBatchKeepsGoodFilesOnFailure(t *testing.T) {
+	t.Parallel()
+
+	in := t.TempDir()
+	if err := os.WriteFile(filepath.Join(in, "a.txt"), []byte(fixture(t, "tx_success.env")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(in, "b.txt"), []byte("not xdr"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+
+	_, _, err := run(t, "", "decode", "--batch", in, "--type", "TransactionEnvelope", "--output-dir", out)
+	if err == nil {
+		t.Fatal("Execute() error = nil, want a batch failure")
+	}
+	if got := outputDirFiles(t, out); len(got) != 1 || got[0] != "0_TransactionEnvelope.txt" {
+		t.Errorf("files = %v, want only 0_TransactionEnvelope.txt", got)
+	}
+}
+
+func TestDecodeOutputDirMulti(t *testing.T) {
+	t.Parallel()
+
+	out := t.TempDir()
+	stdin := fixture(t, "tx_success.env") + "\n" + fixture(t, "tx_failed.env") + "\n"
+	if _, _, err := run(t, stdin, "decode", "--multi", "--type", "TransactionEnvelope", "--yaml", "--output-dir", out); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	want := []string{"0_TransactionEnvelope.yaml", "1_TransactionEnvelope.yaml"}
+	if got := outputDirFiles(t, out); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("files = %v, want %v", got, want)
+	}
+	data, err := os.ReadFile(filepath.Join(out, want[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "TransactionEnvelope") {
+		t.Errorf("%s does not describe a TransactionEnvelope:\n%s", want[0], data)
+	}
+}
+
+func TestDecodeOutputDirStream(t *testing.T) {
+	t.Parallel()
+
+	var framed bytes.Buffer
+	for _, name := range []string{"tx_success.env", "tx_failed.env", "tx_feebump.env"} {
+		raw, err := base64.StdEncoding.DecodeString(fixture(t, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lens.WriteRecordMarking(&framed, raw, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "records.xdr")
+	if err := os.WriteFile(file, framed.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+
+	if _, _, err := run(t, "", "decode", "--stream", "--file", file, "--type", "TransactionEnvelope", "--json", "--output-dir", out); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	want := []string{"0_TransactionEnvelope.json", "1_TransactionEnvelope.json", "2_TransactionEnvelope.json"}
+	if got := outputDirFiles(t, out); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("files = %v, want %v", got, want)
+	}
+}
+
+func TestDecodeOutputDirSinglePayloadUsesDetectedType(t *testing.T) {
+	t.Parallel()
+
+	out := t.TempDir()
+	if _, _, err := run(t, "", "decode", "--output-dir", out, fixture(t, "tx_success.env")); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if got := outputDirFiles(t, out); len(got) != 1 || got[0] != "0_TransactionEnvelope.txt" {
+		t.Errorf("files = %v, want [0_TransactionEnvelope.txt]", got)
+	}
+}
+
+func TestDecodeOutputDirRejectsConflictingFlags(t *testing.T) {
+	t.Parallel()
+
+	out := t.TempDir()
+	tests := [][]string{
+		{"decode", "--output-dir", out, "--output", filepath.Join(out, "x.txt"), "AAAA"},
+		{"decode", "--output-dir", out, "--interactive", "AAAA"},
+	}
+	for _, args := range tests {
+		_, _, err := run(t, "", args...)
+		if !errors.Is(err, lens.ErrInvalidArgument) {
+			t.Errorf("Execute(%v) error = %v, want ErrInvalidArgument", args, err)
+		}
 	}
 }

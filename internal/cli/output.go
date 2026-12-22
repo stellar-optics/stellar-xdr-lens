@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 )
@@ -164,5 +165,106 @@ func (s *outputSink) discard() {
 	if s.tempPath != "" {
 		_ = os.Remove(s.tempPath)
 		s.tempPath = ""
+	}
+}
+
+// directoryOutputSink writes each decoded element to its own file inside a
+// directory, named "<index>_<type>.<ext>". It is what --output-dir uses so a
+// batch, multi-record or framed stream produces one file per element instead
+// of one long stdout stream.
+//
+// The directory is created on the first write, so a run that fails before
+// producing any element leaves nothing behind. Each file is written through a
+// temporary file and renamed into place, so an interrupted run never leaves a
+// truncated element.
+type directoryOutputSink struct {
+	dir     string
+	ext     string
+	created bool
+}
+
+func newDirectoryOutputSink(dir, ext string) *directoryOutputSink {
+	return &directoryOutputSink{dir: dir, ext: ext}
+}
+
+// fileName returns the name used for the element at index. The type name is
+// reduced to characters that are safe in a file name on every platform.
+func (s *directoryOutputSink) fileName(index int, typeName string) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		default:
+			return '_'
+		}
+	}, typeName)
+	if clean == "" {
+		clean = "unknown"
+	}
+	return fmt.Sprintf("%d_%s.%s", index, clean, s.ext)
+}
+
+// Write stores data as the file for the element at index and returns its path.
+func (s *directoryOutputSink) Write(index int, typeName string, data []byte) (string, error) {
+	if !s.created {
+		if err := os.MkdirAll(s.dir, 0o755); err != nil {
+			return "", fmt.Errorf("creating output directory %s: %w", s.dir, err)
+		}
+		s.created = true
+	}
+	final := filepath.Join(s.dir, s.fileName(index, typeName))
+	tmp, err := os.CreateTemp(s.dir, "."+filepath.Base(final)+".tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("creating output file %s: %w", final, err)
+	}
+	tmpPath := tmp.Name()
+	fail := func(err error) (string, error) {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("writing %s: %w", final, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("writing %s: %w", final, err)
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("setting permissions on %s: %w", final, err)
+	}
+	if err := os.Rename(tmpPath, final); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("replacing %s: %w", final, err)
+	}
+	return final, nil
+}
+
+// outputExtension maps the selected decode output format to the file
+// extension used by --output-dir. The precedence mirrors the order in which
+// the decode command picks a formatter.
+func outputExtension(asJSON, asYAML, asCSV, asTxRep, asSummary bool, formatName string) string {
+	switch {
+	case asYAML:
+		return "yaml"
+	case formatName == "html":
+		return "html"
+	case asSummary || formatName == "summary", asTxRep || formatName == "txrep":
+		return "txt"
+	case asCSV || formatName == "csv":
+		return "csv"
+	case formatName == "mermaid":
+		return "mmd"
+	case formatName == "junit":
+		return "xml"
+	case formatName == "latex":
+		return "tex"
+	case formatName == "dot":
+		return "dot"
+	case asJSON || formatName == "json":
+		return "json"
+	default:
+		return "txt"
 	}
 }

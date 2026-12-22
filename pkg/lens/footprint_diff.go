@@ -29,7 +29,15 @@ type FootprintKeySetDiff struct {
 	Removed []string `json:"removed,omitempty"`
 	// Common holds keys present on both sides.
 	Common []string `json:"common,omitempty"`
+	// AddedBytes, RemovedBytes and CommonBytes are the summed XDR sizes of
+	// the keys in each group.
+	AddedBytes   int `json:"addedBytes,omitempty"`
+	RemovedBytes int `json:"removedBytes,omitempty"`
+	CommonBytes  int `json:"commonBytes,omitempty"`
 }
+
+// NetBytes is the change in serialized key bytes: added minus removed.
+func (d FootprintKeySetDiff) NetBytes() int { return d.AddedBytes - d.RemovedBytes }
 
 // Equal reports whether the two key sets were identical.
 func (d FootprintKeySetDiff) Equal() bool { return len(d.Added) == 0 && len(d.Removed) == 0 }
@@ -74,6 +82,7 @@ func (d FootprintDiff) Summary() string {
 type footprintKey struct {
 	key   string
 	label string
+	size  int
 }
 
 // DiffFootprintKeys computes the set difference between two ledger-key
@@ -102,13 +111,16 @@ func DiffFootprintKeys(left, right []xdr.LedgerKey) (*FootprintKeySetDiff, error
 	for _, key := range leftKeys {
 		if _, ok := rightSet[key.key]; ok {
 			diff.Common = append(diff.Common, key.label)
+			diff.CommonBytes += key.size
 		} else {
 			diff.Removed = append(diff.Removed, key.label)
+			diff.RemovedBytes += key.size
 		}
 	}
 	for _, key := range rightKeys {
 		if _, ok := leftSet[key.key]; !ok {
 			diff.Added = append(diff.Added, key.label)
+			diff.AddedBytes += key.size
 		}
 	}
 	return diff, nil
@@ -237,7 +249,7 @@ func footprintKeys(keys []xdr.LedgerKey) ([]footprintKey, error) {
 		if !ok || label == "" {
 			label = "ledger key " + id
 		}
-		out = append(out, footprintKey{key: id, label: label})
+		out = append(out, footprintKey{key: id, label: label, size: len(bytes)})
 	}
 	return out, nil
 }

@@ -1,9 +1,11 @@
 package lens
 
 import (
+	"bytes"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -105,6 +107,9 @@ func HasLintErrors(issues []LintIssue) bool {
 	return false
 }
 
+// lintRulesMu guards lintRules for concurrent registration and linting.
+var lintRulesMu sync.RWMutex
+
 // lintRules is the rule registry. Order defines the tie-break order of
 // findings that share a line, so output stays deterministic.
 var lintRules = []LintRule{
@@ -154,11 +159,18 @@ var lintRules = []LintRule{
 		Description: "a SetOptions operation may remove every way to sign for the account",
 		Check:       lintSetOptionsLockout,
 	},
+	{
+		Name:        "redundant-operation",
+		Description: "a path payment converts an asset to itself, or an operation repeats the one before it",
+		Check:       lintRedundantOperations,
+	},
 }
 
 // LintRules returns a copy of the registered rules, for documentation,
 // introspection and tests.
 func LintRules() []LintRule {
+	lintRulesMu.RLock()
+	defer lintRulesMu.RUnlock()
 	rules := make([]LintRule, len(lintRules))
 	copy(rules, lintRules)
 	return rules
@@ -174,6 +186,8 @@ func RegisterLintRule(rule LintRule) {
 	if rule.Check == nil {
 		panic("lens: RegisterLintRule called with a nil Check for " + rule.Name)
 	}
+	lintRulesMu.Lock()
+	defer lintRulesMu.Unlock()
 	for _, existing := range lintRules {
 		if existing.Name == rule.Name {
 			panic("lens: duplicate lint rule " + rule.Name)
@@ -195,8 +209,13 @@ func LintEnvelopeWithOptions(env *xdr.TransactionEnvelope, opts LintOptions) []L
 	if opts.AuthEntryTTLThreshold == 0 {
 		opts.AuthEntryTTLThreshold = DefaultAuthEntryTTLThreshold
 	}
+	lintRulesMu.RLock()
+	rules := make([]LintRule, len(lintRules))
+	copy(rules, lintRules)
+	lintRulesMu.RUnlock()
+
 	var issues []LintIssue
-	for _, rule := range lintRules {
+	for _, rule := range rules {
 		if rule.checkWithOptions != nil {
 			issues = append(issues, rule.checkWithOptions(env, opts)...)
 			continue
@@ -626,4 +645,81 @@ func lintSetOptionsLockout(env *xdr.TransactionEnvelope) []LintIssue {
 		})
 	}
 	return issues
+}
+
+// lintRedundantOperations reports operations that do no useful work:
+//
+//   - a path payment whose send and destination assets are the same and whose
+//     path is empty, so nothing is converted. A plain Payment says the same
+//     thing without involving the order books;
+//   - an operation that is byte-for-byte identical (including its source
+//     account) to the operation immediately before it. Repeating a
+//     ChangeTrust or SetOptions has no further effect, and repeating a
+//     Payment is usually a copy-and-paste slip.
+//
+// Both findings are warnings: a repeated payment can be deliberate, and lint
+// has no ledger state, so it cannot tell whether a ChangeTrust limit already
+// matches the account's current trustline. Only the repeated-in-this-envelope
+// case is detectable offline.
+func lintRedundantOperations(env *xdr.TransactionEnvelope) []LintIssue {
+	ops := envelopeOperations(env)
+	var issues []LintIssue
+	var prev []byte
+	for i, op := range ops {
+		if asset, ok := selfConvertingPathPayment(op); ok {
+			issues = append(issues, LintIssue{
+				Rule:     "redundant-operation",
+				Severity: LintWarning,
+				Path:     fmt.Sprintf("Operations[%d]", i),
+				Line:     i + 1,
+				Message: fmt.Sprintf(
+					"operation %d is a path payment that sends and receives %s with no intermediate path, so nothing is converted",
+					i, asset,
+				),
+				Hint: "use a Payment operation, or add the conversion path you intended",
+			})
+		}
+
+		// Operations that cannot be marshalled are not comparable; skip them
+		// rather than guess.
+		cur, err := op.MarshalBinary()
+		if err != nil {
+			prev = nil
+			continue
+		}
+		if prev != nil && bytes.Equal(prev, cur) {
+			issues = append(issues, LintIssue{
+				Rule:     "redundant-operation",
+				Severity: LintWarning,
+				Path:     fmt.Sprintf("Operations[%d]", i),
+				Line:     i + 1,
+				Message: fmt.Sprintf(
+					"operation %d is identical to operation %d (same type, source and arguments)",
+					i, i-1,
+				),
+				Hint: "remove the duplicate unless the repeat is intentional",
+			})
+		}
+		prev = cur
+	}
+	return issues
+}
+
+// selfConvertingPathPayment reports whether op is a path payment (strict send
+// or strict receive) whose send and destination assets are equal and whose
+// path is empty. It returns the asset's display string.
+func selfConvertingPathPayment(op xdr.Operation) (string, bool) {
+	switch op.Body.Type {
+	case xdr.OperationTypePathPaymentStrictReceive:
+		pp := op.Body.PathPaymentStrictReceiveOp
+		if pp != nil && len(pp.Path) == 0 && pp.SendAsset.Equals(pp.DestAsset) {
+			return pp.SendAsset.StringCanonical(), true
+		}
+	case xdr.OperationTypePathPaymentStrictSend:
+		pp := op.Body.PathPaymentStrictSendOp
+		if pp != nil && len(pp.Path) == 0 && pp.SendAsset.Equals(pp.DestAsset) {
+			return pp.SendAsset.StringCanonical(), true
+		}
+	}
+	return "", false
 }

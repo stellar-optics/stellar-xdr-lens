@@ -33,6 +33,8 @@ built incorrectly:
   unreachable-operation an operation follows an ACCOUNT_MERGE
   auth-entry-ttl-too-tight  a Soroban auth entry expires too close to the ledger hint
   setopt-lockout-risk   a SetOptions may leave the account unable to sign
+  redundant-operation   a path payment converts an asset to itself, or an
+                        operation repeats the one before it
 
 Each finding names the field path, its severity (ERROR or WARN), the affected
 line, and a remediation hint. The exit code is 0 when the envelope is clean and

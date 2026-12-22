@@ -50,6 +50,8 @@ func registerEnricher(t reflect.Type, fn Enricher) {
 func init() {
 	nodeHooks[reflect.TypeOf(xdr.LedgerFootprint{})] = decorateLedgerFootprint
 	nodeHooks[reflect.TypeOf(xdr.ConfigSettingEntry{})] = decorateConfigSettingEntry
+	nodeHooks[reflect.TypeOf(xdr.SorobanAuthorizationEntry{})] = decorateAuthorizationEntry
+	registerDerivedNodeFields(reflect.TypeOf(xdr.SorobanAuthorizationEntry{}), "InvocationTree")
 	registerDerivedNodeFields(reflect.TypeOf(xdr.LedgerFootprint{}), "Persistent", "Temporary", "Instance", "Other")
 	registerDerivedNodeFields(reflect.TypeOf(xdr.CreateContractArgs{}), "ContractID")
 	registerDerivedNodeFields(reflect.TypeOf(xdr.CreateContractArgsV2{}), "ContractID")
@@ -668,6 +670,11 @@ func footprintContractID(key xdr.LedgerKey) (id string) {
 func footprintKeyNote(key xdr.LedgerKey) string {
 	kind := ledgerKeyKindName(key)
 	if id := footprintContractID(key); id != "" {
+		if key.ContractData != nil {
+			if sac, ok := ParseSACStorageKey(key.ContractData.Key); ok {
+				return kind + " for " + id + ": " + sac.Description()
+			}
+		}
 		return kind + " for " + id
 	}
 	if key.Type == xdr.LedgerEntryTypeContractCode && key.ContractCode != nil {

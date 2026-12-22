@@ -102,6 +102,26 @@ jobs:
           path: coverage.out
           if-no-files-found: error
 
+  fuzz:
+    name: Fuzz smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      # A short run on every push catches inputs that panic or exhaust memory
+      # in the stream parser and the hex/base64 input handling. It is a smoke
+      # test, not exhaustive fuzzing: go test -fuzz accepts one target at a time.
+      - name: FuzzStreamParser
+        run: go test ./pkg/lens -run '^$' -fuzz '^FuzzStreamParser$' -fuzztime 10s
+
+      - name: FuzzHexInput
+        run: go test ./pkg/lens -run '^$' -fuzz '^FuzzHexInput$' -fuzztime 10s
+
   cli:
     name: CLI smoke test
     runs-on: ubuntu-latest
@@ -156,5 +176,27 @@ jobs:
           ./lens asset --file testdata/asset_usdc.txt \
             | grep -q "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"
 
+      - name: hash prints a transaction hash
+        run: ./lens hash --network testnet --file testdata/tx_success.env.txt | grep -Eq '^[0-9a-f]{64}$'
+
+      - name: inspect --json emits valid NDJSON
+        run: ./lens inspect --json --file testdata/ledger_close_meta_batch.txt | jq -e '.type'
+
+      - name: no placeholder API files
+        run: |
+          if grep -rnE 'ScoreRate|StatusTag' --include='*.go' .; then
+            echo "::error::placeholder Evaluate*/ScoreRate code is not allowed"
+            exit 1
+          fi
+
       - name: types --json is a machine-readable index
         run: ./lens types --json | jq -e '.[] | select(.name == "Hello" and .category == "overlay")'
+
+      - name: version --json reports build information
+        run: |
+          ./lens version --json | jq -e '
+            (.version | length > 0) and
+            (.commit | length > 0) and
+            (.date | length > 0) and
+            (.go_version | startswith("go"))
+          '

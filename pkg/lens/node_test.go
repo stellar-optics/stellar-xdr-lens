@@ -27,6 +27,77 @@ func nodeTestFixture(tb testing.TB, name, typeName string) *Value {
 	return v
 }
 
+// TestQueryPathPrefersExactMatches covers issue #503: two siblings that share
+// a prefix must not resolve to whichever one happens to come first.
+func TestQueryPathPrefersExactMatches(t *testing.T) {
+	t.Parallel()
+
+	structWith := func(children ...*Node) *Node {
+		return &Node{Kind: KindStruct, Children: children}
+	}
+	scalar := func(name string, value int64) *Node {
+		return &Node{Name: name, Kind: KindScalar, Value: value}
+	}
+
+	tests := []struct {
+		name  string
+		root  *Node
+		path  string
+		want  string
+		isNil bool
+	}{
+		{
+			name: "exact wins over an earlier prefix sibling",
+			root: structWith(scalar("AmountBought", 100), scalar("Amount", 200)),
+			path: "Amount",
+			want: "Amount",
+		},
+		{
+			name: "exact wins regardless of order",
+			root: structWith(scalar("Amount", 200), scalar("AmountBought", 100)),
+			path: "Amount",
+			want: "Amount",
+		},
+		{
+			name: "exact wins inside a wrapper",
+			root: structWith(structWith(scalar("AmountBought", 100), scalar("Amount", 200))),
+			path: "Amount",
+			want: "Amount",
+		},
+		{
+			name:  "ambiguous prefix resolves to nothing",
+			root:  structWith(scalar("AmountBought", 100), scalar("AmountSold", 200)),
+			path:  "Amount",
+			isNil: true,
+		},
+		{
+			name: "single prefix match still resolves",
+			root: structWith(scalar("PaymentOp", 1)),
+			path: "payment",
+			want: "PaymentOp",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := tc.root.QueryPath(tc.path)
+			if tc.isNil {
+				if got != nil {
+					t.Errorf("QueryPath(%q) = %q, want nil for an ambiguous prefix", tc.path, got.Name)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatalf("QueryPath(%q) = nil, want %q", tc.path, tc.want)
+			}
+			if got.Name != tc.want {
+				t.Errorf("QueryPath(%q) = %q, want %q", tc.path, got.Name, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuildNodeRendersByteSequences(t *testing.T) {
 	t.Parallel()
 

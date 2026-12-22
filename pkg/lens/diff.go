@@ -2,6 +2,7 @@ package lens
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -164,12 +165,17 @@ type DiffOptions struct {
 	// Threshold ignores scalar numeric differences below or equal to the given delta.
 	Threshold float64
 	// DiffThreshold is an alias for Threshold.
+	//
+	// Deprecated: Use Threshold instead.
 	DiffThreshold float64
 	// Redaction normalizes dynamic cryptographic values — hashes, signatures
 	// and derived identifiers — before the walk, so that two values which
 	// differ only in those fields compare equal. The zero value redacts
 	// nothing and preserves the historical behavior. See diff_redact.go.
 	Redaction RedactionPolicy
+
+	// cancel is set by DiffWithOptionsContext.
+	cancel *canceller
 }
 
 // nodeHashCache memoizes SHA-256 digests of Node subtrees. A digest is built
@@ -240,6 +246,29 @@ func Diff(left, right *Value) (*DiffResult, error) {
 // DiffWithOptions structurally compares two values using the supplied options.
 // The default Diff function remains positional for ordered XDR sequences.
 func DiffWithOptions(left, right *Value, options DiffOptions) (*DiffResult, error) {
+	return DiffWithOptionsContext(context.Background(), left, right, options)
+}
+
+// DiffContext is Diff bounded by ctx.
+func DiffContext(ctx context.Context, left, right *Value) (*DiffResult, error) {
+	return DiffWithOptionsContext(ctx, left, right, DiffOptions{})
+}
+
+// DiffWithOptionsContext is DiffWithOptions bounded by ctx, which is checked
+// throughout the walk and inside list alignment.
+func DiffWithOptionsContext(ctx context.Context, left, right *Value, options DiffOptions) (*DiffResult, error) {
+	if err := interrupted(ctx, "diff"); err != nil {
+		return nil, err
+	}
+	options.cancel = newCanceller(ctx)
+	res, err := diffValues(left, right, options)
+	if ctxErr := interrupted(ctx, "diff"); ctxErr != nil {
+		return nil, ctxErr
+	}
+	return res, err
+}
+
+func diffValues(left, right *Value, options DiffOptions) (*DiffResult, error) {
 	if left == nil || right == nil {
 		return nil, fmt.Errorf("%w: diff requires two decoded values", ErrInvalidArgument)
 	}
@@ -311,6 +340,9 @@ func DiffWithOptions(left, right *Value, options DiffOptions) (*DiffResult, erro
 
 // diffNodesWithOptions walks two subtrees in parallel, appending changes as it goes.
 func diffNodesWithOptions(a, b *Node, path string, out *[]Change, options DiffOptions) {
+	if options.cancel.stopped() {
+		return
+	}
 	// Check if this path is masked - if so, skip comparison entirely.
 	if options.Mask != nil && !options.Mask.Empty() && options.Mask.Matches(path) {
 		return
@@ -500,20 +532,50 @@ func extractMemoArm(n *Node) (string, any) {
 		return "None", nil
 	}
 	for _, child := range n.Children {
-		if child.Kind != KindScalar {
-			continue
-		}
-		// Memo arms: Type (enum), Text, Id, Hash, Return, HashX
+		// MemoHash and MemoReturn are byte sequences, so buildNode renders
+		// them as KindBytes instead of KindScalar. Accept both kinds for
+		// the hash arms and extract their hex string value.
 		switch child.Name {
 		case "Type":
 			continue // We'll determine type from which value arm is present
-		case "Text", "Id", "Hash", "Return", "HashX":
+		case "Text", "Id", "HashX":
+			if child.Kind != KindScalar {
+				continue
+			}
 			if child.Value != nil {
 				return child.Name, child.Value
+			}
+		case "Hash":
+			if child.Kind != KindScalar && child.Kind != KindBytes {
+				continue
+			}
+			if value, ok := memoArmValue(child); ok {
+				return "Hash", value
+			}
+		case "Return", "RetHash":
+			if child.Kind != KindScalar && child.Kind != KindBytes {
+				continue
+			}
+			if value, ok := memoArmValue(child); ok {
+				return "Return", value
 			}
 		}
 	}
 	return "None", nil
+}
+
+// memoArmValue returns the value of a memo arm node. KindBytes nodes carry
+// hex strings, but raw byte slices are normalized to hex as well.
+func memoArmValue(child *Node) (any, bool) {
+	if child.Value == nil {
+		return nil, false
+	}
+	if child.Kind == KindBytes {
+		if raw, ok := child.Value.([]byte); ok {
+			return hex.EncodeToString(raw), true
+		}
+	}
+	return child.Value, true
 }
 
 // memoValuesEquivalent checks if two memo arms represent semantically equivalent values.
@@ -692,15 +754,10 @@ func hasLedgerEntryData(n *Node) bool {
 	}
 	for _, child := range n.Children {
 		if child.Name == "Data" && child.Kind == KindStruct {
-			// Check if Data has a non-None type (i.e., not empty/void)
+			// All LedgerEntryType values indicate valid data; only an
+			// empty type field means the entry has no Data payload.
 			for _, dc := range child.Children {
 				if dc.Name == "Type" && dc.Value != nil {
-					typeStr := fmt.Sprintf("%v", dc.Value)
-					if typeStr != "LedgerEntryTypeAccount" && typeStr != "" {
-						// Actually, even Account is valid data. Just check it's not empty.
-						return true
-					}
-					// All LedgerEntryType values indicate valid data
 					return true
 				}
 			}
@@ -1021,10 +1078,16 @@ func diffAlignedLists(left, right []*Node, path string, out *[]Change, options D
 	cache := newNodeHashCache()
 	leftDigests := make([][sha256.Size]byte, len(left))
 	for i := range left {
+		if options.cancel.stopped() {
+			return
+		}
 		leftDigests[i] = cache.hash(left[i])
 	}
 	rightDigests := make([][sha256.Size]byte, len(right))
 	for j := range right {
+		if options.cancel.stopped() {
+			return
+		}
 		rightDigests[j] = cache.hash(right[j])
 	}
 	equal := func(i, j int) bool {
@@ -1037,10 +1100,16 @@ func diffAlignedLists(left, right []*Node, path string, out *[]Change, options D
 	rows, columns := len(left)+1, len(right)+1
 	lcs := make([][]int, rows)
 	for i := range rows {
+		if options.cancel.stopped() {
+			return
+		}
 		lcs[i] = make([]int, columns)
 	}
 	for i := len(left) - 1; i >= 0; i-- {
 		for j := len(right) - 1; j >= 0; j-- {
+			if options.cancel.stopped() {
+				return
+			}
 			if equal(i, j) {
 				lcs[i][j] = 1 + lcs[i+1][j+1]
 			} else if lcs[i+1][j] > lcs[i][j+1] {
@@ -1476,6 +1545,15 @@ func diffOperationLists(a, b *Node, path string, out *[]Change, options DiffOpti
 	leftOps := a.Children
 	rightOps := b.Children
 
+	// Pass 2 compares every unmatched pair, so its cost is proportional to
+	// len(leftOps) * len(rightOps). Bound that product the same way
+	// diffListsWithOptions bounds its alignment table, and fall back to
+	// positional comparison for oversized untrusted operation lists.
+	if len(leftOps) > 0 && len(rightOps) > maxAlignmentCells/len(leftOps) {
+		diffListsWithOptions(a, b, path, out, options)
+		return
+	}
+
 	matchedLeft := make([]bool, len(leftOps))
 	matchedRight := make([]bool, len(rightOps))
 
@@ -1502,6 +1580,9 @@ func diffOperationLists(a, b *Node, path string, out *[]Change, options DiffOpti
 			continue
 		}
 		for j := 0; j < len(rightOps); j++ {
+			if options.cancel.stopped() {
+				return
+			}
 			if matchedRight[j] {
 				continue
 			}
@@ -1690,6 +1771,16 @@ func diffEventLists(a, b *Node, path string, out *[]Change, options DiffOptions)
 	leftEvents := a.Children
 	rightEvents := b.Children
 
+	// The matching passes below are quadratic. Soroban metadata is untrusted
+	// input, so a crafted event list could make the compare unbounded. When the
+	// pair product exceeds the alignment budget, compare positionally, which is
+	// linear and never silently drops an event.
+	if len(leftEvents) > 0 && len(rightEvents) > 0 &&
+		len(leftEvents) > maxAlignmentCells/len(rightEvents) {
+		diffEventListsByPosition(leftEvents, rightEvents, path, out, options)
+		return
+	}
+
 	leftMetas := make([]eventLogMeta, len(leftEvents))
 	for i, e := range leftEvents {
 		leftMetas[i] = extractEventLogMeta(e)
@@ -1711,6 +1802,9 @@ func diffEventLists(a, b *Node, path string, out *[]Change, options DiffOptions)
 	// Pass 1: exact match on contract ID and full topic signature.
 	for i := range leftEvents {
 		for j := range rightEvents {
+			if options.cancel.stopped() {
+				return
+			}
 			if matchedRight[j] {
 				continue
 			}
@@ -1730,6 +1824,9 @@ func diffEventLists(a, b *Node, path string, out *[]Change, options DiffOptions)
 			continue
 		}
 		for j := range rightEvents {
+			if options.cancel.stopped() {
+				return
+			}
 			if matchedRight[j] {
 				continue
 			}
@@ -1760,6 +1857,25 @@ func diffEventLists(a, b *Node, path string, out *[]Change, options DiffOptions)
 		if !m {
 			diffNodesWithOptions(nil, rightEvents[j], path+"["+strconv.Itoa(j)+"]", out, options)
 		}
+	}
+}
+
+// diffEventListsByPosition compares events at the same index. It is the bounded
+// fallback for diffEventLists when the quadratic matching would be too costly.
+func diffEventListsByPosition(left, right []*Node, path string, out *[]Change, options DiffOptions) {
+	maxLen := len(left)
+	if len(right) > maxLen {
+		maxLen = len(right)
+	}
+	for i := range maxLen {
+		var lc, rc *Node
+		if i < len(left) {
+			lc = left[i]
+		}
+		if i < len(right) {
+			rc = right[i]
+		}
+		diffNodesWithOptions(lc, rc, path+"["+strconv.Itoa(i)+"]", out, options)
 	}
 }
 

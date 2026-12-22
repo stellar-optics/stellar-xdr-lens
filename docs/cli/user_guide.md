@@ -14,6 +14,8 @@ This guide provides an end-to-end walkthrough of every command, practical Unix p
   - [`lens diff`](#lens-diff)
   - [`lens meta-diff`](#lens-meta-diff)
   - [`lens explain`](#lens-explain)
+  - [`lens inspect`](#lens-inspect)
+  - [`lens hash`](#lens-hash)
   - [`lens explore` (TUI)](#lens-explore-tui)
   - [`lens types`](#lens-types)
   - [Secondary Subcommands](#secondary-subcommands)
@@ -198,6 +200,32 @@ $ lens meta-diff --json meta.xdr | jq '.changes[] | select(.asset == "native")'
 
 ---
 
+### `lens inspect`
+
+Print one line of metrics per record of a payload or stream (newline-separated base64 or framed binary): index, type, bytes, transaction, operation and failed counts, fee charged and Soroban instructions.
+
+```bash
+$ lens inspect --file testdata/ledger_close_meta_batch.txt
+$ lens inspect --json --total --file records.xdr | jq .
+```
+
+`--type` forces the record type, `--json` emits NDJSON, and `--total` appends an aggregate line (its `index` is the record count).
+
+---
+
+### `lens hash`
+
+Compute a transaction hash or ledger header hash offline.
+
+```bash
+$ lens hash --file testdata/tx_success.env.txt --network testnet
+$ lens hash --file testdata/ledger_header_history.txt --json
+```
+
+Transactions require `--network` (`mainnet`, `testnet`, `futurenet` or a passphrase). For fee bumps `--json` also reports `innerHash`.
+
+---
+
 ### `lens explain`
 
 Explains transactions, result codes, and execution failures in plain, actionable English.
@@ -345,9 +373,23 @@ $ source <(lens completion zsh)
 ```
 
 #### `lens version`
-Displays semantic version and Git build metadata.
+Displays the version, commit, build date, and Go version. Values not stamped at
+build time are read from the module build info, with `unknown` as the fallback.
 ```console
 $ lens version
+lens v0.2.0
+commit: 1a2b3c4d5e6f
+built: 2026-12-22T10:00:00Z
+go: go1.25.0
+
+# Machine-readable output for scripts and CI
+$ lens version --json
+{
+  "version": "v0.2.0",
+  "commit": "1a2b3c4d5e6f",
+  "date": "2026-12-22T10:00:00Z",
+  "go_version": "go1.25.0"
+}
 ```
 
 ---
