@@ -83,3 +83,57 @@ tool running in someone's CI pipeline.
 them anywhere. That said, treat XDR the way you treat any data — an envelope
 may reveal account addresses, amounts and memos, so think before pasting one
 from a private system into a public issue.
+
+### Verifying releases
+
+Only download `lens` binaries from the
+[GitHub Releases](https://github.com/stellar-optics/stellar-xdr-lens/releases)
+page. Each tag publishes an archive per supported target
+(`lens_<OS>_<arch>.tar.gz`, or `.zip` for Windows with `lens.exe` inside), a
+`checksums.txt`, one SPDX JSON SBOM per archive
+(`<archive>.sbom.json`), and a build provenance attestation bundle.
+
+1. **Download a specific version and its checksums.**
+
+   ```sh
+   gh release download v0.1.0 --repo stellar-optics/stellar-xdr-lens \
+     --pattern 'lens_Linux_x86_64.tar.gz' --pattern 'checksums.txt'
+   ```
+
+2. **Verify the checksum.**
+
+   ```sh
+   sha256sum --check --ignore-missing checksums.txt
+   # macOS: shasum -a 256 --check --ignore-missing checksums.txt
+   ```
+
+3. **Inspect the SBOM.** Each archive has a Syft-generated SPDX JSON SBOM
+   attached as `<archive>.sbom.json`. Download it and inspect it with `syft`,
+   `jq` or any SPDX viewer:
+
+   ```sh
+   gh release download v0.1.0 --repo stellar-optics/stellar-xdr-lens \
+     --pattern 'lens_Linux_x86_64.tar.gz.sbom.json'
+   jq '.packages[] | {name, versionInfo, licenseConcluded}' \
+     lens_Linux_x86_64.tar.gz.sbom.json
+   ```
+
+4. **Verify build provenance.** Releases are built by GitHub Actions using
+   GoReleaser. The workflow creates a GitHub build provenance attestation over
+   the exact release assets listed in `checksums.txt` (the same digests that
+   are uploaded to the draft release). Verify with the GitHub CLI:
+
+   ```sh
+   gh attestation verify lens_Linux_x86_64.tar.gz \
+     --repo stellar-optics/stellar-xdr-lens
+   ```
+
+   The command checks the artifact digest against the attestation and shows
+   the repository, workflow, tag and commit that produced it. No repository
+   secrets or signing keys are required; the workflow uses OIDC and the
+   built-in `GITHUB_TOKEN` with minimal permissions.
+
+5. **Check version and commit mapping.** The release tag is injected into the
+   binary as `internal/cli.Version`, and the tagged commit is injected as
+   `internal/cli.Commit`. Run `lens version --json` and compare the `version`
+   with the release tag and `commit` with the tagged commit's full SHA.

@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.25"
+  GORELEASER_VERSION: "v2.20.7"
+  SYFT_VERSION: "v1.58.0"
+
+jobs:
+  release:
+    name: Build, sign metadata and draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write       # create the draft release and upload assets
+      id-token: write       # OIDC token for build provenance attestation
+      attestations: write   # store the provenance attestation
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      # GoReleaser's sboms section invokes Syft for every release archive.
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        with:
+          syft-version: ${{ env.SYFT_VERSION }}
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: ${{ env.GORELEASER_VERSION }}
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Attests the exact files listed in checksums.txt, which are the assets
+      # GoReleaser uploaded to the draft release.
+      - name: Generate build provenance attestation
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+
+      - name: Attach provenance bundle to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp "${{ steps.attest.outputs.bundle-path }}" dist/provenance.intoto.jsonl
+          gh release upload "${GITHUB_REF_NAME}" \
+            dist/provenance.intoto.jsonl \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber

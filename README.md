@@ -56,6 +56,68 @@ cd stellar-xdr-lens
 go build ./cmd/lens
 ```
 
+### Prebuilt releases and verification
+
+Tagged releases publish draft-then-final GitHub releases with binaries for
+Linux, macOS and Windows on x86_64 and arm64. Archives are `tar.gz` except on
+Windows, which uses `zip` and contains `lens.exe`.
+
+```sh
+# Download the archive and checksums for a specific version (replace OS/ARCH)
+gh release download v0.1.0 --repo stellar-optics/stellar-xdr-lens \
+  --pattern 'lens_Linux_x86_64.tar.gz' \
+  --pattern 'checksums.txt'
+```
+
+Archive names are `lens_<OS>_<arch>.tar.gz` (or `.zip` on Windows), where
+`<OS>` is `Linux`, `Darwin` or `Windows` and `<arch>` is `x86_64` or `arm64`.
+Verify the checksum before extracting:
+
+```sh
+sha256sum --check --ignore-missing checksums.txt
+# macOS: shasum -a 256 --check --ignore-missing checksums.txt
+```
+
+The same release includes an SPDX JSON SBOM per archive, named
+`<archive>.sbom.json` (for example `lens_Linux_x86_64.tar.gz.sbom.json`).
+Inspect it with any SPDX tool or as JSON:
+
+```sh
+gh release download v0.1.0 --repo stellar-optics/stellar-xdr-lens \
+  --pattern 'lens_Linux_x86_64.tar.gz.sbom.json'
+syft scan sbom:lens_Linux_x86_64.tar.gz.sbom.json
+# or: jq '.packages[] | {name, versionInfo, licenseConcluded}' <file>.sbom.json
+```
+
+Each release archive and SBOM listed in `checksums.txt` is covered by a GitHub
+build provenance attestation for the exact release asset digest. Verify a
+downloaded archive with the GitHub CLI:
+
+```sh
+gh attestation verify lens_Linux_x86_64.tar.gz \
+  --repo stellar-optics/stellar-xdr-lens
+```
+
+The attestation proves which repository, workflow, tag and commit built the
+artifact. You can also download the attached provenance bundle
+(`provenance.intoto.jsonl`) from the release page and inspect it as JSON. The
+workflow uses only the repository's built-in `GITHUB_TOKEN`; it needs no
+maintainer secrets.
+
+The binary's version and commit come from the release tag and the tagged
+commit. Check them locally after extracting:
+
+```sh
+./lens version --json
+# {"version":"v0.1.0","commit":"<40-char tagged commit>",
+#  "date":"<commit timestamp>","go_version":"go1.25.x"}
+```
+
+`lens version` reports `internal/cli.Version`, `Commit` and `Date`, injected by
+GoReleaser with `-X`, so the tag, the binary's `version` and the release
+metadata match. Local `make build` and `go install` stamps the same fields
+from the local git checkout.
+
 Everything runs offline. `lens` makes no network calls, which makes it safe on
 unsigned transactions and deterministic in CI.
 
