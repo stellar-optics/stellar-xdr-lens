@@ -5,6 +5,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/stellar/go-stellar-sdk/strkey"
 )
 
 // Deterministic hash and signature redaction for structural diffs.
@@ -235,9 +237,9 @@ func RedactAddress(addr string) string {
 const RedactedAddressMarker = "..."
 
 // strkeyAddressPattern finds runs of base32 characters that start with a
-// Stellar strkey version byte. Candidate length is validated separately, so an
-// unrelated uppercase identifier is left alone.
-var strkeyAddressPattern = regexp.MustCompile(`[GCMSTLXB][A-Z2-7]{20,}`)
+// Stellar strkey version byte. Candidates are checksum-validated separately, so
+// an unrelated uppercase identifier is left alone.
+var strkeyAddressPattern = regexp.MustCompile(`[GCMSTLXBP][A-Z2-7]{20,}`)
 
 // RedactAddresses replaces every Stellar strkey address in text with its
 // masked form. It is the stream-level counterpart of RedactAddress and is what
@@ -252,23 +254,16 @@ func RedactAddresses(text string) string {
 	})
 }
 
-// isStrkeyAddress reports whether token has the exact length of a Stellar
-// strkey for its version byte. Checking the length avoids masking arbitrary
-// long uppercase strings that merely resemble an address.
+// isStrkeyAddress reports whether token is a valid Stellar strkey. DecodeAny
+// verifies the version byte, checksum and per-version payload length, including
+// the variable-length SEP-23 signed payload (P...) form, so unrelated base32
+// strings with a coincidentally matching length are not masked.
 func isStrkeyAddress(token string) bool {
 	if token == "" {
 		return false
 	}
-	switch token[0] {
-	case 'G', 'C', 'S', 'T', 'X', 'L':
-		return len(token) == 56
-	case 'M':
-		return len(token) == 69
-	case 'B':
-		return len(token) == 72
-	default:
-		return false
-	}
+	_, _, err := strkey.DecodeAny(token)
+	return err == nil
 }
 
 // RedactionPolicyFromNames builds a policy from category names, which is how

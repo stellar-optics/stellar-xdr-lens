@@ -1832,3 +1832,157 @@ func TestBuildChangeTrustOp(t *testing.T) {
 		t.Fatalf("EncodeTransactionEnvelopeBase64 failed: %v", err)
 	}
 }
+
+func TestBuildEnvelopePreservesLargeSequenceAndStroopAmount(t *testing.T) {
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+	const seq = "9007199254740993"
+	txJSON := []byte(`{
+		"source_account": "` + validAccount + `",
+		"fee": 100,
+		"sequence": ` + seq + `,
+		"operations": [
+			{"type": "payment", "destination": "` + validAccount + `", "asset": "native", "amount": 100}
+		]
+	}`)
+
+	for _, tc := range []struct {
+		name  string
+		build func([]byte) (xdr.TransactionEnvelope, error)
+	}{
+		{"BuildTransactionEnvelopeFromJSON", BuildTransactionEnvelopeFromJSON},
+		{"BuildTransactionEnvelopeFromJSONStrict", BuildTransactionEnvelopeFromJSONStrict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := tc.build(txJSON)
+			if err != nil {
+				t.Fatalf("build error = %v", err)
+			}
+			if got := int64(env.V1.Tx.SeqNum); got != 9007199254740993 {
+				t.Errorf("sequence = %d, want 9007199254740993", got)
+			}
+			if got := env.V1.Tx.Operations[0].Body.PaymentOp.Amount; got != 100 {
+				t.Errorf("payment amount = %d, want 100 stroops", got)
+			}
+		})
+	}
+}
+
+func TestBuildSorobanDataFootprintInstructionsAndArchive(t *testing.T) {
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+	otherAccount := "GCJNHFXJEQEY54NPKU4DBMT5WOBJUHMYSFBDAQF4OMTEGJN4BQU7ZST6"
+	thirdAccount := "GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ"
+
+	accountKey := func(addr string) xdr.LedgerKey {
+		return xdr.LedgerKey{
+			Type:    xdr.LedgerEntryTypeAccount,
+			Account: &xdr.LedgerKeyAccount{AccountId: xdr.MustAddress(addr)},
+		}
+	}
+	mustKey := func(key xdr.LedgerKey) string {
+		t.Helper()
+		encoded, err := key.MarshalBinaryBase64()
+		if err != nil {
+			t.Fatalf("marshalling ledger key: %v", err)
+		}
+		return encoded
+	}
+	ro1 := mustKey(accountKey(validAccount))
+	ro2 := mustKey(accountKey(otherAccount))
+	rw := mustKey(accountKey(thirdAccount))
+
+	spec := &TxSpec{
+		SourceAccount: validAccount,
+		Fee:           10000,
+		Sequence:      100,
+		Operations: []OperationSpec{{
+			Type:         "invoke_host_function",
+			Function:     "invoke_contract",
+			ContractID:   strkey.MustEncode(strkey.VersionByteContract, make([]byte, 32)),
+			FunctionName: "transfer",
+			Args:         []any{validAccount, 1000},
+		}},
+		SorobanData: &SorobanDataSpec{
+			ResourceFee:     5000,
+			Instructions:    400000,
+			DiskReadBytes:   100,
+			WriteBytes:      200,
+			ReadOnly:        []string{ro1, ro2},
+			ReadWrite:       []string{rw},
+			ArchivedEntries: []uint32{1},
+		},
+	}
+
+	env, err := BuildTransactionEnvelope(spec)
+	if err != nil {
+		t.Fatalf("failed Soroban envelope: %v", err)
+	}
+	data := env.V1.Tx.Ext.SorobanData
+	if data == nil {
+		t.Fatal("SorobanData is nil")
+	}
+	if len(data.Resources.Footprint.ReadOnly) != 2 || len(data.Resources.Footprint.ReadWrite) != 1 {
+		t.Fatalf("footprint sizes = %d/%d, want 2/1", len(data.Resources.Footprint.ReadOnly), len(data.Resources.Footprint.ReadWrite))
+	}
+	if data.Resources.Footprint.ReadOnly[0].MustAccount().AccountId.Address() != validAccount {
+		t.Errorf("first read-only key does not match input account")
+	}
+	if data.Resources.Footprint.ReadOnly[1].MustAccount().AccountId.Address() != otherAccount {
+		t.Errorf("second read-only key does not match input account")
+	}
+	if data.Resources.Footprint.ReadWrite[0].MustAccount().AccountId.Address() != thirdAccount {
+		t.Errorf("read-write key does not match input account")
+	}
+	if data.Resources.Instructions != 400000 {
+		t.Errorf("instructions = %d, want 400000", data.Resources.Instructions)
+	}
+	if data.Ext.V != 1 || data.Ext.ResourceExt == nil || len(data.Ext.ResourceExt.ArchivedSorobanEntries) != 1 || data.Ext.ResourceExt.ArchivedSorobanEntries[0] != 1 {
+		t.Errorf("SorobanTransactionDataExt = %+v, want V1 with archived entry [1]", data.Ext)
+	}
+
+	// Structured LedgerKey entries are accepted in JSON too.
+	txJSON := []byte(`{
+		"source_account": "` + validAccount + `",
+		"fee": 10000,
+		"sequence": 100,
+		"operations": [],
+		"soroban_data": {
+			"resource_fee": 5000,
+			"instructions": 400000,
+			"read_only": [
+				{"Type": "LedgerEntryTypeAccount", "Account": {"AccountId": "` + validAccount + `"}}
+			],
+			"read_write": [
+				{"Type": "LedgerEntryTypeAccount", "Account": {"AccountId": "` + otherAccount + `"}}
+			]
+		}
+	}`)
+	jsonEnv, err := BuildTransactionEnvelopeFromJSONStrict(txJSON)
+	if err != nil {
+		t.Fatalf("strict JSON build error = %v", err)
+	}
+	jsonData := jsonEnv.V1.Tx.Ext.SorobanData
+	if jsonData == nil || len(jsonData.Resources.Footprint.ReadOnly) != 1 || len(jsonData.Resources.Footprint.ReadWrite) != 1 {
+		t.Fatalf("structured footprint not populated: %+v", jsonData)
+	}
+	if jsonData.Resources.Instructions != 400000 {
+		t.Errorf("JSON instructions = %d, want 400000", jsonData.Resources.Instructions)
+	}
+}
+
+func TestStrictRejectsUnknownSorobanDataField(t *testing.T) {
+	validAccount := "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW"
+	txJSON := []byte(`{
+		"source_account": "` + validAccount + `",
+		"fee": 100,
+		"sequence": 1,
+		"operations": [],
+		"soroban_data": {"resource_fee": 5000, "readonly": []}
+	}`)
+	err := ValidateJSON(txJSON, StrictTxSpecSchema())
+	if err == nil {
+		t.Fatal("expected strict validation to reject unknown soroban_data.readonly")
+	}
+	if !strings.Contains(err.Error(), "soroban_data.readonly") {
+		t.Fatalf("error %q does not name soroban_data.readonly", err.Error())
+	}
+}
