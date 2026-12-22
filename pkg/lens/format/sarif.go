@@ -166,6 +166,117 @@ func (f *SARIFFormatter) FormatAll(w io.Writer, values []*lens.Value) error {
 	return f.writeLog(w, summaries...)
 }
 
+// FormatLint writes a SARIF 2.1.0 log describing static-analysis findings from
+// lens lint. Each result uses the lint rule name as ruleId, maps ERROR to the
+// SARIF error level and WARN to warning, and records the finding path, line
+// and hint, so GitHub Code Scanning and VS Code can annotate the finding.
+//
+// rules supplies human-readable rule metadata, typically lens.LintRules();
+// the output is deterministic with rules and results sorted by rule id.
+func (f *SARIFFormatter) FormatLint(w io.Writer, issues []lens.LintIssue, rules []lens.LintRule) error {
+	descriptions := make(map[string]string, len(rules))
+	for _, r := range rules {
+		descriptions[r.Name] = r.Description
+	}
+
+	levelFor := map[string]string{}
+	results := make([]sarifResult, 0, len(issues))
+	for _, issue := range issues {
+		level := sarifLevelWarning
+		if issue.Severity == lens.LintError {
+			level = sarifLevelError
+		}
+		if prev, ok := levelFor[issue.Rule]; !ok || severityRank(level) > severityRank(prev) {
+			levelFor[issue.Rule] = level
+		}
+
+		msg := issue.Message
+		if issue.Hint != "" {
+			if msg != "" {
+				msg += " "
+			}
+			msg += "Hint: " + issue.Hint
+		}
+
+		locName := issue.Path
+		if locName == "" {
+			locName = "transaction"
+		}
+		loc := sarifLogicalLocation{
+			Name:               locName,
+			Kind:               "transaction",
+			FullyQualifiedName: issue.Path,
+		}
+		props := map[string]any{
+			"severity": string(issue.Severity),
+			"line":     issue.Line,
+		}
+		if issue.Path != "" {
+			props["path"] = issue.Path
+		}
+		if issue.Hint != "" {
+			props["hint"] = issue.Hint
+		}
+		results = append(results, sarifResult{
+			RuleID:     issue.Rule,
+			Level:      level,
+			Message:    sarifText{Text: msg},
+			Locations:  []sarifLocation{{LogicalLocations: []sarifLogicalLocation{loc}}},
+			Properties: props,
+		})
+	}
+
+	ids := make([]string, 0, len(levelFor))
+	for id := range levelFor {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	ruleIndex := make(map[string]int, len(ids))
+	ruleList := make([]sarifRule, 0, len(ids))
+	for i, id := range ids {
+		ruleIndex[id] = i
+		desc := descriptions[id]
+		if desc == "" {
+			desc = "Lens lint rule: " + strings.ReplaceAll(id, "_", " ")
+		}
+		ruleList = append(ruleList, sarifRule{
+			ID:                   id,
+			Name:                 sarifRuleName(id),
+			ShortDescription:     sarifText{Text: desc},
+			DefaultConfiguration: sarifRuleConfig{Level: levelFor[id]},
+			Properties:           map[string]string{"tags": "stellar,lint"},
+		})
+	}
+	for i := range results {
+		idx := ruleIndex[results[i].RuleID]
+		results[i].RuleIndex = &idx
+	}
+
+	doc := sarifLog{
+		Schema:  "https://json.schemastore.org/sarif-2.1.0.json",
+		Version: "2.1.0",
+		Runs: []sarifRun{{
+			Tool: sarifTool{Driver: sarifDriver{
+				Name:           f.toolName,
+				InformationURI: f.toolURI,
+				Rules:          ruleList,
+			}},
+			Results: results,
+		}},
+	}
+
+	body, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fmt.Errorf("format: marshal sarif: %w", err)
+	}
+	body = append(body, '\n')
+	if _, err := w.Write(body); err != nil {
+		return fmt.Errorf("format: write sarif: %w", err)
+	}
+	return nil
+}
+
 // writeLog builds and emits the SARIF document for the given summaries.
 func (f *SARIFFormatter) writeLog(w io.Writer, summaries ...*lens.Summary) error {
 	rules := map[string]*sarifRule{}
