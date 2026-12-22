@@ -32,6 +32,7 @@ func newExplainCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Com
 		formatName     string
 		network        string
 		simulationFile string
+		typeName       string
 	)
 
 	cmd := &cobra.Command{
@@ -92,7 +93,12 @@ lumen buying liabilities behind dest_full.`,
 				return err
 			}
 
-			primary, err := lens.Decode(payload)
+			var primary *lens.Value
+			if typeName != "" {
+				primary, err = lens.DecodeAs(payload, typeName)
+			} else {
+				primary, err = lens.Decode(payload)
+			}
 			if err != nil {
 				return err
 			}
@@ -166,6 +172,31 @@ lumen buying liabilities behind dest_full.`,
 				}
 				if failOnErr && summary.Outcome != nil && !summary.Outcome.Success {
 					return errTransactionFailed
+				}
+				return nil
+			}
+
+			if summary.Explanation != "" {
+				switch {
+				case asJSON:
+					enc := json.NewEncoder(stdout)
+					enc.SetIndent("", "  ")
+					if err := enc.Encode(summary); err != nil {
+						return fmt.Errorf("encoding explanation: %w", err)
+					}
+				case asMarkdown:
+					if _, err := fmt.Fprintf(stdout, "## %s\n\n```\n%s```\n", summary.Headline, summary.Explanation); err != nil {
+						return fmt.Errorf("writing explanation: %w", err)
+					}
+				default:
+					if _, err := fmt.Fprint(stdout, summary.Explanation); err != nil {
+						return fmt.Errorf("writing explanation: %w", err)
+					}
+				}
+				if breakdown != nil {
+					if _, err := fmt.Fprintf(stdout, "\n%s", breakdown.String()); err != nil {
+						return fmt.Errorf("writing resource breakdown: %w", err)
+					}
 				}
 				return nil
 			}
@@ -318,6 +349,8 @@ lumen buying liabilities behind dest_full.`,
 		`output format: "sarif" emits SARIF 2.1.0 for GitHub Code Scanning and GitLab Security`)
 	cmd.Flags().StringVar(&network, "network", "public",
 		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
+	cmd.Flags().StringVarP(&typeName, "type", "t", "",
+		"decode the input as this XDR type before explaining (e.g. LedgerHeader, SorobanTransactionData, ScpStatement)")
 
 	return cmd
 }

@@ -41,6 +41,7 @@ func newDiffCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comman
 		diffThreshold     float64
 		normalizeVersions []string
 		baseXDR           string
+		timeSeries        bool
 	)
 
 	cmd := &cobra.Command{
@@ -67,7 +68,9 @@ Three modes change what is compared rather than how it is printed:
   --footprint          compare the Soroban ledger footprints of two
                         envelopes (or SorobanTransactionData) as sets;
   --stats              print only the statistical summary of the diff;
-  --summary-detail     print JSON statistics of changes by kind, depth, section and operation.
+  --summary-detail     print JSON statistics of changes by kind, depth, section and operation;
+  --time-series        compare a sequence of values and show each changed field's
+                        evolution over time (ledger by ledger).
 
 --include-paths and --exclude-paths narrow which changed paths are reported.
 A pattern is a dot-separated field path; * and ? are glob metacharacters within
@@ -121,8 +124,19 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
   lens diff --summary-detail before.xdr after.xdr
   lens diff --diff-threshold 5 before.xdr after.xdr
   lens diff --exit-code a.xdr b.xdr   # non-zero when they differ`,
-		Args: cobra.MaximumNArgs(3),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if timeSeries {
+				return nil
+			}
+			return cobra.MaximumNArgs(3)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if timeSeries {
+				if baseXDR != "" || jsonPatch || unified || sideBySide || markdownOnly || footprintMode || statsOnly || summaryOnly || summaryDetail {
+					return fmt.Errorf("%w: --time-series cannot be combined with --base or other diff output modes", lens.ErrInvalidArgument)
+				}
+				return runTimeSeriesDiff(stdout, args, typeName, asJSON, g.quiet, exitDiff, includePaths, excludePaths, maskPaths, redact, redactFields, diffThreshold, alignLists, alignOps, semantic, unorderedSigners, normalizeVersions, stdin)
+			}
 			if diffThreshold < 0 {
 				return fmt.Errorf("%w: --diff-threshold must be non-negative", lens.ErrInvalidArgument)
 			}
@@ -398,6 +412,8 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 		"exit with a non-zero status when the values differ")
 	cmd.Flags().StringVar(&baseXDR, "base", "",
 		"common ancestor XDR for a three-way diff: --base BASE LEFT RIGHT")
+	cmd.Flags().BoolVar(&timeSeries, "time-series", false,
+		"compare a sequence of XDR values and show each changed field over time")
 
 	return cmd
 }
@@ -586,6 +602,83 @@ func writeKeySet(b *strings.Builder, set lens.FootprintKeySetDiff) {
 	if !set.Equal() {
 		fmt.Fprintf(b, "  key bytes: +%d -%d (net %+d)\n", set.AddedBytes, set.RemovedBytes, set.NetBytes())
 	}
+}
+
+func runTimeSeriesDiff(stdout io.Writer, args []string, typeName string, asJSON, quietMode, exitDiff bool, includePaths, excludePaths, maskPaths, redact, redactFields []string, diffThreshold float64, alignLists, alignOps, semantic, unorderedSigners bool, normalizeVersions []string, stdin io.Reader) error {
+	if diffThreshold < 0 {
+		return fmt.Errorf("%w: --diff-threshold must be non-negative", lens.ErrInvalidArgument)
+	}
+	if len(args) < 2 {
+		return fmt.Errorf("%w: --time-series needs at least two values", lens.ErrInvalidArgument)
+	}
+	payloads := make([]string, 0, len(args))
+	stdinUsed := false
+	for _, arg := range args {
+		if arg == stdinMarker {
+			if stdinUsed {
+				return fmt.Errorf("%w: stdin can only be read once", lens.ErrInvalidArgument)
+			}
+			stdinUsed = true
+		}
+		payload, err := readOperand(arg, stdin)
+		if err != nil {
+			return err
+		}
+		payloads = append(payloads, payload)
+	}
+
+	filter, err := lens.NewPathFilter(includePaths, excludePaths)
+	if err != nil {
+		return err
+	}
+	maskFilter, err := lens.NewPathFilter(maskPaths, nil)
+	if err != nil {
+		return err
+	}
+	redaction, err := lens.RedactionPolicyFromNames(redact)
+	if err != nil {
+		return err
+	}
+	for _, fields := range redactFields {
+		for _, field := range strings.Split(fields, ",") {
+			if field = strings.TrimSpace(field); field != "" {
+				redaction.Fields = append(redaction.Fields, field)
+			}
+		}
+	}
+	result, err := lens.DiffTimeSeriesBase64(payloads, typeName, lens.DiffOptions{
+		AlignLists:        alignLists,
+		AlignOps:          alignOps,
+		Semantic:          semantic,
+		UnorderedSigners:  unorderedSigners,
+		Filter:            filter,
+		Mask:              maskFilter,
+		Threshold:         diffThreshold,
+		Redaction:         redaction,
+		NormalizeVersions: len(normalizeVersions) > 0,
+	})
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case quietMode:
+		// Print nothing; the exit code carries the answer.
+	case asJSON:
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			return fmt.Errorf("encoding time-series diff: %w", err)
+		}
+	default:
+		if _, err := io.WriteString(stdout, result.String()); err != nil {
+			return fmt.Errorf("writing time-series diff: %w", err)
+		}
+	}
+	if (exitDiff || quietMode) && !result.Equal() {
+		return errValuesDiffer
+	}
+	return nil
 }
 
 // errValuesDiffer now lives in exitcodes.go with the strict exit-code policy:
