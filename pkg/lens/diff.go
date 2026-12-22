@@ -1726,6 +1726,16 @@ func diffEventLists(a, b *Node, path string, out *[]Change, options DiffOptions)
 	leftEvents := a.Children
 	rightEvents := b.Children
 
+	// The matching passes below are quadratic. Soroban metadata is untrusted
+	// input, so a crafted event list could make the compare unbounded. When the
+	// pair product exceeds the alignment budget, compare positionally, which is
+	// linear and never silently drops an event.
+	if len(leftEvents) > 0 && len(rightEvents) > 0 &&
+		len(leftEvents) > maxAlignmentCells/len(rightEvents) {
+		diffEventListsByPosition(leftEvents, rightEvents, path, out, options)
+		return
+	}
+
 	leftMetas := make([]eventLogMeta, len(leftEvents))
 	for i, e := range leftEvents {
 		leftMetas[i] = extractEventLogMeta(e)
@@ -1796,6 +1806,25 @@ func diffEventLists(a, b *Node, path string, out *[]Change, options DiffOptions)
 		if !m {
 			diffNodesWithOptions(nil, rightEvents[j], path+"["+strconv.Itoa(j)+"]", out, options)
 		}
+	}
+}
+
+// diffEventListsByPosition compares events at the same index. It is the bounded
+// fallback for diffEventLists when the quadratic matching would be too costly.
+func diffEventListsByPosition(left, right []*Node, path string, out *[]Change, options DiffOptions) {
+	maxLen := len(left)
+	if len(right) > maxLen {
+		maxLen = len(right)
+	}
+	for i := range maxLen {
+		var lc, rc *Node
+		if i < len(left) {
+			lc = left[i]
+		}
+		if i < len(right) {
+			rc = right[i]
+		}
+		diffNodesWithOptions(lc, rc, path+"["+strconv.Itoa(i)+"]", out, options)
 	}
 }
 
