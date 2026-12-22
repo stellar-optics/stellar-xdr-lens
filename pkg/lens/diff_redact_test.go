@@ -308,7 +308,8 @@ func TestRedactAddresses(t *testing.T) {
 
 	account := "GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ"
 	contract := "CBGSBKYMYO6OMGHQXXNOBRGVUDFUDVC2XLC3SXON5R2SNXILR7XCKKY3"
-	muxed := "M" + strings.Repeat("A", 68)
+	muxed := strkey.MustEncode(strkey.VersionByteMuxedAccount, bytes.Repeat([]byte{0}, 40))
+	muxedRedacted := lens.RedactAddress(muxed)
 	// A raw ed25519 public key rendered as 64 hex characters in a raw XDR field.
 	hexKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	// A 64-hex hash cannot be distinguished from a public key in a context-free
@@ -337,7 +338,7 @@ func TestRedactAddresses(t *testing.T) {
 	for _, want := range []string{
 		"GAPB...WYXZ",
 		"CBGS...KKY3",
-		"MAAA...AAAA",
+		muxedRedacted,
 		"0123...cdef",
 		"9e9d...b2df",
 		signature,

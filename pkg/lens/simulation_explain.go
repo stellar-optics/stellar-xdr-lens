@@ -139,11 +139,16 @@ func parseFlexibleInt64(raw json.RawMessage) int64 {
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		v, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return 0
+		}
 		return v
 	}
 	var v int64
-	_ = json.Unmarshal(raw, &v)
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return 0
+	}
 	return v
 }
 
@@ -153,11 +158,16 @@ func parseFlexibleUint64(raw json.RawMessage) uint64 {
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		v, _ := strconv.ParseUint(strings.TrimSpace(s), 10, 64)
+		v, err := strconv.ParseUint(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return 0
+		}
 		return v
 	}
 	var v uint64
-	_ = json.Unmarshal(raw, &v)
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return 0
+	}
 	return v
 }
 

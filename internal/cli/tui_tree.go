@@ -11,9 +11,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/term"
+
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens/format"
-	"golang.org/x/term"
 )
 
 // treeRow represents a single visible line in the interactive tree explorer.
@@ -1115,7 +1116,7 @@ func (t *TUITree) renderTabs() string {
 func (t *TUITree) Run() error {
 	reader := bufio.NewReader(t.in)
 	var tty *os.File
-	var restoreTerminal func() error
+	var restoreTerminal func()
 
 	// A *os.File is the real process stdin. Tests and callers that inject a
 	// reader continue through the model-only path. In production, payload stdin
@@ -1140,13 +1141,15 @@ func (t *TUITree) Run() error {
 			tty.Close()
 			return fmt.Errorf("putting terminal into raw mode: %w", err)
 		}
-		restoreTerminal = func() error {
-			restoreErr := term.Restore(fd, oldState)
+		restoreTerminal = func() {
+			if err := term.Restore(fd, oldState); err != nil {
+				_, _ = fmt.Fprint(t.out, "\x1b[?1049l\x1b[0m")
+				return
+			}
 			_, _ = fmt.Fprint(t.out, "\x1b[?1049l\x1b[0m")
-			return restoreErr
 		}
 		defer func() {
-			_ = restoreTerminal()
+			restoreTerminal()
 			_ = tty.Close()
 		}()
 		if _, err := fmt.Fprint(t.out, "\x1b[?1049h"); err != nil {
@@ -1263,8 +1266,4 @@ func readKey(r *bufio.Reader) (string, error) {
 	default:
 		return string(b), nil
 	}
-}
-
-func errorsIsEOF(err error) bool {
-	return errors.Is(err, io.EOF)
 }

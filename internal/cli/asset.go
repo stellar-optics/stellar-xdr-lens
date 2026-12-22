@@ -6,17 +6,9 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
-	"github.com/stellar/go-stellar-sdk/network"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 )
-
-var knownNetworks = map[string]string{
-	"mainnet":   network.PublicNetworkPassphrase,
-	"public":    network.PublicNetworkPassphrase,
-	"testnet":   network.TestNetworkPassphrase,
-	"futurenet": network.FutureNetworkPassphrase,
-}
 
 func newAssetCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Command {
 	var (

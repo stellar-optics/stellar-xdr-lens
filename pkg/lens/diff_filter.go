@@ -207,21 +207,6 @@ func validatePattern(pattern string) error {
 	return err
 }
 
-// matchChangePattern reports whether pattern matches changePath, or matches a
-// proper prefix of it so that a field pattern also selects its subtree.
-// Regex patterns (/regex/) are matched against the full path string; glob
-// patterns are matched segment-by-segment with ** support.
-//
-// It is the one-shot form of the matcher: a PathFilter compiles its patterns
-// once in NewPathFilter instead of calling this per change.
-func matchChangePattern(pattern, changePath string) bool {
-	compiled, err := compilePattern(pattern)
-	if err != nil {
-		return false
-	}
-	return compiled.matches(changePath)
-}
-
 func matchSegments(pattern, segments []string) bool {
 	if len(pattern) == 0 {
 		return true
