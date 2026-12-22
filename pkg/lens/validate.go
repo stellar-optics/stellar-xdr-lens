@@ -548,31 +548,37 @@ func OperationSpecSchema() *SchemaRule {
 		Type:            "object",
 		DisallowUnknown: false,
 		Aliases: map[string]string{
-			"sourceAccount":   "source_account",
-			"source":          "source_account",
-			"startingBalance": "starting_balance",
-			"destAsset":       "dest_asset",
-			"sendAsset":       "send_asset",
-			"destMin":         "dest_min",
-			"destAmount":      "dest_amount",
-			"sendMax":         "send_max",
-			"sendAmount":      "send_amount",
-			"buyAmount":       "buy_amount",
-			"offerId":         "offer_id",
-			"dataName":        "data_name",
-			"dataValue":       "data_value",
-			"name":            "data_name",
-			"value":           "data_value",
-			"inflationDest":   "inflation_dest",
-			"setFlags":        "set_flags",
-			"clearFlags":      "clear_flags",
-			"masterWeight":    "master_weight",
-			"lowThreshold":    "low_threshold",
-			"medThreshold":    "med_threshold",
-			"highThreshold":   "high_threshold",
-			"homeDomain":      "home_domain",
-			"functionName":    "function_name",
-			"contractId":      "contract_id",
+			"sourceAccount":      "source_account",
+			"source":             "source_account",
+			"startingBalance":    "starting_balance",
+			"destAsset":          "dest_asset",
+			"sendAsset":          "send_asset",
+			"destMin":            "dest_min",
+			"destAmount":         "dest_amount",
+			"sendMax":            "send_max",
+			"sendAmount":         "send_amount",
+			"buyAmount":          "buy_amount",
+			"offerId":            "offer_id",
+			"dataName":           "data_name",
+			"dataValue":          "data_value",
+			"name":               "data_name",
+			"value":              "data_value",
+			"inflationDest":      "inflation_dest",
+			"setFlags":           "set_flags",
+			"clearFlags":         "clear_flags",
+			"masterWeight":       "master_weight",
+			"lowThreshold":       "low_threshold",
+			"medThreshold":       "med_threshold",
+			"highThreshold":      "high_threshold",
+			"homeDomain":         "home_domain",
+			"functionName":       "function_name",
+			"contractId":         "contract_id",
+			"balanceId":          "balance_id",
+			"claimableBalanceId": "balance_id",
+			"sponsoredId":        "sponsored_id",
+			"assetCode":          "asset_code",
+			"ledgerKey":          "ledger_key",
+			"from":               "from",
 		},
 		Properties: map[string]*SchemaRule{
 			"type": {
@@ -723,6 +729,9 @@ func validateOperationDetails(val any, path string) error {
 		if err := requireField("amount"); err != nil {
 			return err
 		}
+		if err := ValidatePositiveAmount(m["amount"], joinPath(path, "amount")); err != nil {
+			return err
+		}
 		if err := requireField("price"); err != nil {
 			return err
 		}
@@ -734,23 +743,116 @@ func validateOperationDetails(val any, path string) error {
 			return err
 		}
 	case "path_payment_strict_receive":
-		if err := requireField("destination"); err != nil {
+		for _, pair := range [][2]string{
+			{"destination"}, {"send_asset", "sendAsset"}, {"send_max", "sendMax"},
+			{"dest_asset", "destAsset"}, {"dest_amount", "destAmount"},
+		} {
+			if err := requireField(pair[0], pair[1:]...); err != nil {
+				return err
+			}
+		}
+		if err := ValidatePositiveAmount(firstPresent(m, "send_max", "sendMax"), joinPath(path, "send_max")); err != nil {
 			return err
 		}
-		if err := requireField("send_max", "sendMax"); err != nil {
+		if err := ValidatePositiveAmount(firstPresent(m, "dest_amount", "destAmount"), joinPath(path, "dest_amount")); err != nil {
 			return err
 		}
-		if err := requireField("dest_amount", "destAmount"); err != nil {
-			return err
+		for _, pair := range [][2]string{{"send_asset", "sendAsset"}, {"dest_asset", "destAsset"}} {
+			if _, err := CoerceAsset(firstPresent(m, pair[0], pair[1])); err != nil {
+				return fmt.Errorf("%s: %w", pair[0], err)
+			}
 		}
 	case "path_payment_strict_send":
-		if err := requireField("destination"); err != nil {
+		for _, pair := range [][2]string{
+			{"destination"}, {"send_asset", "sendAsset"}, {"send_amount", "sendAmount"},
+			{"dest_asset", "destAsset"}, {"dest_min", "destMin"},
+		} {
+			if err := requireField(pair[0], pair[1:]...); err != nil {
+				return err
+			}
+		}
+		if err := ValidatePositiveAmount(firstPresent(m, "send_amount", "sendAmount"), joinPath(path, "send_amount")); err != nil {
 			return err
 		}
-		if err := requireField("send_amount", "sendAmount"); err != nil {
+		if err := ValidatePositiveAmount(firstPresent(m, "dest_min", "destMin"), joinPath(path, "dest_min")); err != nil {
 			return err
 		}
-		if err := requireField("dest_min", "destMin"); err != nil {
+		for _, pair := range [][2]string{{"send_asset", "sendAsset"}, {"dest_asset", "destAsset"}} {
+			if _, err := CoerceAsset(firstPresent(m, pair[0], pair[1])); err != nil {
+				return fmt.Errorf("%s: %w", pair[0], err)
+			}
+		}
+	case "allow_trust":
+		if err := requireField("trustor"); err != nil {
+			return err
+		}
+		if err := requireField("asset", "asset_code", "assetCode"); err != nil {
+			return err
+		}
+		if err := requireField("authorize"); err != nil {
+			return err
+		}
+		if _, err := buildAllowTrustAssetCode(firstPresent(m, "asset", "asset_code", "assetCode")); err != nil {
+			return err
+		}
+		if _, err := parseAllowTrustAuthorize(m["authorize"]); err != nil {
+			return err
+		}
+	case "inflation":
+		// no required fields
+	case "claim_claimable_balance":
+		if err := requireField("balance_id", "balanceId", "claimable_balance_id", "claimableBalanceId"); err != nil {
+			return err
+		}
+		if _, err := parseClaimableBalanceIdentifier(firstPresent(m, "balance_id", "balanceId", "claimable_balance_id", "claimableBalanceId")); err != nil {
+			return err
+		}
+	case "begin_sponsoring_future_reserves":
+		if err := requireField("sponsored_id", "sponsoredId"); err != nil {
+			return err
+		}
+		if err := ValidateAccountAddress(firstPresent(m, "sponsored_id", "sponsoredId"), joinPath(path, "sponsored_id")); err != nil {
+			return err
+		}
+	case "end_sponsoring_future_reserves":
+		// no required fields
+	case "revoke_sponsorship":
+		if _, hasKey := m["ledger_key"]; !hasKey {
+			if _, hasSigner := m["signer"]; !hasSigner {
+				return newValidationFieldError(joinPath(path, "ledger_key"), "", nil, "revoke_sponsorship requires 'ledger_key' or 'signer'")
+			}
+		}
+		if v, ok := m["ledger_key"]; ok && v != nil {
+			if _, err := parseLedgerKeyInput(v); err != nil {
+				return err
+			}
+		}
+		if v, ok := m["signer"]; ok && v != nil {
+			if _, err := buildRevokeSponsorshipOp(nil, v); err != nil {
+				return err
+			}
+		}
+	case "clawback":
+		if err := requireField("asset"); err != nil {
+			return err
+		}
+		if err := requireField("from"); err != nil {
+			return err
+		}
+		if err := requireField("amount"); err != nil {
+			return err
+		}
+		if _, err := CoerceAsset(m["asset"]); err != nil {
+			return fmt.Errorf("clawback asset: %w", err)
+		}
+		if err := ValidatePositiveAmount(m["amount"], joinPath(path, "amount")); err != nil {
+			return err
+		}
+	case "clawback_claimable_balance":
+		if err := requireField("balance_id", "balanceId", "claimable_balance_id", "claimableBalanceId"); err != nil {
+			return err
+		}
+		if _, err := parseClaimableBalanceIdentifier(firstPresent(m, "balance_id", "balanceId", "claimable_balance_id", "claimableBalanceId")); err != nil {
 			return err
 		}
 	case "set_options":
@@ -791,6 +893,25 @@ func validateOperationDetails(val any, path string) error {
 		}
 		if err := requireField("asset"); err != nil {
 			return err
+		}
+		if _, err := CoerceAsset(m["asset"]); err != nil {
+			return fmt.Errorf("set_trust_line_flags asset: %w", err)
+		}
+		if _, ok := m["set_flags"]; !ok {
+			if _, ok := m["clear_flags"]; !ok {
+				if _, ok := m["setFlags"]; !ok {
+					if _, ok := m["clearFlags"]; !ok {
+						return fmt.Errorf("set_trust_line_flags operation requires 'set_flags' or 'clear_flags'")
+					}
+				}
+			}
+		}
+		for _, pair := range [][2]string{{"set_flags", "setFlags"}, {"clear_flags", "clearFlags"}} {
+			if v := firstPresent(m, pair[0], pair[1]); v != nil {
+				if _, err := ParseTrustLineFlags(v); err != nil {
+					return err
+				}
+			}
 		}
 	case "extend_footprint_ttl":
 		if _, ok := m["extend_to"]; !ok {

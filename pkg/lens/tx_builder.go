@@ -208,6 +208,10 @@ type OperationSpec struct {
 	Shares          any    `json:"shares,omitempty"`
 	MinAmountA      any    `json:"min_amount_a,omitempty"`
 	MinAmountB      any    `json:"min_amount_b,omitempty"`
+	BalanceID       string `json:"balance_id,omitempty"`
+	SponsoredID     string `json:"sponsored_id,omitempty"`
+	From            string `json:"from,omitempty"`
+	AssetCode       string `json:"asset_code,omitempty"`
 }
 
 // BuildTransactionEnvelopeFromJSON parses JSON bytes and constructs a TransactionEnvelope.
@@ -1004,6 +1008,177 @@ func buildOperation(op OperationSpec) (xdr.Operation, error) {
 		operation.Body = xdr.OperationBody{
 			Type:                     xdr.OperationTypeCreateClaimableBalance,
 			CreateClaimableBalanceOp: cbOp,
+		}
+		return operation, nil
+
+	case "path_payment_strict_receive":
+		ppOp, err := buildPathPaymentStrictReceiveOp(map[string]any{
+			"send_asset":  op.SendAsset,
+			"send_max":    op.SendMax,
+			"destination": op.Destination,
+			"dest_asset":  op.DestAsset,
+			"dest_amount": op.DestAmount,
+			"path":        op.Path,
+		})
+		if err != nil {
+			return operation, err
+		}
+		operation.Body = xdr.OperationBody{
+			Type:                       xdr.OperationTypePathPaymentStrictReceive,
+			PathPaymentStrictReceiveOp: ppOp,
+		}
+		return operation, nil
+
+	case "path_payment_strict_send":
+		ppOp, err := buildPathPaymentStrictSendOp(map[string]any{
+			"send_asset":  op.SendAsset,
+			"send_amount": op.SendAmount,
+			"destination": op.Destination,
+			"dest_asset":  op.DestAsset,
+			"dest_min":    op.DestMin,
+			"path":        op.Path,
+		})
+		if err != nil {
+			return operation, err
+		}
+		operation.Body = xdr.OperationBody{
+			Type:                    xdr.OperationTypePathPaymentStrictSend,
+			PathPaymentStrictSendOp: ppOp,
+		}
+		return operation, nil
+
+	case "create_passive_sell_offer":
+		cpoOp, err := buildCreatePassiveSellOfferOp(map[string]any{
+			"selling": op.Selling,
+			"buying":  op.Buying,
+			"amount":  op.Amount,
+			"price":   op.Price,
+		})
+		if err != nil {
+			return operation, err
+		}
+		operation.Body = xdr.OperationBody{
+			Type:                     xdr.OperationTypeCreatePassiveSellOffer,
+			CreatePassiveSellOfferOp: cpoOp,
+		}
+		return operation, nil
+
+	case "allow_trust":
+		var assetVal any = op.AssetCode
+		if op.AssetCode == "" {
+			assetVal = op.Asset
+		}
+		atOp, err := buildAllowTrustOp(map[string]any{
+			"trustor":   op.Trustor,
+			"asset":     assetVal,
+			"authorize": op.Authorize,
+		})
+		if err != nil {
+			return operation, err
+		}
+		operation.Body = xdr.OperationBody{
+			Type:         xdr.OperationTypeAllowTrust,
+			AllowTrustOp: atOp,
+		}
+		return operation, nil
+
+	case "inflation":
+		operation.Body = xdr.OperationBody{
+			Type: xdr.OperationTypeInflation,
+		}
+		return operation, nil
+
+	case "claim_claimable_balance":
+		cbOp, err := buildClaimClaimableBalanceOp(op.BalanceID)
+		if err != nil {
+			return operation, fmt.Errorf("claim_claimable_balance balance_id: %w", err)
+		}
+		operation.Body = xdr.OperationBody{
+			Type:                    xdr.OperationTypeClaimClaimableBalance,
+			ClaimClaimableBalanceOp: cbOp,
+		}
+		return operation, nil
+
+	case "begin_sponsoring_future_reserves":
+		sponsored, err := CoerceAccountID(op.SponsoredID)
+		if err != nil {
+			return operation, fmt.Errorf("begin_sponsoring_future_reserves sponsored_id: %w", err)
+		}
+		operation.Body = xdr.OperationBody{
+			Type: xdr.OperationTypeBeginSponsoringFutureReserves,
+			BeginSponsoringFutureReservesOp: &xdr.BeginSponsoringFutureReservesOp{
+				SponsoredId: sponsored,
+			},
+		}
+		return operation, nil
+
+	case "end_sponsoring_future_reserves":
+		operation.Body = xdr.OperationBody{
+			Type: xdr.OperationTypeEndSponsoringFutureReserves,
+		}
+		return operation, nil
+
+	case "revoke_sponsorship":
+		rsOp, err := buildRevokeSponsorshipOp(op.LedgerKey, op.Signer)
+		if err != nil {
+			return operation, fmt.Errorf("revoke_sponsorship: %w", err)
+		}
+		operation.Body = xdr.OperationBody{
+			Type:                xdr.OperationTypeRevokeSponsorship,
+			RevokeSponsorshipOp: rsOp,
+		}
+		return operation, nil
+
+	case "clawback":
+		asset, err := CoerceAsset(op.Asset)
+		if err != nil {
+			return operation, fmt.Errorf("clawback asset: %w", err)
+		}
+		from, err := CoerceMuxedAccount(op.From)
+		if err != nil {
+			return operation, fmt.Errorf("clawback from: %w", err)
+		}
+		amt, err := CoerceAmount(op.Amount)
+		if err != nil {
+			return operation, fmt.Errorf("clawback amount: %w", err)
+		}
+		if amt <= 0 {
+			return operation, fmt.Errorf("%w: clawback amount must be positive", ErrInvalidTxSpec)
+		}
+		operation.Body = xdr.OperationBody{
+			Type: xdr.OperationTypeClawback,
+			ClawbackOp: &xdr.ClawbackOp{
+				Asset:  asset,
+				From:   from,
+				Amount: xdr.Int64(amt),
+			},
+		}
+		return operation, nil
+
+	case "clawback_claimable_balance":
+		cbOp, err := buildClawbackClaimableBalanceOp(op.BalanceID)
+		if err != nil {
+			return operation, fmt.Errorf("clawback_claimable_balance balance_id: %w", err)
+		}
+		operation.Body = xdr.OperationBody{
+			Type:                       xdr.OperationTypeClawbackClaimableBalance,
+			ClawbackClaimableBalanceOp: cbOp,
+		}
+		return operation, nil
+
+	case "set_trust_line_flags":
+		stlfOp, err := buildSetTrustLineFlagsOp(map[string]any{
+			"trustor":     op.Trustor,
+			"asset":       op.Asset,
+			"set_flags":   op.SetFlags,
+			"clear_flags": op.ClearFlags,
+		})
+		if err != nil {
+			return operation, err
+		}
+		operation.Body = xdr.OperationBody{
+			Type:                xdr.OperationTypeSetTrustLineFlags,
+			SetTrustLineFlagsOp: stlfOp,
 		}
 		return operation, nil
 
@@ -2200,6 +2375,469 @@ func buildChangeTrustOp(spec map[string]any) (*xdr.ChangeTrustOp, error) {
 		Line:  cta,
 		Limit: limit,
 	}, nil
+}
+
+func buildPathPaymentStrictReceiveOp(spec map[string]any) (*xdr.PathPaymentStrictReceiveOp, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("%w: nil path_payment_strict_receive spec", ErrInvalidTxSpec)
+	}
+	sendAsset, err := CoerceAsset(spec["send_asset"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_receive send_asset: %w", err)
+	}
+	sendMax, err := CoerceAmount(spec["send_max"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_receive send_max: %w", err)
+	}
+	if sendMax <= 0 {
+		return nil, fmt.Errorf("%w: path_payment_strict_receive send_max must be positive", ErrInvalidTxSpec)
+	}
+	dest, err := CoerceMuxedAccount(spec["destination"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_receive destination: %w", err)
+	}
+	destAsset, err := CoerceAsset(spec["dest_asset"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_receive dest_asset: %w", err)
+	}
+	destAmount, err := CoerceAmount(spec["dest_amount"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_receive dest_amount: %w", err)
+	}
+	if destAmount <= 0 {
+		return nil, fmt.Errorf("%w: path_payment_strict_receive dest_amount must be positive", ErrInvalidTxSpec)
+	}
+	path, err := coerceAssetPath(spec["path"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_receive path: %w", err)
+	}
+	return &xdr.PathPaymentStrictReceiveOp{
+		SendAsset:   sendAsset,
+		SendMax:     xdr.Int64(sendMax),
+		Destination: dest,
+		DestAsset:   destAsset,
+		DestAmount:  xdr.Int64(destAmount),
+		Path:        path,
+	}, nil
+}
+
+func buildPathPaymentStrictSendOp(spec map[string]any) (*xdr.PathPaymentStrictSendOp, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("%w: nil path_payment_strict_send spec", ErrInvalidTxSpec)
+	}
+	sendAsset, err := CoerceAsset(spec["send_asset"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_send send_asset: %w", err)
+	}
+	sendAmount, err := CoerceAmount(spec["send_amount"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_send send_amount: %w", err)
+	}
+	if sendAmount <= 0 {
+		return nil, fmt.Errorf("%w: path_payment_strict_send send_amount must be positive", ErrInvalidTxSpec)
+	}
+	dest, err := CoerceMuxedAccount(spec["destination"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_send destination: %w", err)
+	}
+	destAsset, err := CoerceAsset(spec["dest_asset"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_send dest_asset: %w", err)
+	}
+	destMin, err := CoerceAmount(spec["dest_min"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_send dest_min: %w", err)
+	}
+	if destMin <= 0 {
+		return nil, fmt.Errorf("%w: path_payment_strict_send dest_min must be positive", ErrInvalidTxSpec)
+	}
+	path, err := coerceAssetPath(spec["path"])
+	if err != nil {
+		return nil, fmt.Errorf("path_payment_strict_send path: %w", err)
+	}
+	return &xdr.PathPaymentStrictSendOp{
+		SendAsset:   sendAsset,
+		SendAmount:  xdr.Int64(sendAmount),
+		Destination: dest,
+		DestAsset:   destAsset,
+		DestMin:     xdr.Int64(destMin),
+		Path:        path,
+	}, nil
+}
+
+func coerceAssetPath(raw any) ([]xdr.Asset, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	switch v := raw.(type) {
+	case []xdr.Asset:
+		if len(v) > 5 {
+			return nil, fmt.Errorf("%w: path has %d assets, maximum is 5", ErrInvalidTxSpec, len(v))
+		}
+		return v, nil
+	case []any:
+		if len(v) > 5 {
+			return nil, fmt.Errorf("%w: path has %d assets, maximum is 5", ErrInvalidTxSpec, len(v))
+		}
+		out := make([]xdr.Asset, len(v))
+		for i, item := range v {
+			asset, err := CoerceAsset(item)
+			if err != nil {
+				return nil, fmt.Errorf("path[%d]: %w", i, err)
+			}
+			out[i] = asset
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported path type %T", ErrInvalidTxSpec, raw)
+	}
+}
+
+func buildCreatePassiveSellOfferOp(spec map[string]any) (*xdr.CreatePassiveSellOfferOp, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("%w: nil create_passive_sell_offer spec", ErrInvalidTxSpec)
+	}
+	selling, err := CoerceAsset(spec["selling"])
+	if err != nil {
+		return nil, fmt.Errorf("create_passive_sell_offer selling: %w", err)
+	}
+	buying, err := CoerceAsset(spec["buying"])
+	if err != nil {
+		return nil, fmt.Errorf("create_passive_sell_offer buying: %w", err)
+	}
+	amt, err := CoerceAmount(spec["amount"])
+	if err != nil {
+		return nil, fmt.Errorf("create_passive_sell_offer amount: %w", err)
+	}
+	if amt <= 0 {
+		return nil, fmt.Errorf("%w: create_passive_sell_offer amount must be positive", ErrInvalidTxSpec)
+	}
+	price, err := ParsePriceFraction(spec["price"])
+	if err != nil {
+		return nil, fmt.Errorf("create_passive_sell_offer price: %w", err)
+	}
+	return &xdr.CreatePassiveSellOfferOp{
+		Selling: selling,
+		Buying:  buying,
+		Amount:  xdr.Int64(amt),
+		Price:   price,
+	}, nil
+}
+
+func buildAllowTrustOp(spec map[string]any) (*xdr.AllowTrustOp, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("%w: nil allow_trust spec", ErrInvalidTxSpec)
+	}
+	trustor, err := CoerceAccountID(spec["trustor"])
+	if err != nil {
+		return nil, fmt.Errorf("allow_trust trustor: %w", err)
+	}
+	assetCode, err := buildAllowTrustAssetCode(spec["asset"])
+	if err != nil {
+		return nil, fmt.Errorf("allow_trust asset: %w", err)
+	}
+	authorize, err := parseAllowTrustAuthorize(spec["authorize"])
+	if err != nil {
+		return nil, fmt.Errorf("allow_trust authorize: %w", err)
+	}
+	return &xdr.AllowTrustOp{
+		Trustor:   trustor,
+		Asset:     assetCode,
+		Authorize: authorize,
+	}, nil
+}
+
+func buildAllowTrustAssetCode(raw any) (xdr.AssetCode, error) {
+	var code string
+	switch v := raw.(type) {
+	case string:
+		code = strings.TrimSpace(v)
+		if i := strings.IndexByte(code, ':'); i >= 0 {
+			code = strings.TrimSpace(code[:i])
+		}
+	case map[string]any:
+		if c, ok := v["code"]; ok {
+			s, err := CoerceString(c)
+			if err != nil {
+				return xdr.AssetCode{}, err
+			}
+			code = strings.TrimSpace(s)
+		}
+	default:
+		return xdr.AssetCode{}, fmt.Errorf("%w: unsupported asset code type %T", ErrInvalidTxSpec, raw)
+	}
+	if code == "" || strings.EqualFold(code, "native") || strings.EqualFold(code, "xlm") {
+		return xdr.AssetCode{}, fmt.Errorf("%w: allow_trust requires a credit asset code", ErrInvalidTxSpec)
+	}
+	if len(code) <= 4 {
+		var c [4]byte
+		copy(c[:], code)
+		ac := xdr.AssetCode4(c)
+		return xdr.AssetCode{Type: xdr.AssetTypeAssetTypeCreditAlphanum4, AssetCode4: &ac}, nil
+	}
+	if len(code) <= 12 {
+		var c [12]byte
+		copy(c[:], code)
+		ac := xdr.AssetCode12(c)
+		return xdr.AssetCode{Type: xdr.AssetTypeAssetTypeCreditAlphanum12, AssetCode12: &ac}, nil
+	}
+	return xdr.AssetCode{}, fmt.Errorf("%w: asset code %q exceeds 12 characters", ErrInvalidTxSpec, code)
+}
+
+func parseAllowTrustAuthorize(raw any) (xdr.Uint32, error) {
+	if raw == nil {
+		return 0, fmt.Errorf("%w: allow_trust requires 'authorize'", ErrInvalidTxSpec)
+	}
+	switch v := raw.(type) {
+	case bool:
+		if v {
+			return 1, nil
+		}
+		return 0, nil
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "authorized", "full", "true":
+			return 1, nil
+		case "authorized_to_maintain_liabilities", "maintain_liabilities":
+			return 2, nil
+		case "unauthorized", "none", "revoke", "false":
+			return 0, nil
+		}
+	}
+	n, err := CoerceUint32(raw)
+	if err != nil {
+		return 0, err
+	}
+	if n > 2 {
+		return 0, fmt.Errorf("%w: allow_trust authorize must be 0, 1 or 2", ErrInvalidTxSpec)
+	}
+	return xdr.Uint32(n), nil
+}
+
+func buildClaimClaimableBalanceOp(balanceID any) (*xdr.ClaimClaimableBalanceOp, error) {
+	id, err := parseClaimableBalanceIdentifier(balanceID)
+	if err != nil {
+		return nil, err
+	}
+	return &xdr.ClaimClaimableBalanceOp{BalanceId: id}, nil
+}
+
+func buildClawbackClaimableBalanceOp(balanceID any) (*xdr.ClawbackClaimableBalanceOp, error) {
+	id, err := parseClaimableBalanceIdentifier(balanceID)
+	if err != nil {
+		return nil, err
+	}
+	return &xdr.ClawbackClaimableBalanceOp{BalanceId: id}, nil
+}
+
+func parseClaimableBalanceIdentifier(raw any) (xdr.ClaimableBalanceId, error) {
+	if raw == nil {
+		return xdr.ClaimableBalanceId{}, fmt.Errorf("%w: balance_id is required", ErrInvalidTxSpec)
+	}
+	switch v := raw.(type) {
+	case xdr.ClaimableBalanceId:
+		return v, nil
+	case *xdr.ClaimableBalanceId:
+		if v == nil {
+			return xdr.ClaimableBalanceId{}, fmt.Errorf("%w: nil balance_id", ErrInvalidTxSpec)
+		}
+		return *v, nil
+	case map[string]any:
+		var id xdr.ClaimableBalanceId
+		if err := encodeJSONInto(reflect.ValueOf(&id).Elem(), v, "balance_id"); err != nil {
+			return xdr.ClaimableBalanceId{}, err
+		}
+		return id, nil
+	default:
+		id, err := parseClaimableBalanceIDInput(raw)
+		if err != nil {
+			return xdr.ClaimableBalanceId{}, err
+		}
+		return id, nil
+	}
+}
+
+func buildRevokeSponsorshipOp(ledgerKeyRaw, signerRaw any) (*xdr.RevokeSponsorshipOp, error) {
+	if ledgerKeyRaw != nil {
+		key, err := parseLedgerKeyInput(ledgerKeyRaw)
+		if err != nil {
+			return nil, fmt.Errorf("ledger_key: %w", err)
+		}
+		return &xdr.RevokeSponsorshipOp{
+			Type:      xdr.RevokeSponsorshipTypeRevokeSponsorshipLedgerEntry,
+			LedgerKey: &key,
+		}, nil
+	}
+	if signerRaw != nil {
+		spec, ok := signerRaw.(map[string]any)
+		if !ok {
+			if s, ok := signerRaw.(*xdr.RevokeSponsorshipOpSigner); ok && s != nil {
+				return &xdr.RevokeSponsorshipOp{
+					Type:   xdr.RevokeSponsorshipTypeRevokeSponsorshipSigner,
+					Signer: s,
+				}, nil
+			}
+			return nil, fmt.Errorf("%w: signer must be an object with account_id and signer_key", ErrInvalidTxSpec)
+		}
+		accountRaw := firstPresent(spec, "account_id", "accountId", "account", "AccountId")
+		if accountRaw == nil {
+			return nil, fmt.Errorf("%w: signer requires 'account_id'", ErrInvalidTxSpec)
+		}
+		account, err := CoerceAccountID(accountRaw)
+		if err != nil {
+			return nil, fmt.Errorf("signer account_id: %w", err)
+		}
+		keyRaw := firstPresent(spec, "signer_key", "signerKey", "key", "SignerKey")
+		if keyRaw == nil {
+			return nil, fmt.Errorf("%w: signer requires 'signer_key'", ErrInvalidTxSpec)
+		}
+		key, err := ParseSignerKey(keyRaw)
+		if err != nil {
+			return nil, fmt.Errorf("signer signer_key: %w", err)
+		}
+		return &xdr.RevokeSponsorshipOp{
+			Type: xdr.RevokeSponsorshipTypeRevokeSponsorshipSigner,
+			Signer: &xdr.RevokeSponsorshipOpSigner{
+				AccountId: account,
+				SignerKey: key,
+			},
+		}, nil
+	}
+	return nil, fmt.Errorf("%w: revoke_sponsorship requires 'ledger_key' or 'signer'", ErrInvalidTxSpec)
+}
+
+func parseLedgerKeyInput(raw any) (xdr.LedgerKey, error) {
+	var key xdr.LedgerKey
+	switch v := raw.(type) {
+	case xdr.LedgerKey:
+		return v, nil
+	case *xdr.LedgerKey:
+		if v == nil {
+			return key, fmt.Errorf("%w: nil ledger_key", ErrInvalidTxSpec)
+		}
+		return *v, nil
+	case map[string]any:
+		if err := encodeJSONInto(reflect.ValueOf(&key).Elem(), v, "ledger_key"); err != nil {
+			return key, err
+		}
+		return key, nil
+	case string:
+		text := strings.TrimSpace(v)
+		if b, err := base64.StdEncoding.DecodeString(text); err == nil {
+			if err := key.UnmarshalBinary(b); err == nil {
+				return key, nil
+			}
+		}
+		if b, err := CoerceBytes(text); err == nil {
+			if err := key.UnmarshalBinary(b); err == nil {
+				return key, nil
+			}
+		}
+		return key, fmt.Errorf("%w: ledger_key string is not a valid base64 or hex LedgerKey", ErrInvalidTxSpec)
+	default:
+		return key, fmt.Errorf("%w: unsupported ledger_key type %T", ErrInvalidTxSpec, raw)
+	}
+}
+
+func buildSetTrustLineFlagsOp(spec map[string]any) (*xdr.SetTrustLineFlagsOp, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("%w: nil set_trust_line_flags spec", ErrInvalidTxSpec)
+	}
+	trustor, err := CoerceAccountID(spec["trustor"])
+	if err != nil {
+		return nil, fmt.Errorf("set_trust_line_flags trustor: %w", err)
+	}
+	asset, err := CoerceAsset(spec["asset"])
+	if err != nil {
+		return nil, fmt.Errorf("set_trust_line_flags asset: %w", err)
+	}
+	if asset.Type == xdr.AssetTypeAssetTypeNative {
+		return nil, fmt.Errorf("%w: set_trust_line_flags requires a credit asset", ErrInvalidTxSpec)
+	}
+	var clearFlags, setFlags xdr.Uint32
+	if raw := spec["clear_flags"]; raw != nil {
+		clearFlags, err = ParseTrustLineFlags(raw)
+		if err != nil {
+			return nil, fmt.Errorf("set_trust_line_flags clear_flags: %w", err)
+		}
+	}
+	if raw := spec["set_flags"]; raw != nil {
+		setFlags, err = ParseTrustLineFlags(raw)
+		if err != nil {
+			return nil, fmt.Errorf("set_trust_line_flags set_flags: %w", err)
+		}
+	}
+	if spec["clear_flags"] == nil && spec["set_flags"] == nil {
+		return nil, fmt.Errorf("%w: set_trust_line_flags requires 'set_flags' or 'clear_flags'", ErrInvalidTxSpec)
+	}
+	return &xdr.SetTrustLineFlagsOp{
+		Trustor:    trustor,
+		Asset:      asset,
+		ClearFlags: clearFlags,
+		SetFlags:   setFlags,
+	}, nil
+}
+
+// ParseTrustLineFlags parses a trustline flag specification: an integer mask,
+// a single flag name, or a list of flag names.
+func ParseTrustLineFlags(v any) (xdr.Uint32, error) {
+	if v == nil {
+		return 0, fmt.Errorf("%w: trustline flags cannot be nil", ErrInvalidTxSpec)
+	}
+	switch val := v.(type) {
+	case string:
+		return parseSingleTrustLineFlag(val)
+	case []string:
+		var mask uint32
+		for _, item := range val {
+			f, err := parseSingleTrustLineFlag(item)
+			if err != nil {
+				return 0, err
+			}
+			mask |= uint32(f)
+		}
+		return xdr.Uint32(mask), nil
+	case []any:
+		var mask uint32
+		for _, item := range val {
+			f, err := ParseTrustLineFlags(item)
+			if err != nil {
+				return 0, err
+			}
+			mask |= uint32(f)
+		}
+		return xdr.Uint32(mask), nil
+	default:
+		u, err := CoerceUint32(v)
+		if err != nil {
+			return 0, fmt.Errorf("%w: trustline flags: %w", ErrInvalidTxSpec, err)
+		}
+		if u > 7 {
+			return 0, fmt.Errorf("%w: trustline flags %d contain unknown bits", ErrInvalidTxSpec, u)
+		}
+		return xdr.Uint32(u), nil
+	}
+}
+
+func parseSingleTrustLineFlag(s string) (xdr.Uint32, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(s))
+	switch trimmed {
+	case "authorized", "authorized_flag", "auth":
+		return xdr.Uint32(xdr.TrustLineFlagsAuthorizedFlag), nil
+	case "authorized_to_maintain_liabilities", "authorized_to_maintain_liabilities_flag", "maintain_liabilities":
+		return xdr.Uint32(xdr.TrustLineFlagsAuthorizedToMaintainLiabilitiesFlag), nil
+	case "trustline_clawback_enabled", "trustline_clawback_enabled_flag", "clawback_enabled":
+		return xdr.Uint32(xdr.TrustLineFlagsTrustlineClawbackEnabledFlag), nil
+	default:
+		u, err := CoerceUint32(trimmed)
+		if err != nil {
+			return 0, fmt.Errorf("%w: unknown trustline flag %q", ErrInvalidTxSpec, s)
+		}
+		if u > 7 {
+			return 0, fmt.Errorf("%w: trustline flags %d contain unknown bits", ErrInvalidTxSpec, u)
+		}
+		return xdr.Uint32(u), nil
+	}
 }
 
 func normalizeOperationMap(m map[string]any) map[string]any {

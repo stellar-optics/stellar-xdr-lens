@@ -463,6 +463,74 @@
       "ledger_entry_change_updated": {
         "type": "LedgerEntryChange",
         "description": "Updated change wrapping an AccountEntry."
+      },
+      "tx_allow_trust.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for allow trust."
+      },
+      "tx_create_passive_sell_offer.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for create passive sell offer."
+      },
+      "tx_inflation.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for inflation."
+      },
+      "tx_path_payment_strict_receive.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for path payment strict receive."
+      },
+      "tx_path_payment_strict_send.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for path payment strict send."
+      },
+      "tx_claim_claimable_balance.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for claim claimable balance."
+      },
+      "tx_begin_sponsoring_future_reserves.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for begin sponsoring future reserves."
+      },
+      "tx_end_sponsoring_future_reserves.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for end sponsoring future reserves."
+      },
+      "tx_revoke_sponsorship.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for revoke sponsorship."
+      },
+      "tx_clawback.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for clawback."
+      },
+      "tx_clawback_claimable_balance.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for clawback claimable balance."
+      },
+      "tx_set_trust_line_flags.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for set trust line flags."
+      },
+      "transaction_meta_v4": {
+        "type": "TransactionMetaV4",
+        "description": "Constructed SDK fixture for transaction meta v4."
+      },
+      "operation_meta_v2": {
+        "type": "OperationMetaV2",
+        "description": "Constructed SDK fixture for operation meta v2."
+      },
+      "soroban_transaction_meta_v2": {
+        "type": "SorobanTransactionMetaV2",
+        "description": "Constructed SDK fixture for soroban transaction meta v2."
+      },
+      "transaction_event": {
+        "type": "TransactionEvent",
+        "description": "Constructed SDK fixture for transaction event."
+      },
+      "parallel_txs_component": {
+        "type": "ParallelTxsComponent",
+        "description": "Constructed SDK fixture for parallel txs component."
       }
     }
   }
