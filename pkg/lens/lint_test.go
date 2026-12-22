@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
 
@@ -352,8 +353,8 @@ func TestLintInvertedTimeBounds(t *testing.T) {
 		Type:       xdr.PreconditionTypePrecondTime,
 		TimeBounds: &xdr.TimeBounds{MinTime: 200, MaxTime: 0},
 	}
-	if issues := lens.LintEnvelope(lintEnvelope(100, []xdr.Operation{lintBumpOp()}, unbounded)); len(issues) != 0 {
-		t.Errorf("unbounded time bounds produced %d issue(s): %v", len(issues), issues)
+	if issues := lens.LintEnvelope(lintEnvelope(100, []xdr.Operation{lintBumpOp()}, unbounded)); findLintIssue(issues, "inverted-timebounds") != nil {
+		t.Errorf("unbounded time bounds were reported as inverted: %v", issues)
 	}
 }
 
@@ -871,4 +872,123 @@ func TestLintConfigValidate(t *testing.T) {
 			t.Errorf("Validate(%+v) error = nil, want error", cfg)
 		}
 	}
+}
+
+func TestLintDuplicateTrustlineLimit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("same trustline same limit is flagged", func(t *testing.T) {
+		t.Parallel()
+		ops := []xdr.Operation{lintChangeTrustOp(1000), lintChangeTrustOp(1000)}
+		issues := lens.LintEnvelope(lintEnvelope(200, ops, xdr.Preconditions{}))
+		iss := findLintIssue(issues, "duplicate-trustline-limit")
+		if iss == nil {
+			t.Fatal("expected duplicate-trustline-limit issue, got nil")
+		}
+		if iss.Severity != lens.LintWarning {
+			t.Errorf("severity = %q, want %q", iss.Severity, lens.LintWarning)
+		}
+	})
+
+	t.Run("same trustline different limit is clean", func(t *testing.T) {
+		t.Parallel()
+		ops := []xdr.Operation{lintChangeTrustOp(1000), lintChangeTrustOp(2000)}
+		issues := lens.LintEnvelope(lintEnvelope(200, ops, xdr.Preconditions{}))
+		if iss := findLintIssue(issues, "duplicate-trustline-limit"); iss != nil {
+			t.Errorf("unexpected duplicate-trustline-limit issue: %v", iss)
+		}
+	})
+
+	t.Run("single change trust is clean", func(t *testing.T) {
+		t.Parallel()
+		ops := []xdr.Operation{lintChangeTrustOp(1000)}
+		issues := lens.LintEnvelope(lintEnvelope(100, ops, xdr.Preconditions{}))
+		if iss := findLintIssue(issues, "duplicate-trustline-limit"); iss != nil {
+			t.Errorf("unexpected duplicate-trustline-limit issue: %v", iss)
+		}
+	})
+}
+
+func TestLintTimeBoundsUnbounded(t *testing.T) {
+	t.Parallel()
+
+	t.Run("maxTime zero is flagged", func(t *testing.T) {
+		t.Parallel()
+		cond := xdr.Preconditions{
+			Type:       xdr.PreconditionTypePrecondTime,
+			TimeBounds: &xdr.TimeBounds{MinTime: 0, MaxTime: 0},
+		}
+		ops := []xdr.Operation{lintBumpOp()}
+		issues := lens.LintEnvelope(lintEnvelope(100, ops, cond))
+		iss := findLintIssue(issues, "timebounds-unbounded")
+		if iss == nil {
+			t.Fatal("expected timebounds-unbounded issue, got nil")
+		}
+		if iss.Severity != lens.LintWarning {
+			t.Errorf("severity = %q, want %q", iss.Severity, lens.LintWarning)
+		}
+	})
+
+	t.Run("maxTime nonzero is clean", func(t *testing.T) {
+		t.Parallel()
+		future := xdr.TimePoint(time.Now().Add(10 * time.Minute).Unix())
+		cond := xdr.Preconditions{
+			Type:       xdr.PreconditionTypePrecondTime,
+			TimeBounds: &xdr.TimeBounds{MinTime: 0, MaxTime: future},
+		}
+		ops := []xdr.Operation{lintBumpOp()}
+		issues := lens.LintEnvelope(lintEnvelope(100, ops, cond))
+		if iss := findLintIssue(issues, "timebounds-unbounded"); iss != nil {
+			t.Errorf("unexpected timebounds-unbounded issue: %v", iss)
+		}
+	})
+}
+
+func TestLintTimeBoundsExpired(t *testing.T) {
+	t.Parallel()
+
+	t.Run("past maxTime is flagged", func(t *testing.T) {
+		t.Parallel()
+		past := xdr.TimePoint(time.Now().Add(-1 * time.Hour).Unix())
+		cond := xdr.Preconditions{
+			Type:       xdr.PreconditionTypePrecondTime,
+			TimeBounds: &xdr.TimeBounds{MinTime: 0, MaxTime: past},
+		}
+		ops := []xdr.Operation{lintBumpOp()}
+		issues := lens.LintEnvelope(lintEnvelope(100, ops, cond))
+		iss := findLintIssue(issues, "timebounds-expired")
+		if iss == nil {
+			t.Fatal("expected timebounds-expired issue, got nil")
+		}
+		if iss.Severity != lens.LintError {
+			t.Errorf("severity = %q, want %q", iss.Severity, lens.LintError)
+		}
+	})
+
+	t.Run("future maxTime is clean", func(t *testing.T) {
+		t.Parallel()
+		future := xdr.TimePoint(time.Now().Add(10 * time.Minute).Unix())
+		cond := xdr.Preconditions{
+			Type:       xdr.PreconditionTypePrecondTime,
+			TimeBounds: &xdr.TimeBounds{MinTime: 0, MaxTime: future},
+		}
+		ops := []xdr.Operation{lintBumpOp()}
+		issues := lens.LintEnvelope(lintEnvelope(100, ops, cond))
+		if iss := findLintIssue(issues, "timebounds-expired"); iss != nil {
+			t.Errorf("unexpected timebounds-expired issue: %v", iss)
+		}
+	})
+
+	t.Run("maxTime zero is not flagged as expired", func(t *testing.T) {
+		t.Parallel()
+		cond := xdr.Preconditions{
+			Type:       xdr.PreconditionTypePrecondTime,
+			TimeBounds: &xdr.TimeBounds{MinTime: 0, MaxTime: 0},
+		}
+		ops := []xdr.Operation{lintBumpOp()}
+		issues := lens.LintEnvelope(lintEnvelope(100, ops, cond))
+		if iss := findLintIssue(issues, "timebounds-expired"); iss != nil {
+			t.Errorf("unexpected timebounds-expired issue for maxTime=0: %v", iss)
+		}
+	})
 }

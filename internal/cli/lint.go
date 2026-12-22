@@ -46,6 +46,9 @@ built incorrectly:
   footprint-duplicate-key      a key is duplicated within a footprint set
   footprint-contract-instance-missing
                                an invoke_contract target lacks its instance key
+  duplicate-trustline-limit    a ChangeTrust repeats the same limit set earlier
+  timebounds-unbounded         the transaction has no upper time bound
+  timebounds-expired           the transaction's upper time bound is in the past
 
 Each finding names the field path, its severity (ERROR or WARN), the affected
 line, and a remediation hint. The exit code is 0 when the envelope is clean and
