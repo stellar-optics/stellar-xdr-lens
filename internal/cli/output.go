@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 )
 
 // outputSink routes command output according to the global --quiet and
@@ -16,6 +19,10 @@ type outputSink struct {
 	base   io.Writer
 	flags  *globalFlags
 	writer io.Writer
+	// buffer holds output while --redact-addresses is active. Addresses can
+	// straddle two formatter writes, so redaction is applied to the complete
+	// stream in Close rather than chunk by chunk.
+	buffer *bytes.Buffer
 
 	file      *os.File
 	tempPath  string
@@ -32,6 +39,12 @@ func newOutputSink(base io.Writer, flags *globalFlags) *outputSink {
 func (s *outputSink) Write(p []byte) (int, error) {
 	if s.err != nil {
 		return 0, s.err
+	}
+	if s.flags.redactAddresses {
+		if s.buffer == nil {
+			s.buffer = &bytes.Buffer{}
+		}
+		return s.buffer.Write(p)
 	}
 	if s.writer == nil {
 		if err := s.open(); err != nil {
@@ -84,6 +97,15 @@ func (s *outputSink) Close(success bool) error {
 		s.discard()
 		return s.err
 	}
+	if s.buffer != nil {
+		data := []byte(lens.RedactAddresses(s.buffer.String()))
+		s.buffer = nil
+		if err := s.flushBuffered(data, success); err != nil {
+			s.err = err
+			s.discard()
+			return err
+		}
+	}
 	if s.file == nil {
 		return nil
 	}
@@ -113,6 +135,27 @@ func (s *outputSink) Close(success bool) error {
 	return nil
 }
 
+// flushBuffered writes redacted output collected by Write. A successful
+// command writes its configured destination; a failed one still writes to
+// stdout (the unbuffered path has already emitted partial output there) but
+// discards an output file so a partial report never replaces a good one.
+func (s *outputSink) flushBuffered(data []byte, success bool) error {
+	if s.flags.quiet {
+		return nil
+	}
+	isFile := s.flags.output != "" && s.flags.output != stdinMarker
+	if isFile && !success {
+		return nil
+	}
+	if s.writer == nil {
+		if err := s.open(); err != nil {
+			return err
+		}
+	}
+	_, err := s.writer.Write(data)
+	return err
+}
+
 func (s *outputSink) discard() {
 	if s.file != nil {
 		_ = s.file.Close()
@@ -121,5 +164,130 @@ func (s *outputSink) discard() {
 	if s.tempPath != "" {
 		_ = os.Remove(s.tempPath)
 		s.tempPath = ""
+	}
+}
+
+// DirectoryOutputSink writes each decoded element to its own file inside a
+// target directory, named <index>_<type>.<format>. The directory is created
+// automatically if it does not yet exist.
+type DirectoryOutputSink struct {
+	dir     string
+	format  string
+	created bool
+}
+
+// NewDirectoryOutputSink constructs a DirectoryOutputSink targeting dir with
+// the given format file extension (defaulting to "txt" when empty).
+func NewDirectoryOutputSink(dir, format string) *DirectoryOutputSink {
+	ext := sanitizeFileToken(format)
+	if ext == "" {
+		ext = "txt"
+	}
+	return &DirectoryOutputSink{
+		dir:    dir,
+		format: ext,
+	}
+}
+
+// EnsureDir creates the target directory and any missing parents if they do
+// not already exist.
+func (d *DirectoryOutputSink) EnsureDir() error {
+	if d.created {
+		return nil
+	}
+	if err := os.MkdirAll(d.dir, 0o755); err != nil {
+		return fmt.Errorf("creating output directory %s: %w", d.dir, err)
+	}
+	d.created = true
+	return nil
+}
+
+// WriteElement atomically writes content for the element at index with the
+// given XDR type name to <dir>/<index>_<type>.<format>, returning the path.
+func (d *DirectoryOutputSink) WriteElement(index int, typeName string, content []byte) (string, error) {
+	if err := d.EnsureDir(); err != nil {
+		return "", err
+	}
+	safeType := sanitizeFileToken(typeName)
+	if safeType == "" {
+		safeType = "unknown"
+	}
+	filename := fmt.Sprintf("%d_%s.%s", index, safeType, d.format)
+	finalPath := filepath.Join(d.dir, filename)
+
+	tmp, err := os.CreateTemp(d.dir, "."+filename+".tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("creating output file %s: %w", finalPath, err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+
+	if _, err := tmp.Write(content); err != nil {
+		cleanup()
+		return "", fmt.Errorf("writing %s: %w", finalPath, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return "", fmt.Errorf("writing %s: %w", finalPath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("writing %s: %w", finalPath, err)
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("setting permissions on %s: %w", finalPath, err)
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("replacing %s: %w", finalPath, err)
+	}
+	return finalPath, nil
+}
+
+func sanitizeFileToken(s string) string {
+	if s == "" {
+		return ""
+	}
+	buf := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if isAlphaNum || c == '-' || c == '_' {
+			buf = append(buf, c)
+		} else {
+			buf = append(buf, '_')
+		}
+	}
+	return string(buf)
+}
+
+// outputExtension maps the selected decode output format to the file
+// extension used by --output-dir.
+func outputExtension(asJSON, asYAML, asCSV, asTxRep, asSummary bool, formatName string) string {
+	switch {
+	case asYAML:
+		return "yaml"
+	case formatName == "html":
+		return "html"
+	case asSummary || formatName == "summary", asTxRep || formatName == "txrep":
+		return "txt"
+	case asCSV || formatName == "csv":
+		return "csv"
+	case formatName == "mermaid":
+		return "mmd"
+	case formatName == "junit":
+		return "xml"
+	case formatName == "latex":
+		return "tex"
+	case formatName == "dot":
+		return "dot"
+	case asJSON || formatName == "json":
+		return "json"
+	default:
+		return "txt"
 	}
 }

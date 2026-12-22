@@ -23,10 +23,12 @@ func newDiffCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comman
 		sideBySide        bool
 		exitDiff          bool
 		alignLists        bool
+		alignOps          bool
 		semantic          bool
 		unorderedSigners  bool
 		statsOnly         bool
 		summaryOnly       bool
+		markdownOnly      bool
 		footprintMode     bool
 		includePaths      []string
 		excludePaths      []string
@@ -44,8 +46,13 @@ func newDiffCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comman
 		Short: "Structurally compare two XDR values",
 		Long: `Compare two XDR values and report every path that differs.
 
-Each argument is either base64 XDR or a path to a file containing it; files
-are detected by existence, so no flag is needed to mix the two.
+Each argument is resolved in this order:
+
+  -       standard input; "lens diff - -" reads exactly two newline-separated
+          payloads, the first being <a>
+  @path   the file at path, which must exist
+  path    an existing file is read, so no flag is needed to mix files and XDR
+  other   base64 XDR
 
 Unlike a byte comparison, this names the fields that changed — so a one-line
 answer to "why does my rebuilt transaction not match" is the field, not a
@@ -81,11 +88,12 @@ categories hashes, signatures, identifiers, or all, and --redact-fields
 additionally redacts named fields (globs allowed). Redacted paths are reported
 so the normalization is never silent.
 
-Three output formats render the difference for other tools:
+Four output formats render the difference for other tools:
 
   --json-patch   an RFC 6902 JSON Patch (add/remove/replace operations);
   --unified      a standard unified diff for code review comments;
-  --side-by-side a colourised two-column terminal view.
+  --side-by-side a colourised two-column terminal view;
+  --markdown     a collapsible Markdown table, ready for a pull request comment.
 
 These are mutually exclusive with each other and with --json/--stats/--summary.`,
 		Example: `  lens diff "$XDR_A" "$XDR_B"
@@ -103,6 +111,7 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
   lens diff --json-patch a.xdr b.xdr
   lens diff --unified a.xdr b.xdr
   lens diff --side-by-side a.xdr b.xdr
+  lens diff --markdown a.xdr b.xdr
   lens diff --stats before.xdr after.xdr
   lens diff --summary before.xdr after.xdr
   lens diff --diff-threshold 5 before.xdr after.xdr
@@ -118,7 +127,7 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 					// standard text diff
 				case "json":
 					asJSON = true
-				case "json-patch":
+				case "json-patch", "patch":
 					jsonPatch = true
 				case "unified":
 					unified = true
@@ -128,12 +137,14 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 					statsOnly = true
 				case "summary":
 					summaryOnly = true
+				case "markdown", "md":
+					markdownOnly = true
 				default:
-					return fmt.Errorf("%w: unknown format %q (allowed: text, json, json-patch, unified, side-by-side, stats, summary)",
+					return fmt.Errorf("%w: unknown format %q (allowed: text, json, json-patch, patch, unified, side-by-side, stats, summary, markdown)",
 						lens.ErrInvalidArgument, formatName)
 				}
 			}
-			if err := validateDiffModes(asJSON, statsOnly, summaryOnly, jsonPatch, unified, sideBySide, footprintMode); err != nil {
+			if err := validateDiffModes(asJSON, statsOnly, summaryOnly, jsonPatch, unified, sideBySide, footprintMode, markdownOnly); err != nil {
 				return err
 			}
 			if footprintMode && (len(includePaths) > 0 || len(excludePaths) > 0) {
@@ -147,13 +158,9 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 				return fmt.Errorf("%w: --mask-paths does not apply to --footprint", lens.ErrInvalidArgument)
 			}
 
-			left, err := readOperand(args[0], stdin)
+			left, right, err := readOperandPair(args[0], args[1], stdin)
 			if err != nil {
-				return fmt.Errorf("reading first value: %w", err)
-			}
-			right, err := readOperand(args[1], stdin)
-			if err != nil {
-				return fmt.Errorf("reading second value: %w", err)
+				return err
 			}
 
 			if footprintMode {
@@ -186,6 +193,7 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 
 			result, err := lens.DiffBase64WithOptions(left, right, typeName, lens.DiffOptions{
 				AlignLists:        alignLists,
+				AlignOps:          alignOps,
 				Semantic:          semantic,
 				UnorderedSigners:  unorderedSigners,
 				Filter:            filter,
@@ -254,6 +262,11 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 				if err := f.Format(stdout, leftValue, rightValue); err != nil {
 					return err
 				}
+			case markdownOnly:
+				f := format.NewDiffMarkdownFormatter()
+				if err := f.Format(stdout, result); err != nil {
+					return err
+				}
 			case sideBySide:
 				leftValue, err := decodeValue(left, typeName)
 				if err != nil {
@@ -307,11 +320,12 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
 		"decode both values as this XDR type instead of detecting each")
-	cmd.Flags().StringVar(&formatName, "format", "", "output format: text, json, json-patch, unified, side-by-side, stats, summary")
+	cmd.Flags().StringVar(&formatName, "format", "", "output format: text, json, json-patch, unified, side-by-side, stats, summary, markdown")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the diff as JSON")
 	cmd.Flags().BoolVar(&jsonPatch, "json-patch", false, "emit an RFC 6902 JSON Patch of the difference")
 	cmd.Flags().BoolVar(&unified, "unified", false, "emit a standard unified diff")
 	cmd.Flags().BoolVar(&sideBySide, "side-by-side", false, "emit a colourised two-column diff")
+	cmd.Flags().BoolVar(&markdownOnly, "markdown", false, "emit a collapsible Markdown diff for pull request comments")
 	cmd.Flags().StringArrayVar(&includePaths, "include-paths", nil,
 		"only report changes matching these path patterns (comma-separated, repeatable)")
 	cmd.Flags().StringArrayVar(&includePaths, "include-path", nil,
@@ -336,6 +350,8 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 	cmd.Flags().IntVar(&sideWidth, "side-by-side-width", 160, "total column width for --side-by-side")
 	cmd.Flags().BoolVar(&alignLists, "align", false,
 		"align list elements with LCS to reduce insertion and removal noise")
+	cmd.Flags().BoolVar(&alignOps, "align-ops", false,
+		"detect reordered operations and report them as reorder changes instead of removal/addition pairs")
 	cmd.Flags().BoolVar(&semantic, "semantic", false,
 		"compare supported values semantically, including exact ScVal wide integers")
 	cmd.Flags().BoolVar(&unorderedSigners, "unordered-signers", false,
@@ -344,6 +360,8 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 		"compare the Soroban ledger footprints of the two values as sets")
 	cmd.Flags().BoolVar(&statsOnly, "stats", false,
 		"print only the statistical summary of the diff")
+	cmd.Flags().BoolVar(&summaryOnly, "summary", false,
+		"print a table of change counts by top-level field path")
 	cmd.Flags().Float64Var(&diffThreshold, "diff-threshold", 0,
 		"ignore scalar numeric differences below the given delta")
 	cmd.Flags().StringSliceVar(&normalizeVersions, "normalize-versions", nil,
@@ -357,21 +375,21 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 // validateDiffModes rejects combinations of output modes that would otherwise
 // silently pick one. --stats --json is a single mode (the JSON statistics), so
 // it is allowed.
-func validateDiffModes(asJSON, statsOnly, summaryOnly, jsonPatch, unified, sideBySide, footprint bool) error {
+func validateDiffModes(asJSON, statsOnly, summaryOnly, jsonPatch, unified, sideBySide, footprint, markdown bool) error {
 	modes := 0
 	if asJSON || statsOnly || summaryOnly {
 		modes++
 	}
-	for _, on := range []bool{jsonPatch, unified, sideBySide} {
+	for _, on := range []bool{jsonPatch, unified, sideBySide, markdown} {
 		if on {
 			modes++
 		}
 	}
 	if modes > 1 {
-		return fmt.Errorf("%w: choose one of --json/--stats/--summary, --json-patch, --unified or --side-by-side", lens.ErrInvalidArgument)
+		return fmt.Errorf("%w: choose one of --json/--stats/--summary, --json-patch, --unified, --side-by-side or --markdown", lens.ErrInvalidArgument)
 	}
-	if footprint && (jsonPatch || unified || sideBySide) {
-		return fmt.Errorf("%w: --footprint cannot be combined with --json-patch, --unified or --side-by-side", lens.ErrInvalidArgument)
+	if footprint && (jsonPatch || unified || sideBySide || markdown) {
+		return fmt.Errorf("%w: --footprint cannot be combined with --json-patch, --unified, --side-by-side or --markdown", lens.ErrInvalidArgument)
 	}
 	return nil
 }
@@ -442,19 +460,58 @@ func writeKeySet(b *strings.Builder, set lens.FootprintKeySetDiff) {
 	for _, key := range set.Added {
 		fmt.Fprintf(b, "  + %s\n", key)
 	}
+	if !set.Equal() {
+		fmt.Fprintf(b, "  key bytes: +%d -%d (net %+d)\n", set.AddedBytes, set.RemovedBytes, set.NetBytes())
+	}
 }
 
 // errValuesDiffer now lives in exitcodes.go with the strict exit-code policy:
 // a detected difference is a "diff found" condition, not a generic error, so
 // it exits with ExitDiffFound (2).
 
-// readOperand resolves a diff operand, which may be a file path, base64 XDR,
-// or "-" for stdin.
+// readOperandPair resolves both diff operands. When both are "-", stdin is read
+// once and must hold exactly two non-empty lines.
+func readOperandPair(a, b string, stdin io.Reader) (left, right string, err error) {
+	if a == stdinMarker && b == stdinMarker {
+		all, err := readOperand(a, stdin)
+		if err != nil {
+			return "", "", err
+		}
+		var records []string
+		for _, line := range strings.Split(all, "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				records = append(records, line)
+			}
+		}
+		if len(records) != 2 {
+			return "", "", fmt.Errorf("%w: \"- -\" needs exactly two newline-separated payloads on stdin, got %d",
+				lens.ErrInvalidArgument, len(records))
+		}
+		return records[0], records[1], nil
+	}
+	if left, err = readOperand(a, stdin); err != nil {
+		return "", "", fmt.Errorf("reading first value: %w", err)
+	}
+	if right, err = readOperand(b, stdin); err != nil {
+		return "", "", fmt.Errorf("reading second value: %w", err)
+	}
+	return left, right, nil
+}
+
+// readOperand resolves a diff operand: "-" for stdin, "@path" to force a file,
+// then an existing file path, and otherwise base64 XDR.
 func readOperand(arg string, stdin io.Reader) (string, error) {
 	if arg == stdinMarker {
 		b, err := io.ReadAll(stdin)
 		if err != nil {
 			return "", fmt.Errorf("reading stdin: %w", err)
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	if path, ok := strings.CutPrefix(arg, "@"); ok {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("reading %s: %w", path, err)
 		}
 		return strings.TrimSpace(string(b)), nil
 	}

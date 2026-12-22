@@ -29,6 +29,8 @@ func newExplainCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Com
 		resources      bool
 		checkExpiry    bool
 		refTimeStr     string
+		formatName     string
+		network        string
 		simulationFile string
 	)
 
@@ -74,6 +76,9 @@ lumen buying liabilities behind dest_full.`,
   # In CI: exit non-zero when the transaction failed
   lens explain "$ENVELOPE" --result "$RESULT" --fail-on-error
 
+  # SARIF for GitHub Code Scanning / GitLab Security
+  lens explain "$ENVELOPE" --result "$RESULT" --format sarif > lens.sarif
+
   # Soroban resource and fee breakdown against protocol limits
   lens explain "$ENVELOPE" --resources
   lens explain "$ENVELOPE" --meta "$META" --resources`,
@@ -108,6 +113,10 @@ lumen buying liabilities behind dest_full.`,
 				if err != nil {
 					return fmt.Errorf("decoding --meta: %w", err)
 				}
+			}
+
+			if metaVal != nil {
+				lens.AttachDiagnosticEvents(summary, lens.DiagnosticEventsFromValue(metaVal))
 			}
 
 			var breakdown *lens.ResourceBreakdown
@@ -145,6 +154,20 @@ lumen buying liabilities behind dest_full.`,
 						summary.Expiry = expiry
 					}
 				}
+			}
+
+			if formatName != "" && formatName != "sarif" {
+				return fmt.Errorf("%w: unsupported --format %q; explain supports \"sarif\"", lens.ErrInvalidArgument, formatName)
+			}
+
+			if formatName == "sarif" {
+				if err := format.NewSARIFFormatter().FormatSummary(stdout, summary); err != nil {
+					return err
+				}
+				if failOnErr && summary.Outcome != nil && !summary.Outcome.Success {
+					return errTransactionFailed
+				}
+				return nil
 			}
 
 			if asMarkdown {
@@ -191,6 +214,7 @@ lumen buying liabilities behind dest_full.`,
 				f := format.NewSummaryFormatter(
 					format.WithSummaryPalette(palette),
 					format.WithVerbose(verbose),
+					format.WithSummaryHyperlinks(explorerBaseURL(network)),
 				)
 				if err := f.Format(stdout, summary); err != nil {
 					return err
@@ -292,6 +316,10 @@ lumen buying liabilities behind dest_full.`,
 		"optional reference timestamp (RFC 3339 or Unix seconds) for --check-expiry")
 	cmd.Flags().StringVar(&simulationFile, "simulation", "",
 		"explain a simulateTransaction RPC response JSON from this file")
+	cmd.Flags().StringVar(&formatName, "format", "",
+		`output format: "sarif" emits SARIF 2.1.0 for GitHub Code Scanning and GitLab Security`)
+	cmd.Flags().StringVar(&network, "network", "public",
+		`Stellar Expert network for clickable address links: "public" or "testnet" (empty disables)`)
 
 	return cmd
 }

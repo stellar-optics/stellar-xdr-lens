@@ -10,6 +10,10 @@ import (
 func init() {
 	registerEnricher(reflect.TypeOf(xdr.ContractDataDurability(0)), enrichContractDataDurability)
 	registerEnricher(reflect.TypeOf(xdr.ScVal{}), enrichStorageKey)
+	nodeHooks[reflect.TypeOf(xdr.ContractDataEntry{})] = decorateContractDataEntrySAC
+	nodeHooks[reflect.TypeOf(xdr.LedgerKeyContractData{})] = decorateLedgerKeyContractDataSAC
+	registerDerivedNodeFields(reflect.TypeOf(xdr.ContractDataEntry{}), "StorageKey")
+	registerDerivedNodeFields(reflect.TypeOf(xdr.LedgerKeyContractData{}), "StorageKey")
 }
 
 // enrichContractDataDurability renders a contract data entry's storage
@@ -55,5 +59,142 @@ func enrichStorageKey(rv reflect.Value) (display string, raw any, ok bool) {
 		return "", fmt.Sprintf("nonce key: %d", key.MustNonceKey().Nonce), true
 	default:
 		return "", nil, false
+	}
+}
+
+// SAC storage key kinds, the first element of the Vec that keys an entry in a
+// Stellar Asset Contract's storage.
+const (
+	SACKeyAllowance = "Allowance"
+	SACKeyBalance   = "Balance"
+	SACKeyState     = "State"
+	SACKeyAdmin     = "Admin"
+)
+
+// SACStorageKey is a recognised Stellar Asset Contract storage key.
+type SACStorageKey struct {
+	// Kind is one of the SACKey constants.
+	Kind string `json:"kind"`
+	// Holder is the balance or state holder (Balance and State keys).
+	Holder string `json:"holder,omitempty"`
+	// From and Spender identify an Allowance key.
+	From    string `json:"from,omitempty"`
+	Spender string `json:"spender,omitempty"`
+}
+
+// Description renders the key in plain English, such as
+// "SAC Balance: G..." or "SAC Allowance: G... -> C...".
+func (k SACStorageKey) Description() string {
+	switch k.Kind {
+	case SACKeyAllowance:
+		return "SAC Allowance: " + k.From + " -> " + k.Spender
+	case SACKeyBalance, SACKeyState:
+		return "SAC " + k.Kind + ": " + k.Holder
+	default:
+		return "SAC " + k.Kind
+	}
+}
+
+// ParseSACStorageKey recognises the storage keys a Stellar Asset Contract
+// uses: Vec[Symbol("Balance"), Address], Vec[Symbol("State"), Address],
+// Vec[Symbol("Admin")] and Allowance. The Allowance key is accepted in both
+// shapes seen in practice: the flat Vec[Symbol("Allowance"), Address(from),
+// Address(spender)] and the contract-type encoding Vec[Symbol("Allowance"),
+// Map{from, spender}]. Anything else, including a Vec of the right shape with
+// non-address elements, is reported as not recognised.
+//
+// The encoding is shared by any contract that uses the same DataKey enum, so a
+// custom token contract's keys are labelled "SAC" too.
+func ParseSACStorageKey(key xdr.ScVal) (SACStorageKey, bool) {
+	if key.Type != xdr.ScValTypeScvVec || key.Vec == nil || *key.Vec == nil {
+		return SACStorageKey{}, false
+	}
+	elems := **key.Vec
+	if len(elems) == 0 || elems[0].Type != xdr.ScValTypeScvSymbol || elems[0].Sym == nil {
+		return SACStorageKey{}, false
+	}
+	kind := string(*elems[0].Sym)
+	switch kind {
+	case SACKeyAdmin:
+		if len(elems) == 1 {
+			return SACStorageKey{Kind: kind}, true
+		}
+	case SACKeyBalance, SACKeyState:
+		if len(elems) == 2 {
+			if holder, ok := scValAddress(elems[1]); ok {
+				return SACStorageKey{Kind: kind, Holder: holder}, true
+			}
+		}
+	case SACKeyAllowance:
+		switch len(elems) {
+		case 3:
+			from, okFrom := scValAddress(elems[1])
+			spender, okSpender := scValAddress(elems[2])
+			if okFrom && okSpender {
+				return SACStorageKey{Kind: kind, From: from, Spender: spender}, true
+			}
+		case 2:
+			if from, spender, ok := allowanceMapAddresses(elems[1]); ok {
+				return SACStorageKey{Kind: kind, From: from, Spender: spender}, true
+			}
+		}
+	}
+	return SACStorageKey{}, false
+}
+
+func scValAddress(v xdr.ScVal) (string, bool) {
+	if v.Type != xdr.ScValTypeScvAddress || v.Address == nil {
+		return "", false
+	}
+	s, err := v.Address.String()
+	if err != nil || s == "" {
+		return "", false
+	}
+	return s, true
+}
+
+// allowanceMapAddresses reads the {from, spender} map of an AllowanceDataKey.
+func allowanceMapAddresses(v xdr.ScVal) (from, spender string, ok bool) {
+	if v.Type != xdr.ScValTypeScvMap || v.Map == nil || *v.Map == nil {
+		return "", "", false
+	}
+	var haveFrom, haveSpender bool
+	for _, entry := range **v.Map {
+		if entry.Key.Type != xdr.ScValTypeScvSymbol || entry.Key.Sym == nil {
+			return "", "", false
+		}
+		addr, isAddr := scValAddress(entry.Val)
+		if !isAddr {
+			return "", "", false
+		}
+		switch string(*entry.Key.Sym) {
+		case "from":
+			from, haveFrom = addr, true
+		case "spender":
+			spender, haveSpender = addr, true
+		default:
+			return "", "", false
+		}
+	}
+	return from, spender, haveFrom && haveSpender
+}
+
+// decorateSACKeyNode appends a StorageKey description to a contract data node
+// whose key is a recognised SAC storage key. Other entries are left untouched.
+func decorateSACKeyNode(n *Node, key xdr.ScVal) {
+	if k, ok := ParseSACStorageKey(key); ok {
+		n.Children = append(n.Children, &Node{Name: "StorageKey", Kind: KindScalar, Value: k.Description()})
+	}
+}
+
+func decorateContractDataEntrySAC(n *Node, v any) {
+	if entry, ok := v.(xdr.ContractDataEntry); ok {
+		decorateSACKeyNode(n, entry.Key)
+	}
+}
+
+func decorateLedgerKeyContractDataSAC(n *Node, v any) {
+	if key, ok := v.(xdr.LedgerKeyContractData); ok {
+		decorateSACKeyNode(n, key.Key)
 	}
 }

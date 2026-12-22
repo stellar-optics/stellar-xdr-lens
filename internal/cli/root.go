@@ -6,18 +6,78 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"runtime"
+	"runtime/debug"
 
 	"github.com/spf13/cobra"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens/format"
 )
 
-// Version is the build version, overridden at release time via ldflags:
+// Build information, overridden at build time via ldflags:
 //
-//	go build -ldflags "-X github.com/stellar-optics/stellar-xdr-lens/internal/cli.Version=v0.1.0"
-var Version = "dev"
+//	go build -ldflags "-X .../internal/cli.Version=v0.1.0 -X .../internal/cli.Commit=<sha> -X .../internal/cli.Date=<iso8601>"
+var (
+	// Version is the build version.
+	Version = "dev"
+	// Commit is the source revision the binary was built from.
+	Commit = ""
+	// Date is the build date in RFC 3339 format.
+	Date = ""
+)
+
+// BuildInfo is the machine-readable description printed by `lens version --json`.
+type BuildInfo struct {
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	Date      string `json:"date"`
+	GoVersion string `json:"go_version"`
+}
+
+// currentBuildInfo returns the ldflags values, filling any gaps from the
+// module build info recorded by the Go toolchain. Reading the build info keeps
+// `go install ...@version` and plain `go build` binaries useful without
+// ldflags.
+func currentBuildInfo() BuildInfo {
+	info := BuildInfo{
+		Version:   Version,
+		Commit:    Commit,
+		Date:      Date,
+		GoVersion: runtime.Version(),
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		if info.Version == "" || info.Version == "dev" {
+			if v := bi.Main.Version; v != "" && v != "(devel)" {
+				info.Version = v
+			}
+		}
+		for _, setting := range bi.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				if info.Commit == "" {
+					info.Commit = setting.Value
+				}
+			case "vcs.time":
+				if info.Date == "" {
+					info.Date = setting.Value
+				}
+			}
+		}
+	}
+	if info.Version == "" {
+		info.Version = "dev"
+	}
+	if info.Commit == "" {
+		info.Commit = "unknown"
+	}
+	if info.Date == "" {
+		info.Date = "unknown"
+	}
+	return info
+}
 
 // globalFlags holds options shared by every subcommand.
 type globalFlags struct {
@@ -30,6 +90,9 @@ type globalFlags struct {
 	// output writes standard output to a file instead (an empty value means
 	// stdout, and "-" is accepted as an explicit synonym for stdout).
 	output string
+	// redactAddresses masks Stellar public keys in command output. It is
+	// applied to the whole stream at the sink so every formatter is covered.
+	redactAddresses bool
 }
 
 // Execute builds and runs the root command. It returns an error rather than
@@ -93,6 +156,8 @@ unsigned transactions and works in CI.`,
 		"suppress standard output; the exit code still reports the result")
 	root.PersistentFlags().StringVarP(&g.output, "output", "o", "",
 		"write command output to a file instead of standard output")
+	root.PersistentFlags().BoolVar(&g.redactAddresses, "redact-addresses", false,
+		"mask Stellar public keys in output, keeping only their first and last four characters")
 
 	// Replace cobra's generic completion command with ours, so `lens
 	// completion bash` and friends are documented behaviour of this tool.
@@ -101,12 +166,16 @@ unsigned transactions and works in CI.`,
 	root.AddCommand(
 		newDecodeCmd(g, stdout, stdin),
 		newEncodeCmd(g, stdout, stdin),
+		newConvertCmd(g, stdout, stdin),
 		newExploreCmd(g, stdout, stdin),
 		newExplainCmd(g, stdout, stdin),
+		newLintCmd(g, stdout, stdin),
 		newDiffCmd(g, stdout, stdin),
 		newResultDiffCmd(g, stdout, stdin),
 		newMetaDiffCmd(g, stdout, stdin),
 		newAssetCmd(g, stdout, stdin),
+		newHashCmd(g, stdout, stdin),
+		newInspectCmd(g, stdout, stdin),
 		newTypesCmd(stdout),
 		newVersionCmd(stdout),
 		newCompletionCmd(root, stdout, stderr),
@@ -130,14 +199,36 @@ func paletteForOutput(w io.Writer, mode string) (format.Palette, error) {
 	return format.PaletteForTheme(colorTarget, mode, palette), nil
 }
 
+// explorerBaseURL turns a --network value into the Stellar Expert base used for
+// OSC 8 hyperlinks. A value that is not an explorer network name is a network
+// passphrase (as --network is for txrep) or a typo, and disables links rather
+// than guessing a network the addresses do not belong to.
+func explorerBaseURL(network string) string {
+	base, ok := format.ExplorerBaseURL(network)
+	if !ok {
+		return ""
+	}
+	return base
+}
+
 func newVersionCmd(stdout io.Writer) *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "version",
-		Short: "Print the lens version",
+		Short: "Print the lens version and build information",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, err := fmt.Fprintln(stdout, Version)
+			info := currentBuildInfo()
+			if asJSON {
+				enc := json.NewEncoder(stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(info)
+			}
+			_, err := fmt.Fprintf(stdout, "lens %s\ncommit: %s\nbuilt: %s\ngo: %s\n",
+				info.Version, info.Commit, info.Date, info.GoVersion)
 			return err
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print build information as JSON")
+	return cmd
 }

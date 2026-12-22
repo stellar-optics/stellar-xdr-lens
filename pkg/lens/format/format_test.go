@@ -446,6 +446,8 @@ func TestHTMLFormatterFailedTx(t *testing.T) {
 func TestMermaidFormatter(t *testing.T) {
 	t.Parallel()
 
+	// Soroban transactions are conversations between accounts and
+	// contracts, so they render as a sequence diagram.
 	v := loadValue(t, "tx_success.env")
 
 	var buf bytes.Buffer
@@ -455,20 +457,35 @@ func TestMermaidFormatter(t *testing.T) {
 	}
 	out := buf.String()
 
-	if !strings.HasPrefix(out, "graph TD\n") {
-		t.Errorf("Mermaid output does not start with 'graph TD', got:\n%s", out)
+	if !strings.HasPrefix(out, "sequenceDiagram\n") {
+		t.Errorf("Soroban Mermaid output does not start with 'sequenceDiagram', got:\n%s", out)
 	}
-	if !strings.Contains(out, "Source") {
-		t.Errorf("Mermaid output does not contain source account:\n%s", out)
+	if !strings.Contains(out, "participant") {
+		t.Errorf("Mermaid output does not declare participants:\n%s", out)
 	}
-	if !strings.Contains(out, "-->|") {
-		t.Errorf("Mermaid output does not contain operation arrow:\n%s", out)
+	if !strings.Contains(out, "->>") {
+		t.Errorf("Mermaid output does not contain an invocation arrow:\n%s", out)
+	}
+
+	// A transaction result has no invocation data, so it keeps the
+	// flowchart and honours the configured direction.
+	resVal := loadValue(t, "tx_failed.res")
+	var resBuf bytes.Buffer
+	fTD := format.NewMermaidFormatter(format.WithMermaidDirection("TD"))
+	if err := fTD.Format(&resBuf, resVal); err != nil {
+		t.Fatalf("MermaidFormatter.Format(res) error = %v", err)
+	}
+	if !strings.HasPrefix(resBuf.String(), "graph TD\n") {
+		t.Errorf("Mermaid result output does not start with 'graph TD':\n%s", resBuf.String())
+	}
+	if !strings.Contains(resBuf.String(), "op_0") {
+		t.Errorf("Mermaid output missing op_0:\n%s", resBuf.String())
 	}
 
 	// Test custom direction
 	var lrBuf bytes.Buffer
 	fLR := format.NewMermaidFormatter(format.WithMermaidDirection("LR"))
-	if err := fLR.Format(&lrBuf, v); err != nil {
+	if err := fLR.Format(&lrBuf, resVal); err != nil {
 		t.Fatalf("MermaidFormatter.Format(LR) error = %v", err)
 	}
 	if !strings.HasPrefix(lrBuf.String(), "graph LR\n") {
@@ -483,16 +500,6 @@ func TestMermaidFormatter(t *testing.T) {
 	}
 	if !strings.Contains(assetBuf.String(), "Asset") || !strings.Contains(assetBuf.String(), "USDC") {
 		t.Errorf("Mermaid fallback does not render node structure:\n%s", assetBuf.String())
-	}
-
-	// Test transaction result with operations
-	resVal := loadValue(t, "tx_failed.res")
-	var resBuf bytes.Buffer
-	if err := f.Format(&resBuf, resVal); err != nil {
-		t.Fatalf("MermaidFormatter.Format(res) error = %v", err)
-	}
-	if !strings.Contains(resBuf.String(), "op_0") {
-		t.Errorf("Mermaid output missing op_0:\n%s", resBuf.String())
 	}
 
 	// Test fallback for non-transaction struct with children
@@ -969,5 +976,168 @@ func TestJSONFormatterDeterministicMapKeys(t *testing.T) {
 		if curBuf.String() != want {
 			t.Fatalf("JSON output differs on iteration %d", i)
 		}
+	}
+}
+
+func TestSummaryFormatterHighlightsFailingDiagnosticEvents(t *testing.T) {
+	t.Parallel()
+
+	summary, err := lens.ExplainPair(loadValue(t, "tx_failed.env"), loadValue(t, "tx_failed.res"))
+	if err != nil {
+		t.Fatalf("ExplainPair() error = %v", err)
+	}
+	summary.Outcome.Diagnostics = []lens.DiagnosticEventSummary{
+		{Index: 0, Kind: "fn_call", Failed: true, Text: "[failed] fn_call CABC::harvest()"},
+		{Index: 1, Kind: "core_metrics", Text: "[success] core_metrics cpu_insn = 1"},
+	}
+
+	var buf bytes.Buffer
+	if err := format.NewSummaryFormatter().Format(&buf, summary); err != nil {
+		t.Fatalf("Format() error = %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"Diagnostic events (2)",
+		"✗ [0] [failed] fn_call CABC::harvest()",
+		"· [1] [success] core_metrics cpu_insn = 1",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary output does not contain %q\n%s", want, out)
+		}
+	}
+}
+
+func TestHTMLFormatterRendersTreeAndSummary(t *testing.T) {
+	t.Parallel()
+
+	v := loadValue(t, "tx_success.env")
+	var buf bytes.Buffer
+	f := format.NewHTMLFormatter()
+	if err := f.Format(&buf, v); err != nil {
+		t.Fatalf("Format() error = %v", err)
+	}
+
+	out := buf.String()
+
+	// Must be valid, standalone HTML
+	for _, want := range []string{
+		"<!DOCTYPE html>",
+		"<html lang=\"en\">",
+		"<title>Stellar XDR Lens Report - TransactionEnvelope</title>",
+		"details class=\"xdr-node\" open",
+		"summary class=\"xdr-summary\"",
+		"<svg class=\"svg-chevron\"",
+		"<svg class=\"svg-icon icon-folder\"",
+		"id=\"theme-toggle\"",
+		"class=\"syn-key\"",
+		"class=\"syn-type\"",
+		"class=\"syn-addr",
+		"class=\"tree-container\"",
+		"Transaction Overview",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("HTML output missing expected marker %q", want)
+		}
+	}
+}
+
+func TestHTMLFormatterZeroExternalResources(t *testing.T) {
+	t.Parallel()
+
+	v := loadValue(t, "tx_success.env")
+	var buf bytes.Buffer
+	if err := format.NewHTMLFormatter().Format(&buf, v); err != nil {
+		t.Fatalf("Format() error = %v", err)
+	}
+
+	out := buf.String()
+
+	// Offline-first guarantee: zero external scripts, fonts or stylesheets
+	forbidden := []string{
+		"<link",
+		"<script src",
+		"@import",
+		"http://",
+		"https://",
+		"//cdn",
+		"//fonts",
+		"//unpkg",
+	}
+
+	for _, token := range forbidden {
+		if strings.Contains(strings.ToLower(out), token) {
+			t.Errorf("HTML output contains forbidden external reference marker %q (violates offline guarantee)", token)
+		}
+	}
+}
+
+func TestHTMLFormatterSummary(t *testing.T) {
+	t.Parallel()
+
+	env := loadValue(t, "tx_failed.env")
+	res := loadValue(t, "tx_failed.res")
+	s, err := lens.ExplainPair(env, res)
+	if err != nil {
+		t.Fatalf("ExplainPair error = %v", err)
+	}
+
+	var buf bytes.Buffer
+	f := format.NewHTMLFormatter(format.WithHTMLTitle("Test Failure Report"))
+	if err := f.FormatSummary(&buf, s); err != nil {
+		t.Fatalf("FormatSummary() error = %v", err)
+	}
+
+	out := buf.String()
+	for _, want := range []string{
+		"<!DOCTYPE html>",
+		"Test Failure Report",
+		"Transaction Overview",
+		"Outcome",
+		"Failed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("FormatSummary output missing %q", want)
+		}
+	}
+}
+
+func TestHTMLFormatterFormatAll(t *testing.T) {
+	t.Parallel()
+
+	v1 := loadValue(t, "tx_success.env")
+	v2 := loadValue(t, "tx_failed.env")
+
+	var buf bytes.Buffer
+	f := format.NewHTMLFormatter()
+	if err := f.FormatAll(&buf, []*lens.Value{v1, v2}); err != nil {
+		t.Fatalf("FormatAll() error = %v", err)
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "Value 1:") || !strings.Contains(out, "Value 2:") {
+		t.Errorf("FormatAll output missing multi-value headers:\n%s", out)
+	}
+}
+
+func TestHTMLFormatterNilValues(t *testing.T) {
+	t.Parallel()
+
+	f := format.NewHTMLFormatter()
+	var buf bytes.Buffer
+
+	if err := f.Format(&buf, nil); err == nil {
+		t.Error("Format(nil) error = nil, want error")
+	}
+
+	if err := f.FormatAll(&buf, nil); err == nil {
+		t.Error("FormatAll(nil) error = nil, want error")
+	}
+
+	if err := f.FormatAll(&buf, []*lens.Value{nil}); err == nil {
+		t.Error("FormatAll([nil]) error = nil, want error")
+	}
+
+	if err := f.FormatSummary(&buf, nil); err == nil {
+		t.Error("FormatSummary(nil) error = nil, want error")
 	}
 }

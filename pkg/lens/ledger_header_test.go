@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	ledgerHeaderHashNote = "08090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627"
+	ledgerHeaderHashNote = "da85a129af7c320fbd04bf3674e76d2fddcc39c3438b9ee568a110ebecb8443c"
 	previousHashNote     = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
 	closeTimeNote        = "2026-09-21T14:13:20Z"
 )
@@ -215,8 +215,8 @@ func TestLedgerHeaderFlagsAndUpgradeVotes(t *testing.T) {
 	if upgrades == nil || len(upgrades.Children) != 2 {
 		t.Fatalf("ScpValue.Upgrades = %v, want 2 votes", upgrades)
 	}
-	if note := upgrades.Children[0].Note; note != "protocol version 23" {
-		t.Errorf("Upgrades[0] Note = %q, want %q", note, "protocol version 23")
+	if note := upgrades.Children[0].Note; note != "Protocol 23" {
+		t.Errorf("Upgrades[0] Note = %q, want %q", note, "Protocol 23")
 	}
 	if note := upgrades.Children[1].Note; note != "base reserve 1.0000000 XLM (10000000 stroops)" {
 		t.Errorf("Upgrades[1] Note = %q, want the base reserve proposal", note)
