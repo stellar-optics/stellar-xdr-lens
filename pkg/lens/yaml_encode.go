@@ -13,29 +13,29 @@ import (
 
 var (
 	// ErrInvalidYAML is returned when input cannot be parsed as YAML.
-	ErrInvalidYAML = errors.New("input is not valid YAML")
+	errInvalidYAML = errors.New("input is not valid YAML")
 	// ErrEmptyYAML is returned when YAML input is empty or whitespace only.
-	ErrEmptyYAML = errors.New("YAML input is empty")
+	errEmptyYAML = errors.New("YAML input is empty")
 	// ErrMissingXDRData is returned when YAML cannot be converted to XDR.
-	ErrMissingXDRData = errors.New("YAML document does not contain valid XDR data")
+	errMissingXDRData = errors.New("YAML document does not contain valid XDR data")
 )
 
 // YAMLDocument represents the standard YAML envelope for decoded XDR values.
-type YAMLDocument struct {
+type yAMLDocument struct {
 	Type  string `yaml:"type"`
 	Value any    `yaml:"value"`
 	XDR   string `yaml:"xdr,omitempty"`
 }
 
 // YAMLToJSON converts arbitrary YAML bytes into formatted, deterministic JSON bytes.
-func YAMLToJSON(yamlData []byte) ([]byte, error) {
+func yAMLToJSON(yamlData []byte) ([]byte, error) {
 	if len(bytes.TrimSpace(yamlData)) == 0 {
-		return nil, ErrEmptyYAML
+		return nil, errEmptyYAML
 	}
 
 	var root any
 	if err := yaml.Unmarshal(yamlData, &root); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidYAML, err)
+		return nil, fmt.Errorf("%w: %w", errInvalidYAML, err)
 	}
 
 	cleaned := cleanGenericValue(root)
@@ -47,7 +47,7 @@ func YAMLToJSON(yamlData []byte) ([]byte, error) {
 }
 
 // JSONToYAML converts arbitrary JSON bytes into formatted YAML bytes.
-func JSONToYAML(jsonData []byte) ([]byte, error) {
+func jSONToYAML(jsonData []byte) ([]byte, error) {
 	if len(bytes.TrimSpace(jsonData)) == 0 {
 		return nil, fmt.Errorf("JSON input is empty")
 	}
@@ -121,7 +121,7 @@ func NodeToGeneric(n *Node, annotate bool) any {
 }
 
 // NodeToYAML serializes a Node tree into formatted YAML bytes.
-func NodeToYAML(n *Node, annotate bool) ([]byte, error) {
+func nodeToYAML(n *Node, annotate bool) ([]byte, error) {
 	if n == nil {
 		return nil, fmt.Errorf("node is nil")
 	}
@@ -151,7 +151,7 @@ func ValueToYAML(v *Value, annotate bool) ([]byte, error) {
 		}
 	}
 
-	doc := YAMLDocument{
+	doc := yAMLDocument{
 		Type:  v.Type,
 		Value: NodeToGeneric(v.Node, annotate),
 		XDR:   xdrStr,
@@ -169,7 +169,7 @@ func ValueToYAML(v *Value, annotate bool) ([]byte, error) {
 }
 
 // XDRToYAML decodes a base64 or hexadecimal XDR payload and emits formatted YAML.
-func XDRToYAML(payload string, typeName string, annotate bool) ([]byte, error) {
+func xDRToYAML(payload string, typeName string, annotate bool) ([]byte, error) {
 	var val *Value
 	var err error
 
@@ -195,14 +195,14 @@ func XDRToYAML(payload string, typeName string, annotate bool) ([]byte, error) {
 }
 
 // YAMLToXDR parses a YAML document and returns raw binary XDR bytes and base64 string.
-func YAMLToXDR(yamlData []byte, typeName string) ([]byte, string, error) {
+func yAMLToXDR(yamlData []byte, typeName string) ([]byte, string, error) {
 	if len(bytes.TrimSpace(yamlData)) == 0 {
-		return nil, "", ErrEmptyYAML
+		return nil, "", errEmptyYAML
 	}
 
 	var parsed any
 	if err := yaml.Unmarshal(yamlData, &parsed); err != nil {
-		return nil, "", fmt.Errorf("%w: %w", ErrInvalidYAML, err)
+		return nil, "", fmt.Errorf("%w: %w", errInvalidYAML, err)
 	}
 
 	// 1. Check if parsed is a simple string payload (base64 or hex)
@@ -247,7 +247,7 @@ func YAMLToXDR(yamlData []byte, typeName string) ([]byte, string, error) {
 		}
 	}
 
-	return nil, "", fmt.Errorf("%w: expected string payload or object with 'xdr'/'base64' field", ErrMissingXDRData)
+	return nil, "", fmt.Errorf("%w: expected string payload or object with 'xdr'/'base64' field", errMissingXDRData)
 }
 
 func resolvePayloadToXDR(payload, typeName string) ([]byte, string, error) {
@@ -320,7 +320,7 @@ func cleanGenericValue(v any) any {
 }
 
 // SortMapKeys is a helper returning sorted map keys for deterministic representation.
-func SortMapKeys(m map[string]any) []string {
+func sortMapKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)

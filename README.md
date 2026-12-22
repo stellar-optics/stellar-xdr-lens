@@ -787,12 +787,17 @@ The `--json` output has a documented, stable shape:
 
 ```json
 {
+  "schemaVersion": 1,
   "type": "TransactionResult",
   "value": { "FeeCharged": 13355, "Result": { "Code": "TransactionResultCodeTxFeeBumpInnerFailed" } }
 }
 ```
 
 Absent union arms are omitted rather than emitted as `null`, so `jq` paths stay short.
+
+All top-level JSON objects carry `"schemaVersion": 1` and have draft 2020-12
+schemas under [`docs/schema/`](docs/schema/). Additive changes keep the version;
+breaking changes bump it. See the [CLI user guide](docs/cli/user_guide.md#machine-readable-json-and-schemas).
 
 `explain --json` has its own documented shape, in camelCase to match Horizon
 and Soroban RPC:

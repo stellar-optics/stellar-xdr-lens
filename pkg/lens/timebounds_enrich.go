@@ -15,7 +15,7 @@ import (
 //   - "Window duration: 300s (5m 0s) [Expires: 2026-11-19T15:30:00Z]"
 //   - "No expiration (unbounded max time)"
 //   - "Instantaneous window (minTime == maxTime)"
-func FormatTimeBoundsDuration(tb xdr.TimeBounds) string {
+func formatTimeBoundsDuration(tb xdr.TimeBounds) string {
 	minTime := int64(tb.MinTime)
 	maxTime := int64(tb.MaxTime)
 
@@ -42,7 +42,7 @@ func FormatTimeBoundsDuration(tb xdr.TimeBounds) string {
 // Examples:
 //   - "Ledger window: 10 ledgers (~50s at 5s/ledger)"
 //   - "No ledger expiration (unbounded max ledger)"
-func FormatLedgerBoundsDuration(lb xdr.LedgerBounds) string {
+func formatLedgerBoundsDuration(lb xdr.LedgerBounds) string {
 	if lb.MaxLedger == 0 {
 		return "No ledger expiration (unbounded max ledger)"
 	}
@@ -62,7 +62,7 @@ func init() {
 		if !ok || n.Note != "" {
 			return
 		}
-		n.Note = FormatTimeBoundsDuration(tb)
+		n.Note = formatTimeBoundsDuration(tb)
 	}
 
 	nodeHooks[reflect.TypeOf(xdr.LedgerBounds{})] = func(n *Node, v any) {
@@ -70,6 +70,6 @@ func init() {
 		if !ok || n.Note != "" {
 			return
 		}
-		n.Note = FormatLedgerBoundsDuration(lb)
+		n.Note = formatLedgerBoundsDuration(lb)
 	}
 }

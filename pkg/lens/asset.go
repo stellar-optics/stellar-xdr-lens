@@ -29,7 +29,7 @@ const (
 // same string through FormatAsset: surrounding whitespace, other spellings of
 // the native asset and muxed issuers are rejected. Every failure wraps
 // ErrMalformedAsset. No network access is involved.
-func ParseAsset(s string) (xdr.Asset, error) {
+func parseAsset(s string) (xdr.Asset, error) {
 	if s == nativeAssetName {
 		return xdr.Asset{Type: xdr.AssetTypeAssetTypeNative}, nil
 	}
@@ -66,7 +66,7 @@ func ParseAsset(s string) (xdr.Asset, error) {
 // A value with no canonical form renders as the empty string instead of
 // panicking, because decoded XDR is untrusted. That covers a missing union arm,
 // an unknown asset type, an invalid code, and a code stored in the wrong arm.
-func FormatAsset(a xdr.Asset) string {
+func internalFormatAsset(a xdr.Asset) string {
 	if a.Type == xdr.AssetTypeAssetTypeNative {
 		return nativeAssetName
 	}

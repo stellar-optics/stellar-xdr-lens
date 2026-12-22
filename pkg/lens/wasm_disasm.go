@@ -13,44 +13,44 @@ import (
 
 var (
 	// ErrInvalidWASMMagic is returned when the binary does not start with \0asm.
-	ErrInvalidWASMMagic = errors.New("invalid WebAssembly magic header")
+	errInvalidWASMMagic = errors.New("invalid WebAssembly magic header")
 	// ErrUnsupportedWASMVersion is returned when the WASM version is not 1.
-	ErrUnsupportedWASMVersion = errors.New("unsupported WebAssembly version")
+	errUnsupportedWASMVersion = errors.New("unsupported WebAssembly version")
 	// ErrNoWASMFound is returned when no WebAssembly bytecode could be extracted from XDR.
-	ErrNoWASMFound = errors.New("no WebAssembly bytecode payload found in XDR")
+	errNoWASMFound = errors.New("no WebAssembly bytecode payload found in XDR")
 )
 
 // WASM magic bytes: "\0asm"
 var wasmMagic = []byte{0x00, 0x61, 0x73, 0x6D}
 
 // WASMValType represents WebAssembly value types.
-type WASMValType byte
+type wASMValType byte
 
 const (
-	ValTypeI32       WASMValType = 0x7F
-	ValTypeI64       WASMValType = 0x7E
-	ValTypeF32       WASMValType = 0x7D
-	ValTypeF64       WASMValType = 0x7C
-	ValTypeV128      WASMValType = 0x7B
-	ValTypeFuncRef   WASMValType = 0x70
-	ValTypeExternRef WASMValType = 0x6F
+	valTypeI32       wASMValType = 0x7F
+	valTypeI64       wASMValType = 0x7E
+	valTypeF32       wASMValType = 0x7D
+	valTypeF64       wASMValType = 0x7C
+	valTypeV128      wASMValType = 0x7B
+	valTypeFuncRef   wASMValType = 0x70
+	valTypeExternRef wASMValType = 0x6F
 )
 
-func (v WASMValType) String() string {
+func (v wASMValType) String() string {
 	switch v {
-	case ValTypeI32:
+	case valTypeI32:
 		return "i32"
-	case ValTypeI64:
+	case valTypeI64:
 		return "i64"
-	case ValTypeF32:
+	case valTypeF32:
 		return "f32"
-	case ValTypeF64:
+	case valTypeF64:
 		return "f64"
-	case ValTypeV128:
+	case valTypeV128:
 		return "v128"
-	case ValTypeFuncRef:
+	case valTypeFuncRef:
 		return "funcref"
-	case ValTypeExternRef:
+	case valTypeExternRef:
 		return "externref"
 	default:
 		return fmt.Sprintf("0x%02x", byte(v))
@@ -58,13 +58,13 @@ func (v WASMValType) String() string {
 }
 
 // WASMFunctionType represents a WebAssembly function signature.
-type WASMFunctionType struct {
-	Params  []WASMValType
-	Results []WASMValType
+type wASMFunctionType struct {
+	Params  []wASMValType
+	Results []wASMValType
 }
 
 // Signature formats the function signature as (param1, param2) -> (result1).
-func (ft WASMFunctionType) Signature() string {
+func (ft wASMFunctionType) Signature() string {
 	var sb strings.Builder
 	sb.WriteString("(")
 	for i, p := range ft.Params {
@@ -85,24 +85,24 @@ func (ft WASMFunctionType) Signature() string {
 }
 
 // WASMExportKind represents kind of export.
-type WASMExportKind byte
+type wASMExportKind byte
 
 const (
-	ExportKindFunction WASMExportKind = 0x00
-	ExportKindTable    WASMExportKind = 0x01
-	ExportKindMemory   WASMExportKind = 0x02
-	ExportKindGlobal   WASMExportKind = 0x03
+	ExportKindFunction wASMExportKind = 0x00
+	exportKindTable    wASMExportKind = 0x01
+	exportKindMemory   wASMExportKind = 0x02
+	exportKindGlobal   wASMExportKind = 0x03
 )
 
-func (k WASMExportKind) String() string {
+func (k wASMExportKind) String() string {
 	switch k {
 	case ExportKindFunction:
 		return "function"
-	case ExportKindTable:
+	case exportKindTable:
 		return "table"
-	case ExportKindMemory:
+	case exportKindMemory:
 		return "memory"
-	case ExportKindGlobal:
+	case exportKindGlobal:
 		return "global"
 	default:
 		return fmt.Sprintf("unknown(%d)", k)
@@ -112,29 +112,29 @@ func (k WASMExportKind) String() string {
 // WASMExport represents an export in the WASM module.
 type WASMExport struct {
 	Name      string
-	Kind      WASMExportKind
+	Kind      wASMExportKind
 	Index     uint32
 	Signature string
-	Type      *WASMFunctionType
+	Type      *wASMFunctionType
 }
 
 // WASMImport represents an imported declaration.
 type WASMImport struct {
 	Module    string
 	Field     string
-	Kind      WASMExportKind
+	Kind      wASMExportKind
 	TypeIndex uint32
 	Signature string
 }
 
 // WASMCustomSection represents a custom section (e.g. contractspecv0).
-type WASMCustomSection struct {
+type wASMCustomSection struct {
 	Name string
 	Data []byte
 }
 
 // WASMInstruction represents a disassembled bytecode instruction.
-type WASMInstruction struct {
+type wASMInstruction struct {
 	Offset   int
 	Opcode   byte
 	Mnemonic string
@@ -142,42 +142,42 @@ type WASMInstruction struct {
 }
 
 // WASMFunctionBody represents the disassembled body of a function.
-type WASMFunctionBody struct {
+type wASMFunctionBody struct {
 	Index        uint32
 	Name         string
-	Locals       []WASMValType
-	Instructions []WASMInstruction
+	Locals       []wASMValType
+	Instructions []wASMInstruction
 }
 
 // WASMModule represents a parsed WebAssembly binary module.
-type WASMModule struct {
+type wASMModule struct {
 	Version            uint32
-	Types              []WASMFunctionType
+	Types              []wASMFunctionType
 	Imports            []WASMImport
 	ImportedFuncCount  int
 	Functions          []uint32 // type index for each defined function
 	Exports            []WASMExport
-	CustomSections     []WASMCustomSection
-	FunctionBodies     []WASMFunctionBody
+	CustomSections     []wASMCustomSection
+	FunctionBodies     []wASMFunctionBody
 	ExportedSignatures map[string]string
 }
 
 // ParseWASM parses a raw WebAssembly bytecode binary.
-func ParseWASM(data []byte) (*WASMModule, error) {
+func ParseWASM(data []byte) (*wASMModule, error) {
 	if len(data) < 8 {
-		return nil, fmt.Errorf("%w: input too short (%d bytes)", ErrInvalidWASMMagic, len(data))
+		return nil, fmt.Errorf("%w: input too short (%d bytes)", errInvalidWASMMagic, len(data))
 	}
 
 	if !bytes.Equal(data[:4], wasmMagic) {
-		return nil, fmt.Errorf("%w: got %x, expected %x", ErrInvalidWASMMagic, data[:4], wasmMagic)
+		return nil, fmt.Errorf("%w: got %x, expected %x", errInvalidWASMMagic, data[:4], wasmMagic)
 	}
 
 	version := binary.LittleEndian.Uint32(data[4:8])
 	if version != 1 {
-		return nil, fmt.Errorf("%w: version %d", ErrUnsupportedWASMVersion, version)
+		return nil, fmt.Errorf("%w: version %d", errUnsupportedWASMVersion, version)
 	}
 
-	mod := &WASMModule{
+	mod := &wASMModule{
 		Version:            version,
 		ExportedSignatures: make(map[string]string),
 	}
@@ -222,7 +222,7 @@ func ParseWASM(data []byte) (*WASMModule, error) {
 	return mod, nil
 }
 
-func parseSection(mod *WASMModule, secID byte, data []byte) error {
+func parseSection(mod *wASMModule, secID byte, data []byte) error {
 	r := bytes.NewReader(data)
 
 	switch secID {
@@ -235,7 +235,7 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		if _, err := io.ReadFull(r, rem); err != nil {
 			return fmt.Errorf("%w: reading custom section payload: %w", ErrMalformedWASM, err)
 		}
-		mod.CustomSections = append(mod.CustomSections, WASMCustomSection{
+		mod.CustomSections = append(mod.CustomSections, wASMCustomSection{
 			Name: name,
 			Data: rem,
 		})
@@ -254,27 +254,27 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 			if err != nil {
 				return err
 			}
-			params := make([]WASMValType, paramCount)
+			params := make([]wASMValType, paramCount)
 			for p := uint32(0); p < paramCount; p++ {
 				b, err := r.ReadByte()
 				if err != nil {
 					return err
 				}
-				params[p] = WASMValType(b)
+				params[p] = wASMValType(b)
 			}
 			resCount, err := readU32Leb128(r)
 			if err != nil {
 				return err
 			}
-			results := make([]WASMValType, resCount)
+			results := make([]wASMValType, resCount)
 			for p := uint32(0); p < resCount; p++ {
 				b, err := r.ReadByte()
 				if err != nil {
 					return err
 				}
-				results[p] = WASMValType(b)
+				results[p] = wASMValType(b)
 			}
-			mod.Types = append(mod.Types, WASMFunctionType{
+			mod.Types = append(mod.Types, wASMFunctionType{
 				Params:  params,
 				Results: results,
 			})
@@ -301,9 +301,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 			imp := WASMImport{
 				Module: moduleName,
 				Field:  fieldName,
-				Kind:   WASMExportKind(kind),
+				Kind:   wASMExportKind(kind),
 			}
-			switch WASMExportKind(kind) {
+			switch wASMExportKind(kind) {
 			case ExportKindFunction:
 				typeIdx, err := readU32Leb128(r)
 				if err != nil {
@@ -314,18 +314,18 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 				if int(typeIdx) < len(mod.Types) {
 					imp.Signature = mod.Types[typeIdx].Signature()
 				}
-			case ExportKindTable:
+			case exportKindTable:
 				if _, err := r.ReadByte(); err != nil {
 					return fmt.Errorf("%w: table element type: %w", ErrMalformedWASM, err)
 				}
 				if err := skipLimits(r); err != nil {
 					return fmt.Errorf("%w: table limits: %w", ErrMalformedWASM, err)
 				}
-			case ExportKindMemory:
+			case exportKindMemory:
 				if err := skipLimits(r); err != nil {
 					return fmt.Errorf("%w: memory limits: %w", ErrMalformedWASM, err)
 				}
-			case ExportKindGlobal:
+			case exportKindGlobal:
 				if _, err := r.ReadByte(); err != nil {
 					return fmt.Errorf("%w: global content type: %w", ErrMalformedWASM, err)
 				}
@@ -369,7 +369,7 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 			}
 			mod.Exports = append(mod.Exports, WASMExport{
 				Name:  name,
-				Kind:  WASMExportKind(kind),
+				Kind:  wASMExportKind(kind),
 				Index: idx,
 			})
 		}
@@ -473,7 +473,7 @@ func readI32Leb128(r io.ByteReader) (int32, error) {
 	return result, nil
 }
 
-func resolveFunctionSignature(mod *WASMModule, funcIdx uint32) (string, *WASMFunctionType) {
+func resolveFunctionSignature(mod *wASMModule, funcIdx uint32) (string, *wASMFunctionType) {
 	if int(funcIdx) < mod.ImportedFuncCount {
 		for _, imp := range mod.Imports {
 			if imp.Kind == ExportKindFunction {
@@ -501,9 +501,9 @@ func resolveFunctionSignature(mod *WASMModule, funcIdx uint32) (string, *WASMFun
 	return "() -> ()", nil
 }
 
-func disassembleFunctionBody(funcIdx uint32, bodyBytes []byte) (WASMFunctionBody, error) {
+func disassembleFunctionBody(funcIdx uint32, bodyBytes []byte) (wASMFunctionBody, error) {
 	r := bytes.NewReader(bodyBytes)
-	body := WASMFunctionBody{
+	body := wASMFunctionBody{
 		Index: funcIdx,
 	}
 
@@ -522,7 +522,7 @@ func disassembleFunctionBody(funcIdx uint32, bodyBytes []byte) (WASMFunctionBody
 			return body, err
 		}
 		for c := uint32(0); c < count; c++ {
-			body.Locals = append(body.Locals, WASMValType(vtByte))
+			body.Locals = append(body.Locals, wASMValType(vtByte))
 		}
 	}
 
@@ -537,7 +537,7 @@ func disassembleFunctionBody(funcIdx uint32, bodyBytes []byte) (WASMFunctionBody
 			return body, err
 		}
 
-		inst := WASMInstruction{
+		inst := wASMInstruction{
 			Offset:   currOffset,
 			Opcode:   op,
 			Mnemonic: opcodeMnemonic(op),
@@ -656,7 +656,7 @@ func opcodeMnemonic(op byte) string {
 }
 
 // Inspect formats a human-readable summary of the WASM module.
-func (mod *WASMModule) Inspect() string {
+func (mod *wASMModule) Inspect() string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "WebAssembly Module (version %d)\n", mod.Version)
 	sb.WriteString("===============================\n")
@@ -698,7 +698,7 @@ func (mod *WASMModule) Inspect() string {
 // a decoded XDR Value or raw struct.
 func ExtractWASMFromXDR(v *Value) ([]byte, error) {
 	if v == nil || (v.Raw == nil && v.Node == nil) {
-		return nil, ErrNoWASMFound
+		return nil, errNoWASMFound
 	}
 
 	// 1. Check if Value is ContractCodeEntry
@@ -739,7 +739,7 @@ func ExtractWASMFromXDR(v *Value) ([]byte, error) {
 		}
 	}
 
-	return nil, ErrNoWASMFound
+	return nil, errNoWASMFound
 }
 
 func searchWasmInNode(n *Node) []byte {

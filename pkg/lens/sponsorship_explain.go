@@ -9,7 +9,7 @@ import (
 )
 
 // SponsorshipStep records one sponsorship-related transaction operation.
-type SponsorshipStep struct {
+type sponsorshipStep struct {
 	Index            int    `json:"index"`
 	Type             string `json:"type"`
 	Source           string `json:"source,omitempty"`
@@ -19,14 +19,14 @@ type SponsorshipStep struct {
 
 // SponsorshipDiagnosis explains a sponsorship operation failure or invalid
 // begin/end sequence in a transaction.
-type SponsorshipDiagnosis struct {
+type sponsorshipDiagnosis struct {
 	TransactionCode string            `json:"transactionCode,omitempty"`
 	OperationIndex  *int              `json:"operationIndex,omitempty"`
 	OperationCode   string            `json:"operationCode,omitempty"`
 	Summary         string            `json:"summary"`
 	Hint            string            `json:"hint,omitempty"`
 	Conflicts       []string          `json:"conflicts,omitempty"`
-	Operations      []SponsorshipStep `json:"operations,omitempty"`
+	Operations      []sponsorshipStep `json:"operations,omitempty"`
 }
 
 // DiagnoseSponsorship explains sponsorship result codes and checks the
@@ -34,7 +34,7 @@ type SponsorshipDiagnosis struct {
 // It returns (nil, nil) when neither the result nor operation sequence points
 // to a sponsorship failure. All inputs are inspected locally; no ledger lookup
 // is performed.
-func DiagnoseSponsorship(envelope *xdr.TransactionEnvelope, result *xdr.TransactionResult) (*SponsorshipDiagnosis, error) {
+func diagnoseSponsorship(envelope *xdr.TransactionEnvelope, result *xdr.TransactionResult) (*sponsorshipDiagnosis, error) {
 	if envelope == nil || result == nil {
 		return nil, fmt.Errorf("%w: envelope and result are required for sponsorship diagnosis", ErrInvalidArgument)
 	}
@@ -64,7 +64,7 @@ func DiagnoseSponsorship(envelope *xdr.TransactionEnvelope, result *xdr.Transact
 		return nil, nil
 	}
 
-	d := &SponsorshipDiagnosis{}
+	d := &sponsorshipDiagnosis{}
 	if transactionConstant == "TransactionResultCodeTxBadSponsorship" {
 		reason := ExplainCode(transactionConstant)
 		d.TransactionCode = reason.Code
@@ -88,8 +88,8 @@ func DiagnoseSponsorship(envelope *xdr.TransactionEnvelope, result *xdr.Transact
 	return d, nil
 }
 
-func inspectSponsorshipSequence(envelope *xdr.TransactionEnvelope, operationResults []xdr.OperationResult) ([]SponsorshipStep, []string) {
-	var steps []SponsorshipStep
+func inspectSponsorshipSequence(envelope *xdr.TransactionEnvelope, operationResults []xdr.OperationResult) ([]sponsorshipStep, []string) {
+	var steps []sponsorshipStep
 	var conflicts []string
 	pendingBegin := -1
 	for index, operation := range envelope.Operations() {
@@ -99,7 +99,7 @@ func inspectSponsorshipSequence(envelope *xdr.TransactionEnvelope, operationResu
 		}
 		switch operation.Body.Type {
 		case xdr.OperationTypeBeginSponsoringFutureReserves:
-			step := SponsorshipStep{Index: index, Type: "begin_sponsoring_future_reserves", Source: operationSource(operation), ResultCode: resultCode}
+			step := sponsorshipStep{Index: index, Type: "begin_sponsoring_future_reserves", Source: operationSource(operation), ResultCode: resultCode}
 			if begin := operation.Body.BeginSponsoringFutureReservesOp; begin != nil {
 				if begin.SponsoredId.Type == xdr.PublicKeyTypePublicKeyTypeEd25519 && begin.SponsoredId.Ed25519 != nil {
 					if address, err := begin.SponsoredId.GetAddress(); err == nil {
@@ -114,14 +114,14 @@ func inspectSponsorshipSequence(envelope *xdr.TransactionEnvelope, operationResu
 				pendingBegin = index
 			}
 		case xdr.OperationTypeEndSponsoringFutureReserves:
-			steps = append(steps, SponsorshipStep{Index: index, Type: "end_sponsoring_future_reserves", Source: operationSource(operation), ResultCode: resultCode})
+			steps = append(steps, sponsorshipStep{Index: index, Type: "end_sponsoring_future_reserves", Source: operationSource(operation), ResultCode: resultCode})
 			if pendingBegin < 0 {
 				conflicts = append(conflicts, fmt.Sprintf("end-sponsoring at operation %d has no preceding begin-sponsoring", index))
 			} else {
 				pendingBegin = -1
 			}
 		case xdr.OperationTypeRevokeSponsorship:
-			steps = append(steps, SponsorshipStep{Index: index, Type: "revoke_sponsorship", Source: operationSource(operation), ResultCode: resultCode})
+			steps = append(steps, sponsorshipStep{Index: index, Type: "revoke_sponsorship", Source: operationSource(operation), ResultCode: resultCode})
 		}
 	}
 	if pendingBegin >= 0 {
@@ -136,7 +136,7 @@ func inspectSponsorshipSequence(envelope *xdr.TransactionEnvelope, operationResu
 // code. The current sponsor is recorded on the ledger rather than in the
 // operation, so the diagnosis states who is allowed to revoke instead of naming
 // that account.
-func DiagnoseRevokeSponsorship(op *xdr.RevokeSponsorshipOp, code xdr.RevokeSponsorshipResultCode) string {
+func diagnoseRevokeSponsorship(op *xdr.RevokeSponsorshipOp, code xdr.RevokeSponsorshipResultCode) string {
 	if op == nil {
 		return ""
 	}

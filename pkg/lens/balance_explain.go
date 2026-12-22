@@ -17,7 +17,7 @@ const DefaultBaseReserve uint32 = 5000000
 // BalanceDiagnosis explains whether an account can spend a requested amount
 // of native XLM after selling liabilities and the minimum reserve are set
 // aside.
-type BalanceDiagnosis struct {
+type balanceDiagnosis struct {
 	// Balance is the account's total native balance in stroops.
 	Balance int64 `json:"balance"`
 	// SellingLiabilities are stroops locked in open offers and cannot be spent.
@@ -47,7 +47,7 @@ type BalanceDiagnosis struct {
 //
 // It never panics: a nil entry yields 0 and unpopulated extensions are treated
 // as zero liabilities.
-func AccountSellingLiabilities(entry *xdr.AccountEntry) int64 {
+func accountSellingLiabilities(entry *xdr.AccountEntry) int64 {
 	if entry == nil {
 		return 0
 	}
@@ -63,7 +63,7 @@ func AccountSellingLiabilities(entry *xdr.AccountEntry) int64 {
 
 // AccountBuyingLiabilities returns the buying liabilities on an account entry,
 // or 0 when the entry carries no liabilities extension.
-func AccountBuyingLiabilities(entry *xdr.AccountEntry) int64 {
+func accountBuyingLiabilities(entry *xdr.AccountEntry) int64 {
 	if entry == nil {
 		return 0
 	}
@@ -77,7 +77,7 @@ func AccountBuyingLiabilities(entry *xdr.AccountEntry) int64 {
 
 // AccountSponsorshipCounts returns the (sponsoring, sponsored) counters from
 // the V2 extension, or zeros when the account has no sponsorship data.
-func AccountSponsorshipCounts(entry *xdr.AccountEntry) (sponsoring, sponsored uint32) {
+func accountSponsorshipCounts(entry *xdr.AccountEntry) (sponsoring, sponsored uint32) {
 	if entry == nil {
 		return 0, 0
 	}
@@ -106,17 +106,17 @@ func ReserveRequirement(numSubEntries, numSponsoring, numSponsored uint32, baseR
 
 // AccountReserveRequirement computes the reserve for a concrete account entry
 // using its subentry and sponsorship counters.
-func AccountReserveRequirement(entry *xdr.AccountEntry, baseReserve uint32) int64 {
+func accountReserveRequirement(entry *xdr.AccountEntry, baseReserve uint32) int64 {
 	if entry == nil {
 		return int64(2) * int64(baseReserve)
 	}
-	sponsoring, sponsored := AccountSponsorshipCounts(entry)
+	sponsoring, sponsored := accountSponsorshipCounts(entry)
 	return ReserveRequirement(uint32(entry.NumSubEntries), sponsoring, sponsored, baseReserve)
 }
 
 // AvailableBalance computes the spendable native balance: the total minus what
 // is locked in selling liabilities minus what must stay as reserve.
-func AvailableBalance(balance, sellingLiabilities, reserveRequirement int64) int64 {
+func internalAvailableBalance(balance, sellingLiabilities, reserveRequirement int64) int64 {
 	return balance - sellingLiabilities - reserveRequirement
 }
 
@@ -126,7 +126,7 @@ func AvailableBalance(balance, sellingLiabilities, reserveRequirement int64) int
 // A baseReserve of 0 selects DefaultBaseReserve. A negative amountToSpend is
 // rejected with ErrInvalidArgument. The computation is purely local: no
 // network, no clock, no environment.
-func DiagnoseBalance(entry *xdr.AccountEntry, baseReserve uint32, amountToSpend int64) (*BalanceDiagnosis, error) {
+func diagnoseBalance(entry *xdr.AccountEntry, baseReserve uint32, amountToSpend int64) (*balanceDiagnosis, error) {
 	if entry == nil {
 		return nil, fmt.Errorf("%w: cannot diagnose balance of nil AccountEntry", ErrInvalidArgument)
 	}
@@ -137,11 +137,11 @@ func DiagnoseBalance(entry *xdr.AccountEntry, baseReserve uint32, amountToSpend 
 		baseReserve = DefaultBaseReserve
 	}
 	balance := int64(entry.Balance)
-	selling := AccountSellingLiabilities(entry)
-	reserve := AccountReserveRequirement(entry, baseReserve)
-	available := AvailableBalance(balance, selling, reserve)
+	selling := accountSellingLiabilities(entry)
+	reserve := accountReserveRequirement(entry, baseReserve)
+	available := internalAvailableBalance(balance, selling, reserve)
 
-	d := &BalanceDiagnosis{
+	d := &balanceDiagnosis{
 		Balance:            balance,
 		SellingLiabilities: selling,
 		ReserveRequirement: reserve,
@@ -164,7 +164,7 @@ func DiagnoseBalance(entry *xdr.AccountEntry, baseReserve uint32, amountToSpend 
 // DiagnoseBalanceFromValue diagnoses the spendable balance of a decoded
 // AccountEntry Value. The Value must wrap *xdr.AccountEntry (as produced by
 // DecodeAs with type "AccountEntry" or by decoding a ledger entry fixture).
-func DiagnoseBalanceFromValue(v *Value, baseReserve uint32, amountToSpend int64) (*BalanceDiagnosis, error) {
+func diagnoseBalanceFromValue(v *Value, baseReserve uint32, amountToSpend int64) (*balanceDiagnosis, error) {
 	if v == nil {
 		return nil, fmt.Errorf("%w: balance diagnosis requires a Value", ErrInvalidArgument)
 	}
@@ -172,13 +172,13 @@ func DiagnoseBalanceFromValue(v *Value, baseReserve uint32, amountToSpend int64)
 	if !ok {
 		return nil, fmt.Errorf("%w: balance diagnosis needs *xdr.AccountEntry, got %T", ErrInvalidArgument, v.Raw)
 	}
-	return DiagnoseBalance(entry, baseReserve, amountToSpend)
+	return diagnoseBalance(entry, baseReserve, amountToSpend)
 }
 
 // DiagnoseTrustlineSpend explains whether a trustline balance covers a spend
 // of amountToSpend units after selling liabilities are excluded. Trustlines
 // carry no base reserve, so only liabilities reduce the balance.
-func DiagnoseTrustlineSpend(entry *xdr.TrustLineEntry, amountToSpend int64) (*BalanceDiagnosis, error) {
+func diagnoseTrustlineSpend(entry *xdr.TrustLineEntry, amountToSpend int64) (*balanceDiagnosis, error) {
 	if entry == nil {
 		return nil, fmt.Errorf("%w: cannot diagnose balance of nil TrustLineEntry", ErrInvalidArgument)
 	}
@@ -193,7 +193,7 @@ func DiagnoseTrustlineSpend(entry *xdr.TrustLineEntry, amountToSpend int64) (*Ba
 	}
 	balance := int64(entry.Balance)
 	available := balance - selling
-	d := &BalanceDiagnosis{
+	d := &balanceDiagnosis{
 		Balance:            balance,
 		SellingLiabilities: selling,
 		ReserveRequirement: 0,
@@ -215,7 +215,7 @@ func DiagnoseTrustlineSpend(entry *xdr.TrustLineEntry, amountToSpend int64) (*Ba
 	return d, nil
 }
 
-func renderBalanceSummary(d *BalanceDiagnosis) string {
+func renderBalanceSummary(d *balanceDiagnosis) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Account holds %s (%d stroops)", stroopsToXLM(d.Balance), d.Balance)
 	if d.SellingLiabilities > 0 {
@@ -235,7 +235,7 @@ func renderBalanceSummary(d *BalanceDiagnosis) string {
 	return b.String()
 }
 
-func renderBalanceHint(d *BalanceDiagnosis) string {
+func renderBalanceHint(d *balanceDiagnosis) string {
 	parts := []string{
 		fmt.Sprintf("Fund the account with at least %s (%d stroops),", stroopsToXLM(d.Shortfall), d.Shortfall),
 		"lower the amount,",
@@ -254,7 +254,7 @@ func stroopsToXLM(stroops int64) string {
 // NetBalanceMathNote returns a one-line summary of a BalanceDelta, e.g.
 // "GA… XLM: 10.0000000 XLM → 9.9999000 XLM (−100 stroops)".
 // When before is unknown it replaces the before value with "?".
-func NetBalanceMathNote(d BalanceDelta) string {
+func netBalanceMathNote(d BalanceDelta) string {
 	sign := "+"
 	if d.Delta < 0 {
 		sign = ""

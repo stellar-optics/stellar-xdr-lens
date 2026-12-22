@@ -18,51 +18,51 @@ import (
 var ErrInvalidTxSpec = errors.New("invalid transaction specification")
 
 // TxSpec defines a simplified JSON specification for constructing an xdr.TransactionEnvelope.
-type TxSpec struct {
+type txSpec struct {
 	Type            string            `json:"type,omitempty"` // "v1" (default), "v0", "fee_bump"
 	SourceAccount   string            `json:"source_account"`
 	Fee             any               `json:"fee"`
 	Sequence        any               `json:"sequence"`
-	TimeBounds      *TimeBoundsSpec   `json:"time_bounds,omitempty"`
-	LedgerBounds    *LedgerBoundsSpec `json:"ledger_bounds,omitempty"`
+	TimeBounds      *timeBoundsSpec   `json:"time_bounds,omitempty"`
+	LedgerBounds    *ledgerBoundsSpec `json:"ledger_bounds,omitempty"`
 	MinSeqNum       any               `json:"min_seq_num,omitempty"`
 	MinSeqAge       any               `json:"min_seq_age,omitempty"`
 	MinSeqLedgerGap any               `json:"min_seq_ledger_gap,omitempty"`
 	ExtraSigners    []string          `json:"extra_signers,omitempty"`
 	Memo            any               `json:"memo,omitempty"`
-	Operations      []OperationSpec   `json:"operations"`
-	Signatures      []SignatureSpec   `json:"signatures,omitempty"`
-	SorobanData     *SorobanDataSpec  `json:"soroban_data,omitempty"`
-	FeeBump         *FeeBumpSpec      `json:"fee_bump,omitempty"`
+	Operations      []operationSpec   `json:"operations"`
+	Signatures      []signatureSpec   `json:"signatures,omitempty"`
+	SorobanData     *sorobanDataSpec  `json:"soroban_data,omitempty"`
+	FeeBump         *feeBumpSpec      `json:"fee_bump,omitempty"`
 }
 
 // TimeBoundsSpec defines transaction valid time ranges.
-type TimeBoundsSpec struct {
+type timeBoundsSpec struct {
 	Min any `json:"min"`
 	Max any `json:"max"`
 }
 
 // LedgerBoundsSpec defines transaction valid ledger ranges.
-type LedgerBoundsSpec struct {
+type ledgerBoundsSpec struct {
 	Min any `json:"min"`
 	Max any `json:"max"`
 }
 
 // SignatureSpec defines an existing cryptographic signature with optional hint.
-type SignatureSpec struct {
+type signatureSpec struct {
 	Hint      string `json:"hint,omitempty"`
 	Signature string `json:"signature"`
 }
 
 // FeeBumpSpec defines parameters for fee-bump transactions.
-type FeeBumpSpec struct {
+type feeBumpSpec struct {
 	FeeSource string  `json:"fee_source"`
 	MaxFee    any     `json:"max_fee"`
-	InnerTx   *TxSpec `json:"inner_tx,omitempty"`
+	InnerTx   *txSpec `json:"inner_tx,omitempty"`
 }
 
 // SorobanDataSpec defines Soroban footprint and resource fee data.
-type SorobanDataSpec struct {
+type sorobanDataSpec struct {
 	ResourceFee     any      `json:"resource_fee"`
 	DiskReadBytes   any      `json:"disk_read_bytes,omitempty"`
 	WriteBytes      any      `json:"write_bytes,omitempty"`
@@ -75,7 +75,7 @@ type SorobanDataSpec struct {
 // UnmarshalJSON accepts footprint keys as base64 XDR strings or as the
 // structured JSON form that encode supports for LedgerKey. Structured entries
 // are normalised to base64 so SorobanDataSpec keeps a simple []string shape.
-func (s *SorobanDataSpec) UnmarshalJSON(data []byte) error {
+func (s *sorobanDataSpec) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		ResourceFee     any               `json:"resource_fee"`
 		DiskReadBytes   any               `json:"disk_read_bytes"`
@@ -98,7 +98,7 @@ func (s *SorobanDataSpec) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	*s = SorobanDataSpec{
+	*s = sorobanDataSpec{
 		ResourceFee:     raw.ResourceFee,
 		DiskReadBytes:   raw.DiskReadBytes,
 		WriteBytes:      raw.WriteBytes,
@@ -153,7 +153,7 @@ func decodeJSONNumberValue(data []byte, dst any) error {
 }
 
 // OperationSpec defines an individual transaction operation.
-type OperationSpec struct {
+type operationSpec struct {
 	Type            string `json:"type"`
 	SourceAccount   string `json:"source_account,omitempty"`
 	Destination     string `json:"destination,omitempty"`
@@ -231,7 +231,7 @@ func BuildTransactionEnvelopeFromJSON(data []byte) (xdr.TransactionEnvelope, err
 	if err != nil {
 		return xdr.TransactionEnvelope{}, err
 	}
-	return BuildTransactionEnvelope(spec)
+	return buildTransactionEnvelope(spec)
 }
 
 // BuildTransactionEnvelopeFromJSONStrict validates JSON against the strict schema before building.
@@ -243,8 +243,8 @@ func BuildTransactionEnvelopeFromJSONStrict(data []byte) (xdr.TransactionEnvelop
 }
 
 // EncodeTransactionEnvelopeBase64 builds the transaction envelope and serialises it to base64 XDR.
-func EncodeTransactionEnvelopeBase64(spec *TxSpec) (string, error) {
-	env, err := BuildTransactionEnvelope(spec)
+func encodeTransactionEnvelopeBase64(spec *txSpec) (string, error) {
+	env, err := buildTransactionEnvelope(spec)
 	if err != nil {
 		return "", err
 	}
@@ -256,7 +256,7 @@ func EncodeTransactionEnvelopeBase64(spec *TxSpec) (string, error) {
 }
 
 // BuildTransactionEnvelope creates an xdr.TransactionEnvelope from a TxSpec.
-func BuildTransactionEnvelope(spec *TxSpec) (xdr.TransactionEnvelope, error) {
+func buildTransactionEnvelope(spec *txSpec) (xdr.TransactionEnvelope, error) {
 	var env xdr.TransactionEnvelope
 	if spec == nil {
 		return env, fmt.Errorf("%w: nil TxSpec", ErrInvalidTxSpec)
@@ -264,7 +264,7 @@ func BuildTransactionEnvelope(spec *TxSpec) (xdr.TransactionEnvelope, error) {
 
 	typ := strings.ToLower(strings.TrimSpace(spec.Type))
 	if typ == "fee_bump" || (typ == "" && spec.FeeBump != nil) {
-		feeBumpTx, err := BuildFeeBumpTransaction(spec)
+		feeBumpTx, err := buildFeeBumpTransaction(spec)
 		if err != nil {
 			return env, err
 		}
@@ -282,7 +282,7 @@ func BuildTransactionEnvelope(spec *TxSpec) (xdr.TransactionEnvelope, error) {
 	}
 
 	if typ == "v0" {
-		txV0, err := BuildTransactionV0(spec)
+		txV0, err := buildTransactionV0(spec)
 		if err != nil {
 			return env, err
 		}
@@ -300,7 +300,7 @@ func BuildTransactionEnvelope(spec *TxSpec) (xdr.TransactionEnvelope, error) {
 	}
 
 	// Default to V1 envelope
-	txV1, err := BuildTransaction(spec)
+	txV1, err := buildTransaction(spec)
 	if err != nil {
 		return env, err
 	}
@@ -318,7 +318,7 @@ func BuildTransactionEnvelope(spec *TxSpec) (xdr.TransactionEnvelope, error) {
 }
 
 // BuildTransaction constructs an xdr.Transaction (V1).
-func BuildTransaction(spec *TxSpec) (xdr.Transaction, error) {
+func buildTransaction(spec *txSpec) (xdr.Transaction, error) {
 	var tx xdr.Transaction
 	if spec == nil {
 		return tx, fmt.Errorf("%w: nil TxSpec", ErrInvalidTxSpec)
@@ -375,7 +375,7 @@ func BuildTransaction(spec *TxSpec) (xdr.Transaction, error) {
 }
 
 // BuildTransactionV0 constructs an xdr.TransactionV0.
-func BuildTransactionV0(spec *TxSpec) (xdr.TransactionV0, error) {
+func buildTransactionV0(spec *txSpec) (xdr.TransactionV0, error) {
 	var tx xdr.TransactionV0
 	if spec == nil {
 		return tx, fmt.Errorf("%w: nil TxSpec", ErrInvalidTxSpec)
@@ -436,7 +436,7 @@ func BuildTransactionV0(spec *TxSpec) (xdr.TransactionV0, error) {
 }
 
 // BuildFeeBumpTransaction constructs an xdr.FeeBumpTransaction.
-func BuildFeeBumpTransaction(spec *TxSpec) (xdr.FeeBumpTransaction, error) {
+func buildFeeBumpTransaction(spec *txSpec) (xdr.FeeBumpTransaction, error) {
 	var fb xdr.FeeBumpTransaction
 	if spec == nil || spec.FeeBump == nil {
 		return fb, fmt.Errorf("%w: missing fee_bump specification", ErrInvalidTxSpec)
@@ -454,7 +454,7 @@ func BuildFeeBumpTransaction(spec *TxSpec) (xdr.FeeBumpTransaction, error) {
 
 	var innerEnvelope xdr.FeeBumpTransactionInnerTx
 	if spec.FeeBump.InnerTx != nil {
-		innerTx, err := BuildTransaction(spec.FeeBump.InnerTx)
+		innerTx, err := buildTransaction(spec.FeeBump.InnerTx)
 		if err != nil {
 			return fb, fmt.Errorf("fee bump inner transaction: %w", err)
 		}
@@ -471,7 +471,7 @@ func BuildFeeBumpTransaction(spec *TxSpec) (xdr.FeeBumpTransaction, error) {
 		}
 	} else {
 		// Fallback to building inner from spec root if not nested
-		innerTx, err := BuildTransaction(spec)
+		innerTx, err := buildTransaction(spec)
 		if err != nil {
 			return fb, fmt.Errorf("fee bump inner transaction: %w", err)
 		}
@@ -490,7 +490,7 @@ func BuildFeeBumpTransaction(spec *TxSpec) (xdr.FeeBumpTransaction, error) {
 	}, nil
 }
 
-func buildPreconditions(spec *TxSpec) (xdr.Preconditions, error) {
+func buildPreconditions(spec *txSpec) (xdr.Preconditions, error) {
 	isV2 := spec.LedgerBounds != nil || spec.MinSeqNum != nil || spec.MinSeqAge != nil ||
 		spec.MinSeqLedgerGap != nil || len(spec.ExtraSigners) > 0
 
@@ -667,8 +667,8 @@ func buildMemo(memoInput any) (xdr.Memo, error) {
 
 // resolveRelativeBumpTo rewrites any bump_sequence operation whose bump_to is a
 // relative "+N" string into an absolute sequence number by adding N to baseSeq.
-func resolveRelativeBumpTo(ops []OperationSpec, baseSeq int64) ([]OperationSpec, error) {
-	out := make([]OperationSpec, len(ops))
+func resolveRelativeBumpTo(ops []operationSpec, baseSeq int64) ([]operationSpec, error) {
+	out := make([]operationSpec, len(ops))
 	copy(out, ops)
 	for i, op := range out {
 		if strings.ToLower(strings.TrimSpace(op.Type)) != "bump_sequence" {
@@ -698,7 +698,7 @@ func resolveRelativeBumpTo(ops []OperationSpec, baseSeq int64) ([]OperationSpec,
 	return out, nil
 }
 
-func buildOperations(ops []OperationSpec) ([]xdr.Operation, error) {
+func buildOperations(ops []operationSpec) ([]xdr.Operation, error) {
 	res := make([]xdr.Operation, len(ops))
 	for i, op := range ops {
 		built, err := buildOperation(op)
@@ -710,7 +710,7 @@ func buildOperations(ops []OperationSpec) ([]xdr.Operation, error) {
 	return res, nil
 }
 
-func buildOperation(op OperationSpec) (xdr.Operation, error) {
+func buildOperation(op operationSpec) (xdr.Operation, error) {
 	var operation xdr.Operation
 	var source *xdr.MuxedAccount
 	if op.SourceAccount != "" {
@@ -1190,7 +1190,7 @@ func buildOperation(op OperationSpec) (xdr.Operation, error) {
 // invokeHostFunctionSpec normalises an OperationSpec into the map shape accepted by
 // buildInvokeHostFunctionOp. The "invoke_contract" operation type treats 'function' as the
 // contract function name, while "invoke_host_function" treats it as the host function discriminant.
-func (op OperationSpec) invokeHostFunctionSpec(typ string) map[string]any {
+func (op operationSpec) invokeHostFunctionSpec(typ string) map[string]any {
 	spec := make(map[string]any)
 	if typ == "invoke_contract" {
 		spec["contract"] = firstNonEmpty(op.Contract, op.ContractID)
@@ -1340,7 +1340,7 @@ func buildSorobanAuthEntries(raw any) ([]xdr.SorobanAuthorizationEntry, error) {
 			}
 			entries[i] = *v
 		case map[string]any:
-			entry, err := BuildSorobanAuthorizationEntry(v)
+			entry, err := buildSorobanAuthorizationEntry(v)
 			if err != nil {
 				return nil, fmt.Errorf("auth entry [%d]: %w", i, err)
 			}
@@ -1355,7 +1355,7 @@ func buildSorobanAuthEntries(raw any) ([]xdr.SorobanAuthorizationEntry, error) {
 // BuildSorobanAuthorizationEntry constructs a SorobanAuthorizationEntry from a simplified map.
 // The map holds "credentials" (see BuildSorobanCredentials) and "root_invocation"; omitted
 // credentials default to source-account credentials.
-func BuildSorobanAuthorizationEntry(spec map[string]any) (*xdr.SorobanAuthorizationEntry, error) {
+func buildSorobanAuthorizationEntry(spec map[string]any) (*xdr.SorobanAuthorizationEntry, error) {
 	if spec == nil {
 		return nil, fmt.Errorf("%w: authorization entry must be an object", ErrInvalidTxSpec)
 	}
@@ -1489,7 +1489,7 @@ func buildPaymentOp(spec map[string]any) (*xdr.PaymentOp, error) {
 	}, nil
 }
 
-func buildSignatures(specs []SignatureSpec) ([]xdr.DecoratedSignature, error) {
+func buildSignatures(specs []signatureSpec) ([]xdr.DecoratedSignature, error) {
 	if len(specs) == 0 {
 		return nil, nil
 	}
@@ -1514,7 +1514,7 @@ func buildSignatures(specs []SignatureSpec) ([]xdr.DecoratedSignature, error) {
 	return res, nil
 }
 
-func buildTransactionExt(spec *SorobanDataSpec) (xdr.TransactionExt, error) {
+func buildTransactionExt(spec *sorobanDataSpec) (xdr.TransactionExt, error) {
 	if spec == nil {
 		return xdr.TransactionExt{V: 0}, nil
 	}
@@ -1629,7 +1629,7 @@ func parseLedgerKeyEntry(entry string) (xdr.LedgerKey, error) {
 	return key, nil
 }
 
-func unmarshalTxSpecFromMap(m map[string]any) (*TxSpec, error) {
+func unmarshalTxSpecFromMap(m map[string]any) (*txSpec, error) {
 	if opsRaw, ok := m["operations"].([]any); ok {
 		normalized := make([]any, len(opsRaw))
 		for i, item := range opsRaw {
@@ -1651,7 +1651,7 @@ func unmarshalTxSpecFromMap(m map[string]any) (*TxSpec, error) {
 	if err != nil {
 		return nil, err
 	}
-	var spec TxSpec
+	var spec txSpec
 	if err := decodeJSONNumberValue(encoded, &spec); err != nil {
 		return nil, err
 	}
@@ -1674,7 +1674,7 @@ func unmarshalTxSpecFromMap(m map[string]any) (*TxSpec, error) {
 }
 
 // BuildClaimableBalanceOp constructs an xdr.CreateClaimableBalanceOp from a JSON specification map.
-func BuildClaimableBalanceOp(spec map[string]any) (*xdr.CreateClaimableBalanceOp, error) {
+func internalBuildClaimableBalanceOp(spec map[string]any) (*xdr.CreateClaimableBalanceOp, error) {
 	return buildClaimableBalanceOp(spec)
 }
 
@@ -1775,7 +1775,7 @@ func buildClaimableBalanceOp(spec map[string]any) (*xdr.CreateClaimableBalanceOp
 }
 
 // BuildClaimPredicate parses a JSON specification into a validated xdr.ClaimPredicate.
-func BuildClaimPredicate(spec any) (xdr.ClaimPredicate, error) {
+func internalBuildClaimPredicate(spec any) (xdr.ClaimPredicate, error) {
 	return buildClaimPredicate(spec)
 }
 
@@ -2057,7 +2057,7 @@ func coerceToSlice(val any) ([]any, error) {
 }
 
 // BuildOperation builds an xdr.Operation from a generic JSON-like operation map.
-func BuildOperation(spec map[string]any) (xdr.Operation, error) {
+func internalBuildOperation(spec map[string]any) (xdr.Operation, error) {
 	var operation xdr.Operation
 	if spec == nil {
 		return operation, fmt.Errorf("%w: nil operation specification", ErrInvalidTxSpec)
@@ -2143,7 +2143,7 @@ func BuildOperation(spec map[string]any) (xdr.Operation, error) {
 		if err != nil {
 			return operation, err
 		}
-		var opSpec OperationSpec
+		var opSpec operationSpec
 		if err := decodeJSONNumberValue(raw, &opSpec); err != nil {
 			return operation, err
 		}

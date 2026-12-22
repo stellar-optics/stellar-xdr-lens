@@ -33,7 +33,7 @@ func init() {
 // FormatSACNote formats the SAC enrichment note for an asset.
 // For native XLM, it displays "Built-in Stellar Asset Contract (SAC) wrapping Native XLM".
 // For classic assets, it displays "Built-in Stellar Asset Contract (SAC) wrapping asset CODE:ISSUER".
-func FormatSACNote(asset xdr.Asset) string {
+func formatSACNote(asset xdr.Asset) string {
 	if asset.IsNative() {
 		return "Built-in Stellar Asset Contract (SAC) wrapping Native XLM"
 	}
@@ -41,7 +41,7 @@ func FormatSACNote(asset xdr.Asset) string {
 }
 
 // FormatSACContractIDNote returns a note with the deterministic contract address derived from the asset.
-func FormatSACContractIDNote(asset xdr.Asset, networkPassphrase string) (string, error) {
+func formatSACContractIDNote(asset xdr.Asset, networkPassphrase string) (string, error) {
 	if networkPassphrase == "" {
 		networkPassphrase = network.PublicNetworkPassphrase
 	}
@@ -53,11 +53,11 @@ func FormatSACContractIDNote(asset xdr.Asset, networkPassphrase string) (string,
 }
 
 // EnrichSACExecutable describes a built-in Stellar Asset Contract executable with its asset and contract ID.
-func EnrichSACExecutable(asset xdr.Asset, networkPassphrase string) (note string, contractID string, err error) {
+func enrichSACExecutable(asset xdr.Asset, networkPassphrase string) (note string, contractID string, err error) {
 	if networkPassphrase == "" {
 		networkPassphrase = network.PublicNetworkPassphrase
 	}
-	baseNote := FormatSACNote(asset)
+	baseNote := formatSACNote(asset)
 	id, err := SACContractID(asset, networkPassphrase)
 	if err != nil {
 		return baseNote, "", err
@@ -67,7 +67,7 @@ func EnrichSACExecutable(asset xdr.Asset, networkPassphrase string) (note string
 }
 
 // DecodeSACAsset extracts the underlying classic xdr.Asset from a ContractIdPreimage if it represents a SAC asset.
-func DecodeSACAsset(preimage xdr.ContractIdPreimage) (*xdr.Asset, bool) {
+func decodeSACAsset(preimage xdr.ContractIdPreimage) (*xdr.Asset, bool) {
 	if preimage.Type == xdr.ContractIdPreimageTypeContractIdPreimageFromAsset && preimage.FromAsset != nil {
 		return preimage.FromAsset, true
 	}
@@ -75,13 +75,13 @@ func DecodeSACAsset(preimage xdr.ContractIdPreimage) (*xdr.Asset, bool) {
 }
 
 // EnrichContractExecutableWithAsset enriches a SAC ContractExecutable using an explicit asset and network passphrase.
-func EnrichContractExecutableWithAsset(exec xdr.ContractExecutable, asset xdr.Asset, networkPassphrase string) (note string, contractID string, ok bool) {
+func enrichContractExecutableWithAsset(exec xdr.ContractExecutable, asset xdr.Asset, networkPassphrase string) (note string, contractID string, ok bool) {
 	if exec.Type != xdr.ContractExecutableTypeContractExecutableStellarAsset {
 		return "", "", false
 	}
-	note, contractID, err := EnrichSACExecutable(asset, networkPassphrase)
+	note, contractID, err := enrichSACExecutable(asset, networkPassphrase)
 	if err != nil {
-		return FormatSACNote(asset), "", false
+		return formatSACNote(asset), "", false
 	}
 	return note, contractID, true
 }
@@ -135,11 +135,11 @@ func decorateSACDeployment(n *Node, preimage xdr.ContractIdPreimage, exec xdr.Co
 	if exec.Type != xdr.ContractExecutableTypeContractExecutableStellarAsset {
 		return
 	}
-	asset, ok := DecodeSACAsset(preimage)
+	asset, ok := decodeSACAsset(preimage)
 	if !ok || asset == nil {
 		return
 	}
-	note, contractID, err := EnrichSACExecutable(*asset, network.PublicNetworkPassphrase)
+	note, contractID, err := enrichSACExecutable(*asset, network.PublicNetworkPassphrase)
 	if err != nil {
 		return
 	}
@@ -164,11 +164,11 @@ func decorateContractIdPreimage(n *Node, v any) {
 	if !ok {
 		return
 	}
-	asset, ok := DecodeSACAsset(preimage)
+	asset, ok := decodeSACAsset(preimage)
 	if !ok || asset == nil {
 		return
 	}
-	note, contractID, err := EnrichSACExecutable(*asset, network.PublicNetworkPassphrase)
+	note, contractID, err := enrichSACExecutable(*asset, network.PublicNetworkPassphrase)
 	if err != nil {
 		return
 	}

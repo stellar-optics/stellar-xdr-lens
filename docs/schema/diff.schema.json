@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/stellar-optics/stellar-xdr-lens/docs/schema/diff.schema.json",
+  "title": "lens diff JSON document",
+  "description": "Structured diff emitted by `lens diff --json` / `--format json`.",
+  "type": "object",
+  "required": ["schemaVersion", "left_type", "right_type", "equal", "summary", "changes"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "left_type": { "type": "string" },
+    "right_type": { "type": "string" },
+    "equal": { "type": "boolean" },
+    "summary": { "type": "string" },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "op"],
+        "properties": {
+          "path": { "type": "string" },
+          "op": { "type": "string", "enum": ["added", "removed", "modified", "type_changed", "reordered", "unknown"] },
+          "before": {},
+          "after": {},
+          "before_note": { "type": "string" },
+          "after_note": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "redacted": { "type": "array", "items": { "type": "string" } },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  },
+  "additionalProperties": false
+}

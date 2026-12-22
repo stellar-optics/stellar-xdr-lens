@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/stellar-optics/stellar-xdr-lens/docs/schema/explain.schema.json",
+  "title": "lens explain Summary JSON document",
+  "description": "Shape emitted by `lens explain --json`. camelCase field names are part of the public interface.",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "headline"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "kind": { "type": "string", "enum": ["transaction_envelope", "transaction_result", "transaction"] },
+    "headline": { "type": "string" },
+    "source": { "type": "string" },
+    "feeBumpSource": { "type": "string" },
+    "fee": { "type": "integer" },
+    "feeCharged": { "type": "integer" },
+    "seqNum": { "type": "integer" },
+    "memo": { "type": "string" },
+    "preconditions": { "type": "array", "items": { "type": "string" } },
+    "signatureCount": { "type": "integer" },
+    "expiry": { "type": "object" },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "type"],
+        "properties": {
+          "index": { "type": "integer" },
+          "type": { "type": "string" },
+          "source": { "type": "string" },
+          "detail": { "type": "string" },
+          "result": { "type": "object" },
+          "pathPayment": { "type": "object" },
+          "trustLine": { "type": "object" },
+          "deprecation": { "type": "string" },
+          "warnings": { "type": "array", "items": { "type": "string" } },
+          "auth": { "type": "object" },
+          "events": { "type": "array", "items": { "$ref": "#/$defs/assetEvent" } }
+        }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "required": ["success"],
+      "properties": {
+        "success": { "type": "boolean" },
+        "reason": { "type": "object" },
+        "innerReason": { "type": "object" },
+        "failedOperations": { "type": "array", "items": { "type": "integer" } }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "autoRestoredEntries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["footprintIndex", "key"],
+        "properties": {
+          "footprintIndex": { "type": "integer" },
+          "path": { "type": "string" },
+          "key": { "type": "string" }
+        }
+      }
+    },
+    "autoRestoreCostNote": { "type": "string" },
+    "events": { "type": "array", "items": { "$ref": "#/$defs/assetEvent" } },
+    "resources": { "type": "object" }
+  },
+  "$defs": {
+    "assetEvent": {
+      "type": "object",
+      "required": ["kind", "operationIndex"],
+      "properties": {
+        "kind": { "type": "string" },
+        "contractId": { "type": "string" },
+        "asset": { "type": "string" },
+        "amount": { "type": "string" },
+        "amountStroops": { "type": "integer" },
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "toMuxedId": { "type": "string" },
+        "authorized": { "type": "boolean" },
+        "stage": { "type": "string" },
+        "operationIndex": { "type": "integer" },
+        "refund": { "type": "boolean" },
+        "unknown": { "type": "boolean" },
+        "topics": { "type": "array", "items": { "type": "string" } },
+        "data": { "type": "string" }
+      }
+    }
+  },
+  "additionalProperties": false
+}

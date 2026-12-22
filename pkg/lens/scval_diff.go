@@ -9,7 +9,7 @@ import (
 
 // DiffScVal recursively compares two Soroban values. Vector order is
 // significant; map entries are matched by their canonical encoded key.
-func DiffScVal(left, right xdr.ScVal) (*DiffResult, error) {
+func internalDiffScVal(left, right xdr.ScVal) (*DiffResult, error) {
 	return diffScVal(left, right, false)
 }
 

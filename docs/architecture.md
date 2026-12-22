@@ -852,6 +852,13 @@ for every registered type immediately and needs no XDR knowledge. Follow the
 existing files' functional-options pattern (`WithPalette`, `WithIndent`) for
 configuration.
 
+Register the format once in `pkg/lens/format/registry.go` (`DefaultRegistry.Register`)
+with its capabilities (`CapValue`, `CapSummary`, `CapDiff`), colour and binary
+safety metadata, extension, and constructors. `decode`, `explain`, `diff`, the
+`--format` validators, `--help` values, and shell completion all derive from
+that registry, so adding a formatter needs no further CLI edits. Boolean output
+flags such as `--json` and `--yaml` are deprecated aliases that select a format.
+
 Colour is handled centrally: the CLI uses `format.ThemeFromEnv` and
 `format.PaletteForTheme(w, mode, palette)`. `LENS_THEME=dark|light` selects a
 scheme (dark is the default), and per-role values such as
@@ -864,6 +871,34 @@ The palette helper honours `--color`, the
 disables ANSI styling when `TERM=dumb`, and checks whether the writer is a
 terminal. Invalid theme configuration is reported as an error. Never write
 escape sequences directly.
+
+## API stability policy (`pkg/lens`)
+
+`pkg/lens` is the reusable library surface. Before v1.0 it is not frozen, but
+changes are audited: the committed snapshot in
+[`api/pkg_lens.txt`](../api/pkg_lens.txt) lists the exported declarations, and
+[`api/pkg_lens.api`](../api/pkg_lens.api) is the matching `apidiff` export data.
+The `api` CI job regenerates both and fails on any addition, removal or change
+that was not committed with the snapshot update.
+
+- Keep an identifier exported only when it is part of the documented library
+  surface used by the CLI, downstream callers, or the public API contract.
+- Single-purpose explain/diagnose helpers, formatter internals, and test hooks
+  stay unexported or move to `internal/`/`_test.go` files. Test helpers live in
+  `_test.go` files and never appear in the production API.
+- When an intentional API change lands, update `api/pkg_lens.txt` and
+  `api/pkg_lens.api` in the same pull request and explain the change in review.
+- Placeholder `Evaluate*`/score-tag APIs are not allowed (the CLI smoke job
+  enforces this).
+
+### JSON output compatibility
+
+Every object JSON document emitted by the CLI carries `"schemaVersion": 1`.
+Additive fields keep the version; removing or renaming a field, changing its
+type, or changing omission rules is breaking and must bump the version.
+JSON Schemas (draft 2020-12) for decode, explain, diff, and meta-diff live in
+[`docs/schema/`](schema/), and the fixture-corpus schema test validates
+their output in CI. The CLI user guide links each schema.
 
 ## Adding a result code explanation
 

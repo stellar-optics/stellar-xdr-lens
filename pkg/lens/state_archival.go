@@ -54,7 +54,7 @@ var ttlReferenceCloseTime = time.Date(2026, time.October, 17, 11, 24, 27, 0, tim
 // should pass a reference they know is recent — EstimateTTLExpiry uses a
 // recorded Mainnet one. A zero liveUntilLedgerSeq means the entry has already
 // expired and has no future expiry to estimate; ok is false then.
-func TTLExpiryAt(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTime time.Time) (time.Time, bool) {
+func tTLExpiryAt(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTime time.Time) (time.Time, bool) {
 	if liveUntilLedgerSeq == 0 || referenceCloseTime.IsZero() {
 		return time.Time{}, false
 	}
@@ -69,8 +69,8 @@ func TTLExpiryAt(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTi
 // liveUntilLedgerSeq expires, using the Mainnet reference ledger close
 // recorded in this package. It is offline and deterministic; the result is an
 // estimate because real close intervals vary around the target.
-func EstimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
-	return TTLExpiryAt(ttlReferenceLedgerSeq, liveUntilLedgerSeq, ttlReferenceCloseTime)
+func estimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
+	return tTLExpiryAt(ttlReferenceLedgerSeq, liveUntilLedgerSeq, ttlReferenceCloseTime)
 }
 
 // FormatTtlRemaining formats the remaining life of a Soroban entry relative to
@@ -79,7 +79,7 @@ func EstimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
 // "EXPIRED / ARCHIVED" when liveUntil <= currentLedger. The duration estimate
 // uses LedgerCloseInterval (5 s per ledger) and is explicitly labelled as
 // approximate.
-func FormatTtlRemaining(liveUntil uint32, currentLedger uint32) string {
+func formatTtlRemaining(liveUntil uint32, currentLedger uint32) string {
 	if liveUntil == 0 || liveUntil <= currentLedger {
 		return "EXPIRED / ARCHIVED"
 	}
@@ -127,7 +127,7 @@ func liveUntilLedgerNote(rv reflect.Value) (string, bool) {
 		return "already expired (evict at next close)", true
 	}
 	note := fmt.Sprintf("live through ledger %d", uint64(v))
-	if expiry, ok := EstimateTTLExpiry(uint32(v)); ok {
+	if expiry, ok := estimateTTLExpiry(uint32(v)); ok {
 		note += fmt.Sprintf(" (~%s)", expiry.Format(time.RFC3339))
 	}
 	return note, true
@@ -234,7 +234,7 @@ func enrichTtlEntry(n *Node, v any) {
 
 // LedgerToDuration converts a count of ledgers to its estimated wall-clock
 // duration based on the target LedgerCloseInterval.
-func LedgerToDuration(ledgers uint32) time.Duration {
+func ledgerToDuration(ledgers uint32) time.Duration {
 	return time.Duration(ledgers) * LedgerCloseInterval
 }
 
@@ -257,7 +257,7 @@ func TTLDeltaNote(before, after any) string {
 	if absDelta < 0 {
 		absDelta = -absDelta
 	}
-	dur := LedgerToDuration(uint32(absDelta))
+	dur := ledgerToDuration(uint32(absDelta))
 	sign := "+"
 	if delta < 0 {
 		sign = ""
@@ -380,7 +380,7 @@ func evictionSummary(keys []xdr.LedgerKey) string {
 // or its XDR constant, and code accepts a short result code or its XDR
 // constant. It returns an empty string when the operation type is not a state
 // archival one, the code does not belong to it, or the code is a success.
-func DiagnoseStateArchivalOp(opType string, extendTo uint32, code string) string {
+func diagnoseStateArchivalOp(opType string, extendTo uint32, code string) string {
 	r, ok := stateArchivalReason(code)
 	if !ok || r.Success {
 		return ""

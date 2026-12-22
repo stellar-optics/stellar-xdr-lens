@@ -77,7 +77,7 @@ func ReasonByCode(short string) (Reason, bool) {
 
 // AllReasons returns a sorted slice of all registered Reason entries.
 // Downstream tools can use this to enumerate all known diagnostic explanations.
-func AllReasons() []Reason {
+func allReasons() []Reason {
 	lookupMu.RLock()
 	defer lookupMu.RUnlock()
 
@@ -93,7 +93,7 @@ func AllReasons() []Reason {
 
 // ReasonLookupTable returns a shallow copy of the lookup table mapping short
 // codes to their corresponding Reason values.
-func ReasonLookupTable() map[string]Reason {
+func reasonLookupTable() map[string]Reason {
 	lookupMu.RLock()
 	defer lookupMu.RUnlock()
 

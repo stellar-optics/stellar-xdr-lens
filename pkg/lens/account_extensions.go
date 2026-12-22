@@ -127,7 +127,7 @@ func pluralSuffix(n uint64) string {
 // stellar-core rejects only negative targets with this code and treats any
 // other target at or below the current sequence as a successful no-op, so the
 // non-negative case also asks the reader to check the pairing.
-func DiagnoseBumpSequence(txSeq int64, bumpTo xdr.SequenceNumber, code xdr.BumpSequenceResultCode) string {
+func diagnoseBumpSequence(txSeq int64, bumpTo xdr.SequenceNumber, code xdr.BumpSequenceResultCode) string {
 	if code != xdr.BumpSequenceResultCodeBumpSequenceBadSeq {
 		return ""
 	}
@@ -161,7 +161,7 @@ func deepenBumpSequenceFailure(source string, txSeq int64, op xdr.Operation, r R
 	if r.Constant != xdr.BumpSequenceResultCodeBumpSequenceBadSeq.String() {
 		return r
 	}
-	if diagnosis := DiagnoseBumpSequence(txSeq, body.BumpTo, xdr.BumpSequenceResultCodeBumpSequenceBadSeq); diagnosis != "" {
+	if diagnosis := diagnoseBumpSequence(txSeq, body.BumpTo, xdr.BumpSequenceResultCodeBumpSequenceBadSeq); diagnosis != "" {
 		r.Context = diagnosis
 		r.Hint = "Set bumpTo to a non-negative value greater than the source account's current sequence number."
 	}

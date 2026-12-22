@@ -11,7 +11,7 @@ import (
 // TimeboundFailure explains a transaction timebound failure.
 // This covers tx_too_early and tx_too_late comparing transaction timebounds
 // with the current ledger time.
-type TimeboundFailure struct {
+type timeboundFailure struct {
 	// FailureType is "too_early" or "too_late".
 	FailureType string
 	// TransactionMinTime is the transaction's minimum time bound (unix epoch).
@@ -29,8 +29,8 @@ type TimeboundFailure struct {
 }
 
 // NewTimeboundFailure creates a new TimeboundFailure diagnosis.
-func NewTimeboundFailure(failureType string, transactionMinTime, transactionMaxTime, currentLedgerTime int64, timeRemaining int64, summary, hint string) *TimeboundFailure {
-	return &TimeboundFailure{
+func newTimeboundFailure(failureType string, transactionMinTime, transactionMaxTime, currentLedgerTime int64, timeRemaining int64, summary, hint string) *timeboundFailure {
+	return &timeboundFailure{
 		FailureType:        failureType,
 		TransactionMinTime: transactionMinTime,
 		TransactionMaxTime: transactionMaxTime,
@@ -42,7 +42,7 @@ func NewTimeboundFailure(failureType string, transactionMinTime, transactionMaxT
 }
 
 // String renders the diagnosis as a single line.
-func (t *TimeboundFailure) String() string {
+func (t *timeboundFailure) String() string {
 	if t == nil {
 		return "<nil>"
 	}
@@ -50,7 +50,7 @@ func (t *TimeboundFailure) String() string {
 }
 
 // DiagnosticReport renders a multi-line report suitable for CLI output.
-func (t *TimeboundFailure) DiagnosticReport() string {
+func (t *timeboundFailure) DiagnosticReport() string {
 	if t == nil {
 		return ""
 	}
@@ -71,7 +71,7 @@ func (t *TimeboundFailure) DiagnosticReport() string {
 // DiagnoseTimeboundFailure diagnoses a timebound failure from a transaction envelope.
 // This is a purely local, offline diagnosis - no network calls are made.
 // It compares the transaction's time bounds against the current ledger time.
-func DiagnoseTimeboundFailure(env *xdr.TransactionEnvelope) *TimeboundFailure {
+func diagnoseTimeboundFailure(env *xdr.TransactionEnvelope) *timeboundFailure {
 	// Get the transaction's time bounds
 	tb := env.TimeBounds()
 	if tb == nil {
@@ -107,7 +107,7 @@ func DiagnoseTimeboundFailure(env *xdr.TransactionEnvelope) *TimeboundFailure {
 				"can be accepted after the current ledger closes.",
 			formatTimeStr(minTime),
 		)
-		return NewTimeboundFailure(
+		return newTimeboundFailure(
 			failureType,
 			minTime,
 			maxTime,
@@ -131,7 +131,7 @@ func DiagnoseTimeboundFailure(env *xdr.TransactionEnvelope) *TimeboundFailure {
 				"transaction sat in a queue too long. Set maxTime to at least %s.",
 			formatTimeStr(currentTime),
 		)
-		return NewTimeboundFailure(
+		return newTimeboundFailure(
 			failureType,
 			minTime,
 			maxTime,
@@ -173,7 +173,7 @@ type PreconditionExpiryResult struct {
 
 // VerifyPreconditionExpiry checks whether transaction preconditions have expired or are not yet valid
 // relative to refTime. If refTime is zero, the current UTC time is used.
-func VerifyPreconditionExpiry(env *xdr.TransactionEnvelope, refTime time.Time) *PreconditionExpiryResult {
+func verifyPreconditionExpiry(env *xdr.TransactionEnvelope, refTime time.Time) *PreconditionExpiryResult {
 	if env == nil {
 		return nil
 	}
@@ -255,10 +255,10 @@ func CheckPreconditionExpiry(v *Value, refTime time.Time) (*PreconditionExpiryRe
 	if !ok {
 		return nil, fmt.Errorf("%w: value is %s, want TransactionEnvelope", ErrInvalidArgument, v.Type)
 	}
-	return VerifyPreconditionExpiry(env, refTime), nil
+	return verifyPreconditionExpiry(env, refTime), nil
 }
 
 // init registers the diagnosis function with the lens framework.
 func init() {
-	_ = TimeboundFailure{}
+	_ = timeboundFailure{}
 }

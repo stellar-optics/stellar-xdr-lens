@@ -9,7 +9,7 @@ import (
 
 // DexOfferCrossSelf explains when a DEX manage sell/buy offer crosses
 // another offer from the same source account, which is prohibited.
-type DexOfferCrossSelf struct {
+type dexOfferCrossSelf struct {
 	// OperationIndex is the index of the failing operation.
 	OperationIndex int
 	// OfferType is "sell" or "buy".
@@ -25,11 +25,11 @@ type DexOfferCrossSelf struct {
 }
 
 // NewDexOfferCrossSelf creates a new DexOfferCrossSelf diagnosis.
-func NewDexOfferCrossSelf(operationIndex int, offerType string, crossingOfferId int64, crossingOfferAsset string) *DexOfferCrossSelf {
+func newDexOfferCrossSelf(operationIndex int, offerType string, crossingOfferId int64, crossingOfferAsset string) *dexOfferCrossSelf {
 	summary := fmt.Sprintf("%s offer would cross own %s offer (offer ID: %d, asset: %s)",
 		offerType, offerType, crossingOfferId, crossingOfferAsset)
 	hint := fmt.Sprintf("Remove or modify the crossing offer (offer ID %d) before resubmitting, or adjust price/amount to avoid crossing.", crossingOfferId)
-	return &DexOfferCrossSelf{
+	return &dexOfferCrossSelf{
 		OperationIndex:     operationIndex,
 		OfferType:          offerType,
 		CrossingOfferId:    crossingOfferId,
@@ -40,7 +40,7 @@ func NewDexOfferCrossSelf(operationIndex int, offerType string, crossingOfferId 
 }
 
 // String renders the diagnosis as a single line.
-func (d *DexOfferCrossSelf) String() string {
+func (d *dexOfferCrossSelf) String() string {
 	if d == nil {
 		return "<nil>"
 	}
@@ -48,7 +48,7 @@ func (d *DexOfferCrossSelf) String() string {
 }
 
 // DiagnosticReport renders a multi-line report suitable for CLI output.
-func (d *DexOfferCrossSelf) DiagnosticReport() string {
+func (d *dexOfferCrossSelf) DiagnosticReport() string {
 	if d == nil {
 		return ""
 	}
@@ -62,7 +62,7 @@ func (d *DexOfferCrossSelf) DiagnosticReport() string {
 // This is a purely local, offline diagnosis - no network calls are made.
 // It checks the operation result code for OfferCrossSelf and extracts
 // relevant offer details from the operation's managing offer data.
-func DiagnoseDexOfferCrossSelf(opResult xdr.OperationResult, operationIndex int) (*DexOfferCrossSelf, error) {
+func diagnoseDexOfferCrossSelf(opResult xdr.OperationResult, operationIndex int) (*dexOfferCrossSelf, error) {
 	// Check if the inner result code indicates a cross-self error
 	if opResult.Code != xdr.OperationResultCodeOpInner {
 		return nil, nil
@@ -107,7 +107,7 @@ func DiagnoseDexOfferCrossSelf(opResult xdr.OperationResult, operationIndex int)
 					}
 				}
 
-				return NewDexOfferCrossSelf(
+				return newDexOfferCrossSelf(
 					operationIndex,
 					arm.Name,
 					offerId,
@@ -122,5 +122,5 @@ func DiagnoseDexOfferCrossSelf(opResult xdr.OperationResult, operationIndex int)
 
 // init registers the diagnosis function with the lens framework.
 func init() {
-	_ = DexOfferCrossSelf{}
+	_ = dexOfferCrossSelf{}
 }

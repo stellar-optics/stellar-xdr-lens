@@ -34,7 +34,7 @@ type AuthFailure struct {
 }
 
 // NewAuthFailure creates a new AuthFailure diagnosis.
-func NewAuthFailure(failureKind string, operationIndex int, missingAuthenticator, nonceExpiry, summary, hint string) *AuthFailure {
+func newAuthFailure(failureKind string, operationIndex int, missingAuthenticator, nonceExpiry, summary, hint string) *AuthFailure {
 	return &AuthFailure{
 		FailureKind:          failureKind,
 		OperationIndex:       operationIndex,
@@ -46,7 +46,7 @@ func NewAuthFailure(failureKind string, operationIndex int, missingAuthenticator
 }
 
 // NewAuthExpirationFailure creates an AuthFailure for an expired signature expiration ledger.
-func NewAuthExpirationFailure(operationIndex int, expiredLedger, currentLedger uint32) *AuthFailure {
+func newAuthExpirationFailure(operationIndex int, expiredLedger, currentLedger uint32) *AuthFailure {
 	return &AuthFailure{
 		FailureKind:    "signature_expired",
 		OperationIndex: operationIndex,
@@ -94,7 +94,7 @@ func (a *AuthFailure) DiagnosticReport() string {
 //  1. Missing or invalid signature authorization entries
 //  2. Expired or invalid nonce sequences
 //  3. Missing contract-level auth entries
-func DiagnoseAuthFailure(opResult xdr.OperationResult, operationIndex int) *AuthFailure {
+func diagnoseAuthFailure(opResult xdr.OperationResult, operationIndex int) *AuthFailure {
 	// Check if the inner result code indicates an auth failure
 	if opResult.Code != xdr.OperationResultCodeOpInner {
 		return nil
@@ -136,7 +136,7 @@ func DiagnoseAuthFailure(opResult xdr.OperationResult, operationIndex int) *Auth
 			}
 
 			if summary != "" {
-				return NewAuthFailure(
+				return newAuthFailure(
 					getFailureKind(missingAuth, nonceExpiry),
 					operationIndex,
 					missingAuth,
@@ -152,7 +152,7 @@ func DiagnoseAuthFailure(opResult xdr.OperationResult, operationIndex int) *Auth
 			if code, ok := codeNode.Value.(string); ok {
 				switch {
 				case strings.Contains(code, "AuthMissing") || strings.Contains(code, "auth_missing"):
-					return NewAuthFailure(
+					return newAuthFailure(
 						"auth_missing",
 						operationIndex,
 						"missing authorization entry",
@@ -161,7 +161,7 @@ func DiagnoseAuthFailure(opResult xdr.OperationResult, operationIndex int) *Auth
 						"Collect the missing authorization entry and sign the authorizeEntry payload with the required signers",
 					)
 				case strings.Contains(code, "NonceExpired") || strings.Contains(code, "nonce_expired"):
-					return NewAuthFailure(
+					return newAuthFailure(
 						"nonce_expired",
 						operationIndex,
 						"",
@@ -191,8 +191,8 @@ func getFailureKind(missingAuth, nonceExpiry string) string {
 // Host function kinds reported by HostFunctionInvocation.
 const (
 	HostFunctionInvokeContract     = "invoke_contract"
-	HostFunctionCreateContract     = "create_contract"
-	HostFunctionUploadContractWasm = "upload_contract_wasm"
+	hostFunctionCreateContract     = "create_contract"
+	hostFunctionUploadContractWasm = "upload_contract_wasm"
 )
 
 // HostFunctionInvocation is what an InvokeHostFunction operation asked the
@@ -239,9 +239,9 @@ func DescribeHostFunctionInvocation(op xdr.InvokeHostFunctionOp) HostFunctionInv
 		}
 	case xdr.HostFunctionTypeHostFunctionTypeCreateContract,
 		xdr.HostFunctionTypeHostFunctionTypeCreateContractV2:
-		inv.Kind = HostFunctionCreateContract
+		inv.Kind = hostFunctionCreateContract
 	case xdr.HostFunctionTypeHostFunctionTypeUploadContractWasm:
-		inv.Kind = HostFunctionUploadContractWasm
+		inv.Kind = hostFunctionUploadContractWasm
 		if wasm, ok := op.HostFunction.GetWasm(); ok {
 			inv.WasmSize = len(wasm)
 		}
@@ -255,9 +255,9 @@ func (h HostFunctionInvocation) Target() string {
 	switch h.Kind {
 	case HostFunctionInvokeContract:
 		return fmt.Sprintf("contract %s function %s", h.ContractID, h.FunctionName)
-	case HostFunctionCreateContract:
+	case hostFunctionCreateContract:
 		return "contract creation"
-	case HostFunctionUploadContractWasm:
+	case hostFunctionUploadContractWasm:
 		return fmt.Sprintf("contract upload (%d bytes of WASM)", h.WasmSize)
 	}
 	return "host function"
@@ -301,7 +301,7 @@ func getAddressCredentials(creds xdr.SorobanCredentials) *xdr.SorobanAddressCred
 
 // DiagnoseAuthExpiration evaluates Soroban authorization credentials against the current ledger sequence.
 // If any entry's signatureExpirationLedger is less than currentLedger, it flags the authorization as expired.
-func DiagnoseAuthExpiration(auth []xdr.SorobanAuthorizationEntry, currentLedger uint32, operationIndex int) *AuthFailure {
+func diagnoseAuthExpiration(auth []xdr.SorobanAuthorizationEntry, currentLedger uint32, operationIndex int) *AuthFailure {
 	if currentLedger == 0 {
 		return nil
 	}
@@ -312,14 +312,14 @@ func DiagnoseAuthExpiration(auth []xdr.SorobanAuthorizationEntry, currentLedger 
 		}
 		exp := uint32(addr.SignatureExpirationLedger)
 		if exp < currentLedger {
-			return NewAuthExpirationFailure(operationIndex, exp, currentLedger)
+			return newAuthExpirationFailure(operationIndex, exp, currentLedger)
 		}
 	}
 	return nil
 }
 
 // DiagnoseAuthExpirationFromBounds evaluates authorization entries against transaction precondition ledger bounds.
-func DiagnoseAuthExpirationFromBounds(auth []xdr.SorobanAuthorizationEntry, lb *xdr.LedgerBounds, operationIndex int) *AuthFailure {
+func diagnoseAuthExpirationFromBounds(auth []xdr.SorobanAuthorizationEntry, lb *xdr.LedgerBounds, operationIndex int) *AuthFailure {
 	if lb == nil {
 		return nil
 	}
@@ -327,25 +327,25 @@ func DiagnoseAuthExpirationFromBounds(auth []xdr.SorobanAuthorizationEntry, lb *
 	if currentLedger == 0 {
 		currentLedger = uint32(lb.MaxLedger)
 	}
-	return DiagnoseAuthExpiration(auth, currentLedger, operationIndex)
+	return diagnoseAuthExpiration(auth, currentLedger, operationIndex)
 }
 
 // DiagnoseAuthExpirationFromHeader evaluates authorization entries against a ledger header sequence.
-func DiagnoseAuthExpirationFromHeader(auth []xdr.SorobanAuthorizationEntry, header *xdr.LedgerHeader, operationIndex int) *AuthFailure {
+func diagnoseAuthExpirationFromHeader(auth []xdr.SorobanAuthorizationEntry, header *xdr.LedgerHeader, operationIndex int) *AuthFailure {
 	if header == nil {
 		return nil
 	}
-	return DiagnoseAuthExpiration(auth, uint32(header.LedgerSeq), operationIndex)
+	return diagnoseAuthExpiration(auth, uint32(header.LedgerSeq), operationIndex)
 }
 
 // DiagnoseInvokeHostFunctionAuth checks an InvokeHostFunctionOp for expired authorization signatures.
 func DiagnoseInvokeHostFunctionAuth(op xdr.InvokeHostFunctionOp, currentLedger uint32, operationIndex int) *AuthFailure {
-	return DiagnoseAuthExpiration(op.Auth, currentLedger, operationIndex)
+	return diagnoseAuthExpiration(op.Auth, currentLedger, operationIndex)
 }
 
 // DiagnoseAuthExpirationFromEnvelope checks all InvokeHostFunction operations in an envelope
 // against its precondition ledger bounds (or explicit currentLedger if provided).
-func DiagnoseAuthExpirationFromEnvelope(env *xdr.TransactionEnvelope, currentLedger uint32) []*AuthFailure {
+func diagnoseAuthExpirationFromEnvelope(env *xdr.TransactionEnvelope, currentLedger uint32) []*AuthFailure {
 	if env == nil {
 		return nil
 	}
@@ -379,13 +379,13 @@ func DiagnoseAuthExpirationFromEnvelope(env *xdr.TransactionEnvelope, currentLed
 // FormatAuthTree renders a SorobanAuthorizedInvocation hierarchy as an indented ASCII tree.
 func FormatAuthTree(inv xdr.SorobanAuthorizedInvocation) string {
 	var b strings.Builder
-	b.WriteString("└── Authorized Call: " + FormatContractCall(inv.Function) + "\n")
+	b.WriteString("└── Authorized Call: " + formatContractCall(inv.Function) + "\n")
 	renderSubInvocations(&b, inv.SubInvocations, "    ")
 	return strings.TrimRight(b.String(), "\n")
 }
 
 // FormatAuthorizationEntry renders a single SorobanAuthorizationEntry's root invocation as an indented ASCII tree.
-func FormatAuthorizationEntry(entry xdr.SorobanAuthorizationEntry) string {
+func formatAuthorizationEntry(entry xdr.SorobanAuthorizationEntry) string {
 	return FormatAuthTree(entry.RootInvocation)
 }
 
@@ -402,7 +402,7 @@ func FormatAuthorizationEntries(entries []xdr.SorobanAuthorizationEntry) string 
 			branch = "└── "
 			prefix = "    "
 		}
-		fmt.Fprintf(&b, "%sAuthorized Call: %s\n", branch, FormatContractCall(entry.RootInvocation.Function))
+		fmt.Fprintf(&b, "%sAuthorized Call: %s\n", branch, formatContractCall(entry.RootInvocation.Function))
 		renderSubInvocations(&b, entry.RootInvocation.SubInvocations, prefix)
 	}
 	return strings.TrimRight(b.String(), "\n")
@@ -417,7 +417,7 @@ func renderSubInvocations(b *strings.Builder, subs []xdr.SorobanAuthorizedInvoca
 			branch = "└── "
 			nextPrefix = prefix + "    "
 		}
-		fmt.Fprintf(b, "%s%sSub-Invocation: %s\n", prefix, branch, FormatContractCall(sub.Function))
+		fmt.Fprintf(b, "%s%sSub-Invocation: %s\n", prefix, branch, formatContractCall(sub.Function))
 		if len(sub.SubInvocations) > 0 {
 			renderSubInvocations(b, sub.SubInvocations, nextPrefix)
 		}
@@ -425,7 +425,7 @@ func renderSubInvocations(b *strings.Builder, subs []xdr.SorobanAuthorizedInvoca
 }
 
 // FormatContractCall formats a SorobanAuthorizedFunction into a readable call signature Contract.fn(args).
-func FormatContractCall(fn xdr.SorobanAuthorizedFunction) string {
+func formatContractCall(fn xdr.SorobanAuthorizedFunction) string {
 	switch fn.Type {
 	case xdr.SorobanAuthorizedFunctionTypeSorobanAuthorizedFunctionTypeContractFn:
 		cFn := fn.ContractFn
@@ -642,7 +642,7 @@ const approxLedgerCloseSeconds = 5
 // AddressCredentialInfo is the decoded content of a SorobanAddressCredentials
 // value: who authorised the call, the replay-protection nonce and the last
 // ledger at which the signature is still valid.
-type AddressCredentialInfo struct {
+type addressCredentialInfo struct {
 	// Kind is "address", "address_v2" or "address_with_delegates".
 	Kind string `json:"kind"`
 	// Address is the strkey of the authorising account or contract.
@@ -659,12 +659,12 @@ type AddressCredentialInfo struct {
 // DescribeAddressCredentials decodes the address credentials of an
 // authorization entry. It returns false for source-account credentials, which
 // carry no nonce or expiration, and for unknown credential types.
-func DescribeAddressCredentials(creds xdr.SorobanCredentials) (AddressCredentialInfo, bool) {
+func describeAddressCredentials(creds xdr.SorobanCredentials) (addressCredentialInfo, bool) {
 	ac := getAddressCredentials(creds)
 	if ac == nil {
-		return AddressCredentialInfo{}, false
+		return addressCredentialInfo{}, false
 	}
-	info := AddressCredentialInfo{
+	info := addressCredentialInfo{
 		Nonce:                     int64(ac.Nonce),
 		SignatureExpirationLedger: uint32(ac.SignatureExpirationLedger),
 		Signed:                    ac.Signature.Type != xdr.ScValTypeScvVoid,
@@ -684,7 +684,7 @@ func DescribeAddressCredentials(creds xdr.SorobanCredentials) (AddressCredential
 }
 
 // Summary renders the credentials as one line.
-func (i AddressCredentialInfo) Summary() string {
+func (i addressCredentialInfo) Summary() string {
 	signed := "unsigned"
 	if i.Signed {
 		signed = "signed"
@@ -697,7 +697,7 @@ func (i AddressCredentialInfo) Summary() string {
 // non-zero reference ledger it also states how far the expiration is from it,
 // with an approximate duration based on the nominal five second ledger close
 // time, for example "ledger 100 (expired 33 ledgers (~2m45s) before ledger 133)".
-func FormatSignatureExpiration(expiry, reference uint32) string {
+func formatSignatureExpiration(expiry, reference uint32) string {
 	base := fmt.Sprintf("ledger %d", expiry)
 	if reference == 0 {
 		return base
@@ -726,7 +726,7 @@ func AuthExpirationWarnings(auth []xdr.SorobanAuthorizationEntry, firstValidLedg
 	}
 	var warnings []string
 	for i, entry := range auth {
-		info, ok := DescribeAddressCredentials(entry.Credentials)
+		info, ok := describeAddressCredentials(entry.Credentials)
 		if !ok || info.SignatureExpirationLedger >= firstValidLedger {
 			continue
 		}
@@ -742,7 +742,7 @@ func AuthExpirationWarnings(auth []xdr.SorobanAuthorizationEntry, firstValidLedg
 // address credentials) and a RootInvocation struct whose SubInvocations list
 // nests recursively. referenceLedger, when non-zero, annotates the signature
 // expiration relative to that ledger. It returns nil for a nil entry.
-func AuthorizationEntryNode(entry *xdr.SorobanAuthorizationEntry, referenceLedger uint32) *Node {
+func authorizationEntryNode(entry *xdr.SorobanAuthorizationEntry, referenceLedger uint32) *Node {
 	if entry == nil {
 		return nil
 	}
@@ -758,7 +758,7 @@ func AuthorizationEntryNode(entry *xdr.SorobanAuthorizationEntry, referenceLedge
 
 func credentialsNode(creds xdr.SorobanCredentials, referenceLedger uint32) *Node {
 	n := &Node{Name: "Credentials", Kind: KindStruct, TypeName: "SorobanCredentials"}
-	info, ok := DescribeAddressCredentials(creds)
+	info, ok := describeAddressCredentials(creds)
 	if !ok {
 		kind := "unknown"
 		note := ""
@@ -773,7 +773,7 @@ func credentialsNode(creds xdr.SorobanCredentials, referenceLedger uint32) *Node
 		{Name: "Type", Kind: KindScalar, Value: info.Kind},
 		{Name: "Address", Kind: KindScalar, Value: info.Address},
 		{Name: "Nonce", Kind: KindScalar, Value: info.Nonce, Note: "replay-protection nonce; must not have been used before by this address"},
-		{Name: "SignatureExpirationLedger", Kind: KindScalar, Value: uint64(info.SignatureExpirationLedger), Note: FormatSignatureExpiration(info.SignatureExpirationLedger, referenceLedger)},
+		{Name: "SignatureExpirationLedger", Kind: KindScalar, Value: uint64(info.SignatureExpirationLedger), Note: formatSignatureExpiration(info.SignatureExpirationLedger, referenceLedger)},
 		{Name: "Signed", Kind: KindScalar, Value: info.Signed},
 	}
 	return n
@@ -781,7 +781,7 @@ func credentialsNode(creds xdr.SorobanCredentials, referenceLedger uint32) *Node
 
 func invocationNode(name string, inv xdr.SorobanAuthorizedInvocation, depth int) *Node {
 	n := &Node{Name: name, Kind: KindStruct, TypeName: "SorobanAuthorizedInvocation"}
-	n.Children = append(n.Children, &Node{Name: "Call", Kind: KindScalar, Value: FormatContractCall(inv.Function)})
+	n.Children = append(n.Children, &Node{Name: "Call", Kind: KindScalar, Value: formatContractCall(inv.Function)})
 	if fn := inv.Function.ContractFn; fn != nil && inv.Function.Type == xdr.SorobanAuthorizedFunctionTypeSorobanAuthorizedFunctionTypeContractFn {
 		contract := formatContractAddress(fn.ContractAddress)
 		if s, err := fn.ContractAddress.String(); err == nil && s != "" {
@@ -819,7 +819,7 @@ func decorateAuthorizationEntry(n *Node, v any) {
 		return
 	}
 	if c := n.Child("Credentials"); c != nil {
-		if info, ok := DescribeAddressCredentials(entry.Credentials); ok {
+		if info, ok := describeAddressCredentials(entry.Credentials); ok {
 			c.Note = info.Summary()
 		} else if entry.Credentials.Type == xdr.SorobanCredentialsTypeSorobanCredentialsSourceAccount {
 			c.Note = "source account credentials: authorized by the transaction source account"

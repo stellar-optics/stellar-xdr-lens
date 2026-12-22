@@ -8,7 +8,7 @@ import (
 
 // PathInefficiencyDiagnosis summarizes inefficiencies detected in a path payment route,
 // including redundant zero-hop paths and circular swap loops.
-type PathInefficiencyDiagnosis struct {
+type pathInefficiencyDiagnosis struct {
 	AssetSequence  []string `json:"assetSequence"`
 	IsZeroHop      bool     `json:"isZeroHop"`
 	IsCircular     bool     `json:"isCircular"`
@@ -18,7 +18,7 @@ type PathInefficiencyDiagnosis struct {
 
 // DiagnosePathPaymentInefficiency inspects the complete conversion path [SendAsset, Path..., DestAsset]
 // for zero-hop redundancy and circular asset loops.
-func DiagnosePathPaymentInefficiency(sendAsset xdr.Asset, path []xdr.Asset, destAsset xdr.Asset) *PathInefficiencyDiagnosis {
+func diagnosePathPaymentInefficiency(sendAsset xdr.Asset, path []xdr.Asset, destAsset xdr.Asset) *pathInefficiencyDiagnosis {
 	chain := make([]xdr.Asset, 0, len(path)+2)
 	chain = append(chain, sendAsset)
 	chain = append(chain, path...)
@@ -29,7 +29,7 @@ func DiagnosePathPaymentInefficiency(sendAsset xdr.Asset, path []xdr.Asset, dest
 		seq[i] = assetLabel(a)
 	}
 
-	diag := &PathInefficiencyDiagnosis{
+	diag := &pathInefficiencyDiagnosis{
 		AssetSequence: seq,
 	}
 
@@ -61,15 +61,15 @@ func DiagnosePathPaymentInefficiency(sendAsset xdr.Asset, path []xdr.Asset, dest
 
 // DiagnosePathPaymentOperation checks an operation for path inefficiencies if it is
 // PathPaymentStrictSend or PathPaymentStrictReceive.
-func DiagnosePathPaymentOperation(op xdr.Operation) *PathInefficiencyDiagnosis {
+func DiagnosePathPaymentOperation(op xdr.Operation) *pathInefficiencyDiagnosis {
 	switch op.Body.Type {
 	case xdr.OperationTypePathPaymentStrictSend:
 		if pOp, ok := op.Body.GetPathPaymentStrictSendOp(); ok {
-			return DiagnosePathPaymentInefficiency(pOp.SendAsset, pOp.Path, pOp.DestAsset)
+			return diagnosePathPaymentInefficiency(pOp.SendAsset, pOp.Path, pOp.DestAsset)
 		}
 	case xdr.OperationTypePathPaymentStrictReceive:
 		if pOp, ok := op.Body.GetPathPaymentStrictReceiveOp(); ok {
-			return DiagnosePathPaymentInefficiency(pOp.SendAsset, pOp.Path, pOp.DestAsset)
+			return diagnosePathPaymentInefficiency(pOp.SendAsset, pOp.Path, pOp.DestAsset)
 		}
 	}
 	return nil

@@ -12,7 +12,7 @@ import (
 //
 // The minimum uses DefaultBaseReserve, since lens never reads live network
 // parameters: two base reserves, or 1 XLM on Mainnet.
-func DiagnoseCreateAccount(op *xdr.CreateAccountOp, res *xdr.CreateAccountResult) string {
+func diagnoseCreateAccount(op *xdr.CreateAccountOp, res *xdr.CreateAccountResult) string {
 	if op == nil || res == nil {
 		return ""
 	}
@@ -48,6 +48,6 @@ func deepenCreateAccountFailure(op xdr.Operation, r Reason) Reason {
 	default:
 		return r
 	}
-	r.Context = DiagnoseCreateAccount(op.Body.CreateAccountOp, &res)
+	r.Context = diagnoseCreateAccount(op.Body.CreateAccountOp, &res)
 	return r
 }

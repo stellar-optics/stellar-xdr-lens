@@ -8,30 +8,30 @@ import (
 )
 
 // FeeBumpStage names which half of a fee-bump transaction failed.
-type FeeBumpStage string
+type feeBumpStage string
 
 const (
 	// FeeBumpStageNone indicates the transaction (fee-bump or not) succeeded.
-	FeeBumpStageNone FeeBumpStage = "none"
+	feeBumpStageNone feeBumpStage = "none"
 	// FeeBumpStageInner indicates the fee-bump wrapper was valid but the inner
 	// transaction it paid for failed. The fee was still charged.
-	FeeBumpStageInner FeeBumpStage = "inner"
+	feeBumpStageInner feeBumpStage = "inner"
 	// FeeBumpStageOuter indicates the fee-bump wrapper itself was rejected
 	// before the inner transaction ran. The inner cause is not the problem.
-	FeeBumpStageOuter FeeBumpStage = "outer"
+	feeBumpStageOuter feeBumpStage = "outer"
 	// FeeBumpStageNotFeeBump indicates the transaction is not fee-bumped at all.
-	FeeBumpStageNotFeeBump FeeBumpStage = "not_fee_bump"
+	feeBumpStageNotFeeBump feeBumpStage = "not_fee_bump"
 )
 
 // FeeBumpDiagnosis explains a fee-bump failure by separating the outer
 // wrapper's fate from the inner transaction's fate.
-type FeeBumpDiagnosis struct {
+type feeBumpDiagnosis struct {
 	// IsFeeBump reports whether the envelope is a fee-bump transaction.
 	IsFeeBump bool `json:"isFeeBump"`
 	// Success reports whether the transaction as a whole succeeded.
 	Success bool `json:"success"`
 	// Stage names which half failed: inner, outer, none, or not_fee_bump.
-	Stage FeeBumpStage `json:"stage"`
+	Stage feeBumpStage `json:"stage"`
 	// OuterCode is the short code of the outer result (e.g. "tx_fee_bump_inner_failed").
 	OuterCode string `json:"outerCode"`
 	// OuterConstant is the generated XDR constant for the outer code.
@@ -62,7 +62,7 @@ type FeeBumpDiagnosis struct {
 //
 // env must be a TransactionEnvelope and res a TransactionResult; anything else
 // is an ErrInvalidArgument. The computation is purely local and offline.
-func DiagnoseFeeBump(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (*FeeBumpDiagnosis, error) {
+func diagnoseFeeBump(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (*feeBumpDiagnosis, error) {
 	if env == nil {
 		return nil, fmt.Errorf("%w: cannot diagnose fee bump from nil TransactionEnvelope", ErrInvalidArgument)
 	}
@@ -74,7 +74,7 @@ func DiagnoseFeeBump(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 		return nil, err
 	}
 	outerReason := ExplainCode(outerName)
-	d := &FeeBumpDiagnosis{
+	d := &feeBumpDiagnosis{
 		IsFeeBump:     env.IsFeeBump(),
 		Success:       res.Successful(),
 		OuterCode:     outerReason.Code,
@@ -83,7 +83,7 @@ func DiagnoseFeeBump(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 		FeeCharged:    int64(res.FeeCharged),
 	}
 	if !d.IsFeeBump {
-		d.Stage = FeeBumpStageNotFeeBump
+		d.Stage = feeBumpStageNotFeeBump
 		d.FeeSource = addressOf(env.SourceAccount())
 		d.FailedOperations = failedOpIndexes(res)
 		d.Summary = fmt.Sprintf("Not a fee-bump transaction (%s): %s", d.OuterCode, outerReason.Summary)
@@ -110,11 +110,11 @@ func DiagnoseFeeBump(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 
 	switch res.Result.Code {
 	case xdr.TransactionResultCodeTxFeeBumpInnerSuccess:
-		d.Stage = FeeBumpStageNone
+		d.Stage = feeBumpStageNone
 		d.Summary = fmt.Sprintf("Fee-bump transaction succeeded: the wrapper and the inner transaction both applied (fee %d stroops charged to %s).",
 			d.FeeCharged, shortAddr(d.FeeSource))
 	case xdr.TransactionResultCodeTxFeeBumpInnerFailed:
-		d.Stage = FeeBumpStageInner
+		d.Stage = feeBumpStageInner
 		innerSummary := ""
 		if d.InnerReason != nil {
 			innerSummary = d.InnerReason.Summary
@@ -133,7 +133,7 @@ func DiagnoseFeeBump(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 		// Any other outer code means the wrapper itself was rejected: bad fee-source
 		// sequence, unfunded fee source, bad auth on the wrapper, and so on.
 		// The inner transaction never ran.
-		d.Stage = FeeBumpStageOuter
+		d.Stage = feeBumpStageOuter
 		d.Summary = fmt.Sprintf("Fee-bump wrapper was rejected before the inner transaction ran (%s): %s The inner transaction was not applied; fix the fee-bump envelope (fee source %s).",
 			d.OuterCode, outerReason.Summary, shortAddr(d.FeeSource))
 		d.Hint = outerReason.Hint
@@ -149,7 +149,7 @@ func DiagnoseFeeBump(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 // DiagnoseFeeBumpFromValues is the Value-based wrapper around DiagnoseFeeBump:
 // envelopeVal must wrap *xdr.TransactionEnvelope and resultVal must wrap
 // *xdr.TransactionResult.
-func DiagnoseFeeBumpFromValues(envelopeVal *Value, resultVal *Value) (*FeeBumpDiagnosis, error) {
+func diagnoseFeeBumpFromValues(envelopeVal *Value, resultVal *Value) (*feeBumpDiagnosis, error) {
 	if envelopeVal == nil || resultVal == nil {
 		return nil, fmt.Errorf("%w: envelope and result values are required", ErrInvalidArgument)
 	}
@@ -161,11 +161,11 @@ func DiagnoseFeeBumpFromValues(envelopeVal *Value, resultVal *Value) (*FeeBumpDi
 	if !ok {
 		return nil, fmt.Errorf("%w: result value is %T, want *xdr.TransactionResult", ErrInvalidArgument, resultVal.Raw)
 	}
-	return DiagnoseFeeBump(env, res)
+	return diagnoseFeeBump(env, res)
 }
 
 // String renders the diagnosis as a single log-friendly line.
-func (d *FeeBumpDiagnosis) String() string {
+func (d *feeBumpDiagnosis) String() string {
 	if d == nil {
 		return "<nil>"
 	}
@@ -173,7 +173,7 @@ func (d *FeeBumpDiagnosis) String() string {
 }
 
 // DiagnosticReport renders a multi-line report suitable for CLI output.
-func (d *FeeBumpDiagnosis) DiagnosticReport() string {
+func (d *feeBumpDiagnosis) DiagnosticReport() string {
 	if d == nil {
 		return ""
 	}

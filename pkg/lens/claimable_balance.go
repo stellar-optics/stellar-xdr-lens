@@ -240,7 +240,7 @@ func validateClaimPredicateDepth(p xdr.ClaimPredicate, depth int) error {
 
 // ValidateClaimant verifies that a Claimant union has a valid discriminant and
 // a structurally sound predicate.
-func ValidateClaimant(c xdr.Claimant) error {
+func validateClaimant(c xdr.Claimant) error {
 	switch c.Type {
 	case xdr.ClaimantTypeClaimantTypeV0:
 		if c.V0 == nil {
@@ -253,7 +253,7 @@ func ValidateClaimant(c xdr.Claimant) error {
 }
 
 // NewClaimantV0 constructs a validated xdr.Claimant with destination account and predicate.
-func NewClaimantV0(destination string, predicate xdr.ClaimPredicate) (xdr.Claimant, error) {
+func newClaimantV0(destination string, predicate xdr.ClaimPredicate) (xdr.Claimant, error) {
 	acc, err := CoerceAccountID(destination)
 	if err != nil {
 		return xdr.Claimant{}, fmt.Errorf("claimant destination: %w", err)

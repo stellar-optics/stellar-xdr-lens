@@ -14,7 +14,7 @@ import (
 //
 // Structural problems are reported first and together, following the checks in
 // stellar-core's doCheckValid, because any one of them makes the offer invalid.
-func DiagnoseManageOffer(selling, buying xdr.Asset, price xdr.Price, offerAmount xdr.Int64, offerID xdr.Int64, code string) string {
+func diagnoseManageOffer(selling, buying xdr.Asset, price xdr.Price, offerAmount xdr.Int64, offerID xdr.Int64, code string) string {
 	normalized := strings.ToLower(strings.ReplaceAll(code, "_", ""))
 	if strings.Contains(normalized, "success") {
 		return ""
@@ -77,10 +77,10 @@ func deepenManageOfferFailure(op xdr.Operation, r Reason) Reason {
 	switch {
 	case op.Body.ManageSellOfferOp != nil:
 		o := op.Body.ManageSellOfferOp
-		context = DiagnoseManageOffer(o.Selling, o.Buying, o.Price, o.Amount, o.OfferId, r.Code)
+		context = diagnoseManageOffer(o.Selling, o.Buying, o.Price, o.Amount, o.OfferId, r.Code)
 	case op.Body.ManageBuyOfferOp != nil:
 		o := op.Body.ManageBuyOfferOp
-		context = DiagnoseManageOffer(o.Selling, o.Buying, o.Price, o.BuyAmount, o.OfferId, r.Code)
+		context = diagnoseManageOffer(o.Selling, o.Buying, o.Price, o.BuyAmount, o.OfferId, r.Code)
 	}
 	if context != "" {
 		r.Context = context

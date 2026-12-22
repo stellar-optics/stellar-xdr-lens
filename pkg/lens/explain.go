@@ -20,6 +20,9 @@ import (
 // envelope alone cannot say what failed, and a result alone cannot say what
 // the failing operation was trying to do.
 type Summary struct {
+	// SchemaVersion is the version of the explain JSON shape. Additive
+	// changes keep the version; breaking changes bump it.
+	SchemaVersion int `json:"schemaVersion"`
 	// Kind is the sort of value summarised: "transaction_envelope",
 	// "transaction_result", or "transaction" when the two were paired.
 	Kind string `json:"kind"`
@@ -48,15 +51,21 @@ type Summary struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// AutoRestoredEntries lists archived read-write footprint entries that
 	// Protocol 23 restores automatically when the transaction applies.
-	AutoRestoredEntries []AutoRestoredEntry `json:"autoRestoredEntries,omitempty"`
+	AutoRestoredEntries []autoRestoredEntry `json:"autoRestoredEntries,omitempty"`
 	// AutoRestoreCostNote explains the rent implications of automatic
 	// restoration.
 	AutoRestoreCostNote string `json:"autoRestoreCostNote,omitempty"`
+	// Events lists transaction-level CAP-67 asset events, including fee
+	// charges and refunds, when metadata was supplied.
+	Events []AssetEvent `json:"events,omitempty"`
+	// Resources carries the Soroban resource breakdown when --resources is
+	// requested.
+	Resources *ResourceBreakdown `json:"resources,omitempty"`
 }
 
 // AutoRestoredEntry describes one archived read-write footprint entry that
 // Soroban restores automatically during transaction application.
-type AutoRestoredEntry struct {
+type autoRestoredEntry struct {
 	// FootprintIndex is the zero-based index into the read-write footprint.
 	FootprintIndex int `json:"footprintIndex"`
 	// Path is the field path of the index in SorobanTransactionDataExt.
@@ -82,7 +91,7 @@ type OpSummary struct {
 	// PathPayment provides contextual diagnostics for path payment slippage.
 	PathPayment *PathPaymentSlippageDiagnosis `json:"pathPayment,omitempty"`
 	// TrustLine provides contextual diagnostics for SetTrustLineFlags failures.
-	TrustLine *SetTrustLineFlagsDiagnosis `json:"trustLine,omitempty"`
+	TrustLine *setTrustLineFlagsDiagnosis `json:"trustLine,omitempty"`
 	// Deprecation is a banner for operations the protocol has permanently
 	// retired. It is set whether or not a result was supplied.
 	Deprecation string `json:"deprecation,omitempty"`
@@ -90,6 +99,8 @@ type OpSummary struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// Auth provides contextual diagnostics for Soroban contract authorization failures.
 	Auth *AuthFailure `json:"auth,omitempty"`
+	// Events lists per-operation CAP-67 asset events when metadata was supplied.
+	Events []AssetEvent `json:"events,omitempty"`
 }
 
 // Outcome is the resolved result of a transaction.
@@ -248,12 +259,13 @@ func ExplainPair(envelope, result *Value) (*Summary, error) {
 // one is available.
 func explainEnvelope(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (*Summary, error) {
 	s := &Summary{
-		Kind:        "transaction_envelope",
-		Source:      addressOf(env.SourceAccount()),
-		Fee:         int64(env.Fee()),
-		SeqNum:      env.SeqNum(),
-		Memo:        describeMemo(env.Memo()),
-		SignatureCt: len(env.Signatures()),
+		SchemaVersion: 1,
+		Kind:          "transaction_envelope",
+		Source:        addressOf(env.SourceAccount()),
+		Fee:           int64(env.Fee()),
+		SeqNum:        env.SeqNum(),
+		Memo:          describeMemo(env.Memo()),
+		SignatureCt:   len(env.Signatures()),
 	}
 	if env.IsFeeBump() {
 		s.FeeBumpSource = addressOf(env.FeeBumpAccount())
@@ -359,7 +371,7 @@ func explainEnvelope(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 // is resolved to its ledger key so the explanation names what is restored, and
 // the cost note states that every restoration pays state-archival rent from
 // the transaction's resource fee.
-func describeAutoRestoredEntries(env *xdr.TransactionEnvelope) ([]AutoRestoredEntry, string) {
+func describeAutoRestoredEntries(env *xdr.TransactionEnvelope) ([]autoRestoredEntry, string) {
 	data := sorobanDataFromEnvelope(env)
 	if data == nil {
 		return nil, ""
@@ -372,9 +384,9 @@ func describeAutoRestoredEntries(env *xdr.TransactionEnvelope) ([]AutoRestoredEn
 	if envelopeArm(env) == variantFeeBump {
 		prefix = "FeeBump.Tx.InnerTx.V1.Tx.Ext.SorobanData.Ext.ResourceExt.ArchivedSorobanEntries"
 	}
-	entries := make([]AutoRestoredEntry, 0, len(indices))
+	entries := make([]autoRestoredEntry, 0, len(indices))
 	for i, idx := range indices {
-		entries = append(entries, AutoRestoredEntry{
+		entries = append(entries, autoRestoredEntry{
 			FootprintIndex: int(uint32(idx)),
 			Path:           fmt.Sprintf("%s[%d]", prefix, i),
 			Key:            archivedFootprintKeyLabel(data, idx),
@@ -388,7 +400,7 @@ func describeAutoRestoredEntries(env *xdr.TransactionEnvelope) ([]AutoRestoredEn
 // there is nothing to say about what each operation was attempting, so only
 // the outcome is populated.
 func explainResult(res *xdr.TransactionResult) (*Summary, error) {
-	s := &Summary{Kind: "transaction_result"}
+	s := &Summary{SchemaVersion: 1, Kind: "transaction_result"}
 	// No envelope means no operation bodies, so failures keep their generic
 	// per-code explanation; deepenOperationFailure never runs.
 	if err := attachResult(s, res, nil, "", nil); err != nil {
@@ -441,14 +453,14 @@ func attachResult(s *Summary, res *xdr.TransactionResult, ops []xdr.Operation, s
 					switch op.Body.Type {
 					case xdr.OperationTypePathPaymentStrictReceive,
 						xdr.OperationTypePathPaymentStrictSend:
-						if diag := withPathPaymentFailureDetail(DiagnosePathPaymentSlippage(op, i, opRes), op, i, opRes, &reason); diag != nil {
+						if diag := withPathPaymentFailureDetail(diagnosePathPaymentSlippage(op, i, opRes), op, i, opRes, &reason); diag != nil {
 							s.Operations[i].PathPayment = diag
 							if !reason.Success && diag.Hint != "" {
 								reason.Hint = diag.Hint
 							}
 						}
 					case xdr.OperationTypeSetTrustLineFlags:
-						if diag := DiagnoseSetTrustLineFlagsOperation(op, i, opRes); diag != nil {
+						if diag := diagnoseSetTrustLineFlagsOperation(op, i, opRes); diag != nil {
 							s.Operations[i].TrustLine = diag
 							if !reason.Success && diag.Hint != "" {
 								reason.Hint = diag.Hint
@@ -1128,7 +1140,7 @@ const claimableBalanceBaseReserve int64 = int64(DefaultBaseReserve)
 // each claimant, so the requirement is baseReserve * (2 + claimantCount). With
 // the mainnet default of 0.5 XLM per base reserve, a balance with two claimants
 // therefore locks 2 XLM. A negative claimantCount is treated as zero.
-func ClaimableBalanceReserve(claimantCount int) int64 {
+func claimableBalanceReserve(claimantCount int) int64 {
 	if claimantCount < 0 {
 		claimantCount = 0
 	}
@@ -1201,7 +1213,7 @@ func withCreateClaimableBalanceContext(r Reason, op xdr.CreateClaimableBalanceOp
 		r.Context = malformedClaimableBalanceContext(op, asset, amountText)
 
 	case "CreateClaimableBalanceResultCodeCreateClaimableBalanceLowReserve":
-		reserve := ClaimableBalanceReserve(len(op.Claimants))
+		reserve := claimableBalanceReserve(len(op.Claimants))
 		r.Context = fmt.Sprintf(
 			"the claimable balance of %s %s has %d claimant(s) (%s), so it locks %s of native reserve: two base reserves for the entry plus one per claimant, at 0.5 XLM each ((2 + %d) × 0.5 XLM). %s must hold that on top of its existing reserve; add XLM or shorten the claimant list before retrying.",
 			amountText, asset, len(op.Claimants), claimants, compactXLM(reserve), len(op.Claimants), sourceLabel)
@@ -2037,7 +2049,7 @@ func buildPathPaymentHops(sendAsset xdr.Asset, path []xdr.Asset, destAsset xdr.A
 
 // DiagnosePathPaymentStrictReceive diagnoses a strict receive path payment failure,
 // detailing intermediate conversion hops and slippage past the sendMax limit.
-func DiagnosePathPaymentStrictReceive(op xdr.PathPaymentStrictReceiveOp, opIndex int, code string) *PathPaymentSlippageDiagnosis {
+func diagnosePathPaymentStrictReceive(op xdr.PathPaymentStrictReceiveOp, opIndex int, code string) *PathPaymentSlippageDiagnosis {
 	hops := buildPathPaymentHops(op.SendAsset, op.Path, op.DestAsset)
 	dest := shortAddr(addressOf(op.Destination))
 	sendAssetStr := assetLabel(op.SendAsset)
@@ -2081,7 +2093,7 @@ func DiagnosePathPaymentStrictReceive(op xdr.PathPaymentStrictReceiveOp, opIndex
 
 // DiagnosePathPaymentStrictSend diagnoses a strict send path payment failure,
 // detailing intermediate conversion hops and slippage delivering below destMin.
-func DiagnosePathPaymentStrictSend(op xdr.PathPaymentStrictSendOp, opIndex int, code string) *PathPaymentSlippageDiagnosis {
+func diagnosePathPaymentStrictSend(op xdr.PathPaymentStrictSendOp, opIndex int, code string) *PathPaymentSlippageDiagnosis {
 	hops := buildPathPaymentHops(op.SendAsset, op.Path, op.DestAsset)
 	dest := shortAddr(addressOf(op.Destination))
 	sendAssetStr := assetLabel(op.SendAsset)
@@ -2125,16 +2137,16 @@ func DiagnosePathPaymentStrictSend(op xdr.PathPaymentStrictSendOp, opIndex int, 
 
 // DiagnosePathPaymentSlippage extracts and diagnoses a path payment slippage failure
 // from an operation and its corresponding operation result.
-func DiagnosePathPaymentSlippage(op xdr.Operation, opIndex int, opRes xdr.OperationResult) *PathPaymentSlippageDiagnosis {
+func diagnosePathPaymentSlippage(op xdr.Operation, opIndex int, opRes xdr.OperationResult) *PathPaymentSlippageDiagnosis {
 	reason := explainOperationResult(opRes)
 	switch op.Body.Type {
 	case xdr.OperationTypePathPaymentStrictReceive:
 		if pOp, ok := op.Body.GetPathPaymentStrictReceiveOp(); ok {
-			return DiagnosePathPaymentStrictReceive(pOp, opIndex, reason.Code)
+			return diagnosePathPaymentStrictReceive(pOp, opIndex, reason.Code)
 		}
 	case xdr.OperationTypePathPaymentStrictSend:
 		if pOp, ok := op.Body.GetPathPaymentStrictSendOp(); ok {
-			return DiagnosePathPaymentStrictSend(pOp, opIndex, reason.Code)
+			return diagnosePathPaymentStrictSend(pOp, opIndex, reason.Code)
 		}
 	}
 	return nil
@@ -2142,7 +2154,7 @@ func DiagnosePathPaymentSlippage(op xdr.Operation, opIndex int, opRes xdr.Operat
 
 // SetTrustLineFlagsDiagnosis provides explicit diagnosis for SetTrustLineFlags failures,
 // specifically detailing revocation violations and AUTH_REVOCABLE_FLAG issuer requirements.
-type SetTrustLineFlagsDiagnosis struct {
+type setTrustLineFlagsDiagnosis struct {
 	OperationIndex int      `json:"operationIndex"`
 	Asset          string   `json:"asset"`
 	Trustor        string   `json:"trustor"`
@@ -2155,14 +2167,14 @@ type SetTrustLineFlagsDiagnosis struct {
 	Hint           string   `json:"hint"`
 }
 
-func (d *SetTrustLineFlagsDiagnosis) String() string {
+func (d *setTrustLineFlagsDiagnosis) String() string {
 	if d == nil {
 		return "<nil>"
 	}
 	return d.Summary
 }
 
-func (d *SetTrustLineFlagsDiagnosis) DiagnosticReport() string {
+func (d *setTrustLineFlagsDiagnosis) DiagnosticReport() string {
 	if d == nil {
 		return ""
 	}
@@ -2185,7 +2197,7 @@ func (d *SetTrustLineFlagsDiagnosis) DiagnosticReport() string {
 
 // DiagnoseSetTrustLineFlags diagnoses a SetTrustLineFlags operation failure,
 // detailing revocation violations and issuer AUTH_REVOCABLE_FLAG requirements.
-func DiagnoseSetTrustLineFlags(op xdr.SetTrustLineFlagsOp, opIndex int, code string) *SetTrustLineFlagsDiagnosis {
+func diagnoseSetTrustLineFlags(op xdr.SetTrustLineFlagsOp, opIndex int, code string) *setTrustLineFlagsDiagnosis {
 	assetStr := assetLabel(op.Asset)
 	trustorStr := op.Trustor.Address()
 
@@ -2237,7 +2249,7 @@ func DiagnoseSetTrustLineFlags(op xdr.SetTrustLineFlagsOp, opIndex int, code str
 		hint = "Check trustline existence, issuer permissions, and flag parameters."
 	}
 
-	return &SetTrustLineFlagsDiagnosis{
+	return &setTrustLineFlagsDiagnosis{
 		OperationIndex: opIndex,
 		Asset:          assetStr,
 		Trustor:        trustorStr,
@@ -2253,7 +2265,7 @@ func DiagnoseSetTrustLineFlags(op xdr.SetTrustLineFlagsOp, opIndex int, code str
 
 // DiagnoseSetTrustLineFlagsOperation extracts and diagnoses a SetTrustLineFlags failure
 // from an operation and its corresponding operation result.
-func DiagnoseSetTrustLineFlagsOperation(op xdr.Operation, opIndex int, opRes xdr.OperationResult) *SetTrustLineFlagsDiagnosis {
+func diagnoseSetTrustLineFlagsOperation(op xdr.Operation, opIndex int, opRes xdr.OperationResult) *setTrustLineFlagsDiagnosis {
 	if op.Body.Type != xdr.OperationTypeSetTrustLineFlags {
 		return nil
 	}
@@ -2262,7 +2274,7 @@ func DiagnoseSetTrustLineFlagsOperation(op xdr.Operation, opIndex int, opRes xdr
 		return nil
 	}
 	reason := explainOperationResult(opRes)
-	return DiagnoseSetTrustLineFlags(sOp, opIndex, reason.Code)
+	return diagnoseSetTrustLineFlags(sOp, opIndex, reason.Code)
 }
 
 // deepenAccountMergeFailure rewrites the summary and hint for the
