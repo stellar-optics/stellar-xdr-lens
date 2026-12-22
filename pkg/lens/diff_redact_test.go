@@ -307,19 +307,27 @@ func TestRedactAddresses(t *testing.T) {
 	account := "GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ"
 	contract := "CBGSBKYMYO6OMGHQXXNOBRGVUDFUDVC2XLC3SXON5R2SNXILR7XCKKY3"
 	muxed := "M" + strings.Repeat("A", 68)
-	hexHash := "9e9dfcffc2a451db2125c09ea8fa17e88af14fd044dee19f0453106ee5aab2df"
+	// A raw ed25519 public key rendered as 64 hex characters in a raw XDR field.
+	hexKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	// A 64-hex hash cannot be distinguished from a public key in a context-free
+	// stream transform, so it is masked the same way.
+	hash := "9e9dfcffc2a451db2125c09ea8fa17e88af14fd044dee19f0453106ee5aab2df"
+	// A 128-hex signature is a longer run and must be left intact.
+	signature := strings.Repeat("ab", 64)
 
 	input := strings.Join([]string{
 		"source=" + account,
 		"contract=" + contract,
 		"muxed=" + muxed,
-		"hash=" + hexHash,
+		"key=" + hexKey,
+		"hash=" + hash,
+		"sig=" + signature,
 		"short=GABC",
 		"json=\"" + account + "\"",
 	}, "\n")
 	got := lens.RedactAddresses(input)
 
-	for _, full := range []string{account, contract, muxed} {
+	for _, full := range []string{account, contract, muxed, hexKey, hash} {
 		if strings.Contains(got, full) {
 			t.Errorf("redacted output still contains %q:\n%s", full, got)
 		}
@@ -328,7 +336,9 @@ func TestRedactAddresses(t *testing.T) {
 		"GAPB...WYXZ",
 		"CBGS...KKY3",
 		"MAAA...AAAA",
-		hexHash,
+		"0123...cdef",
+		"9e9d...b2df",
+		signature,
 		"short=GABC",
 	} {
 		if !strings.Contains(got, want) {

@@ -243,13 +243,58 @@ var strkeyAddressPattern = regexp.MustCompile(`[GCMSTLXB][A-Z2-7]{20,}`)
 // masked form. It is the stream-level counterpart of RedactAddress and is what
 // the CLI's --redact-addresses flag applies to formatted output, so text, JSON
 // and tree formatters all get the same treatment.
+//
+// Strkey addresses (G..., C..., M..., ...) are recognized by the strkey
+// pattern above. Hex-encoded ed25519 public keys (32 bytes, rendered as a
+// standalone 64-character hex string in raw XDR fields) are not strkey-shaped,
+// so they are redacted separately: any maximal run of exactly 64 hex digits is
+// treated as a candidate public key and masked. Longer runs (for example a
+// 128-character signature) are left intact, and shorter runs are not keys.
 func RedactAddresses(text string) string {
-	return strkeyAddressPattern.ReplaceAllStringFunc(text, func(token string) string {
+	text = strkeyAddressPattern.ReplaceAllStringFunc(text, func(token string) string {
 		if !isStrkeyAddress(token) {
 			return token
 		}
 		return RedactAddress(token)
 	})
+	return redactHexPublicKeys(text)
+}
+
+// redactHexPublicKeys masks standalone runs of exactly 64 hex digits, which is
+// how a raw ed25519 public key appears in formatted output. Maximal runs of any
+// other length (shorter hashes, 128-character signatures, ...) are left alone,
+// so the transform never truncates or splits a longer hex scalar.
+func redactHexPublicKeys(text string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(text) {
+		start := -1
+		j := i
+		for j < len(text) && isHexDigit(text[j]) {
+			if start < 0 {
+				start = j
+			}
+			j++
+		}
+		if start >= 0 {
+			run := text[start:j]
+			if len(run) == 64 {
+				b.WriteString(RedactAddress(run))
+			} else {
+				b.WriteString(run)
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
+}
+
+// isHexDigit reports whether b is a hexadecimal digit.
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }
 
 // isStrkeyAddress reports whether token has the exact length of a Stellar
