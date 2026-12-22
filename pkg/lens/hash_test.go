@@ -3,9 +3,10 @@ package lens_test
 import (
 	"testing"
 
-	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 	"github.com/stellar/go-stellar-sdk/network"
 	"github.com/stellar/go-stellar-sdk/xdr"
+
+	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 )
 
 func TestTransactionHashMatchesSDK(t *testing.T) {
