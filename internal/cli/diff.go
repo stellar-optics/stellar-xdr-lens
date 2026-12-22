@@ -15,29 +15,30 @@ import (
 
 func newDiffCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Command {
 	var (
-		typeName         string
-		formatName       string
-		asJSON           bool
-		jsonPatch        bool
-		unified          bool
-		sideBySide       bool
-		exitDiff         bool
-		alignLists       bool
-		alignOps         bool
-		semantic         bool
-		unorderedSigners bool
-		statsOnly        bool
-		summaryOnly      bool
-		markdownOnly     bool
-		footprintMode    bool
-		includePaths     []string
-		excludePaths     []string
-		maskPaths        []string
-		redact           []string
-		redactFields     []string
-		context          int
-		sideWidth        int
-		diffThreshold    float64
+		typeName          string
+		formatName        string
+		asJSON            bool
+		jsonPatch         bool
+		unified           bool
+		sideBySide        bool
+		exitDiff          bool
+		alignLists        bool
+		alignOps          bool
+		semantic          bool
+		unorderedSigners  bool
+		statsOnly         bool
+		summaryOnly       bool
+		markdownOnly      bool
+		footprintMode     bool
+		includePaths      []string
+		excludePaths      []string
+		maskPaths         []string
+		redact            []string
+		redactFields      []string
+		context           int
+		sideWidth         int
+		diffThreshold     float64
+		normalizeVersions []string
 	)
 
 	cmd := &cobra.Command{
@@ -191,14 +192,15 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 			}
 
 			result, err := lens.DiffBase64WithOptions(left, right, typeName, lens.DiffOptions{
-				AlignLists:       alignLists,
-				AlignOps:         alignOps,
-				Semantic:         semantic,
-				UnorderedSigners: unorderedSigners,
-				Filter:           filter,
-				Mask:             maskFilter,
-				Threshold:        diffThreshold,
-				Redaction:        redaction,
+				AlignLists:        alignLists,
+				AlignOps:          alignOps,
+				Semantic:          semantic,
+				UnorderedSigners:  unorderedSigners,
+				Filter:            filter,
+				Mask:              maskFilter,
+				Threshold:         diffThreshold,
+				Redaction:         redaction,
+				NormalizeVersions: len(normalizeVersions) > 0,
 			})
 			if err != nil {
 				return err
@@ -362,6 +364,8 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 		"print a table of change counts by top-level field path")
 	cmd.Flags().Float64Var(&diffThreshold, "diff-threshold", 0,
 		"ignore scalar numeric differences below the given delta")
+	cmd.Flags().StringSliceVar(&normalizeVersions, "normalize-versions", nil,
+		"normalize compatible transaction version pairs before diffing (e.g. V0_ENVELOPE,V1_ENVELOPE)")
 	cmd.Flags().BoolVar(&exitDiff, "exit-code", false,
 		"exit with a non-zero status when the values differ")
 

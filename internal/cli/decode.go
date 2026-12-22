@@ -468,7 +468,6 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().StringVar(&rawFormat, "raw-format", "auto", `raw output format: "auto", "base64", "hex", or "raw" (raw bytes)`)
 	cmd.Flags().StringVar(&accountFilter, "account", "", "filter tree to only show nodes involving this account strkey (G...)")
 	cmd.Flags().StringVar(&opTypeFilter, "op-type", "", "filter operations by type (e.g., payment, invoke_host_function)")
-	cmd.Flags().StringVar(&outputDir, "output-dir", "", "write each decoded element to a separate file (<index>_<type>.<format>) in this directory")
 
 	return cmd
 }
@@ -671,8 +670,12 @@ func runBatchDecode(stdout io.Writer, pattern string, dirSink *DirectoryOutputSi
 
 		body := buf.Bytes()
 		if dirSink != nil {
-			if _, err := dirSink.WriteElement(i, decodedType, body); err != nil {
+			path, err := dirSink.WriteElement(i, decodedType, body)
+			if err != nil {
 				return err
+			}
+			if _, err := fmt.Fprintln(stdout, path); err != nil {
+				return fmt.Errorf("writing output path: %w", err)
 			}
 			succeeded++
 			continue

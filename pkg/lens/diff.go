@@ -173,6 +173,11 @@ type DiffOptions struct {
 	// differ only in those fields compare equal. The zero value redacts
 	// nothing and preserves the historical behavior. See diff_redact.go.
 	Redaction RedactionPolicy
+	// NormalizeVersions maps compatible transaction versions onto a common
+	// shape before comparison, so a TransactionV0 envelope and the equivalent
+	// TransactionV1 envelope compare equal instead of reporting structural
+	// noise for the V0-to-V1 field renames.
+	NormalizeVersions bool
 
 	// cancel is set by DiffWithOptionsContext.
 	cancel *canceller
@@ -312,6 +317,11 @@ func diffValues(left, right *Value, options DiffOptions) (*DiffResult, error) {
 	}
 
 	leftNode, rightNode := left.Node, right.Node
+	if options.NormalizeVersions {
+		if l, r, ok := normalizeVersionPair(left, right); ok {
+			leftNode, rightNode = l, r
+		}
+	}
 	if options.Semantic {
 		var err error
 		leftNode, err = scValNodeForValue(left, true)
@@ -336,6 +346,127 @@ func diffValues(left, right *Value, options DiffOptions) (*DiffResult, error) {
 	}
 	analyzeAccountQuorum(left, right, leftNode, rightNode, &res.Changes, &res.Warnings)
 	return res, nil
+}
+
+// normalizedTx is the common view of a TransactionV0 and a Transaction before
+// their nodes are built for comparison.
+type normalizedTx struct {
+	tx         xdr.Transaction
+	signatures []xdr.DecoratedSignature
+	envelope   bool
+}
+
+// normalizeVersionPair converts two decoded values to canonical node trees
+// when both are compatible transaction versions. V0 transactions are lifted
+// onto TransactionV1 field names: SourceAccountEd25519 becomes the ed25519
+// SourceAccount muxed account and TimeBounds moves under Cond.TimeBounds.
+// ok is false when either side is not a transaction/envelope or the kinds do
+// not match, in which case the caller keeps the original nodes.
+func normalizeVersionPair(left, right *Value) (*Node, *Node, bool) {
+	l, ok := normalizeTransactionValue(left)
+	if !ok {
+		return nil, nil, false
+	}
+	r, ok := normalizeTransactionValue(right)
+	if !ok || l.envelope != r.envelope {
+		return nil, nil, false
+	}
+	var lv, rv any
+	if l.envelope {
+		lv = xdr.TransactionEnvelope{
+			Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+			V1: &xdr.TransactionV1Envelope{
+				Tx:         l.tx,
+				Signatures: l.signatures,
+			},
+		}
+		rv = xdr.TransactionEnvelope{
+			Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+			V1: &xdr.TransactionV1Envelope{
+				Tx:         r.tx,
+				Signatures: r.signatures,
+			},
+		}
+	} else {
+		lv, rv = l.tx, r.tx
+	}
+	return nodeFor("", lv), nodeFor("", rv), true
+}
+
+// normalizeTransactionValue extracts a canonical Transaction from the decoded
+// value. It accepts envelopes and bare transactions in both V0 and V1 forms.
+func normalizeTransactionValue(v *Value) (normalizedTx, bool) {
+	if v == nil || v.Raw == nil {
+		return normalizedTx{}, false
+	}
+	switch raw := v.Raw.(type) {
+	case *xdr.TransactionEnvelope:
+		if raw == nil {
+			return normalizedTx{}, false
+		}
+		switch raw.Type {
+		case xdr.EnvelopeTypeEnvelopeTypeTxV0:
+			if raw.V0 == nil {
+				return normalizedTx{}, false
+			}
+			return normalizedTx{tx: v0ToTransaction(raw.V0.Tx), signatures: raw.V0.Signatures, envelope: true}, true
+		case xdr.EnvelopeTypeEnvelopeTypeTx:
+			if raw.V1 == nil {
+				return normalizedTx{}, false
+			}
+			return normalizedTx{tx: raw.V1.Tx, signatures: raw.V1.Signatures, envelope: true}, true
+		default:
+			return normalizedTx{}, false
+		}
+	case *xdr.TransactionV0Envelope:
+		if raw == nil {
+			return normalizedTx{}, false
+		}
+		return normalizedTx{tx: v0ToTransaction(raw.Tx), signatures: raw.Signatures, envelope: true}, true
+	case *xdr.TransactionV1Envelope:
+		if raw == nil {
+			return normalizedTx{}, false
+		}
+		return normalizedTx{tx: raw.Tx, signatures: raw.Signatures, envelope: true}, true
+	case *xdr.TransactionV0:
+		if raw == nil {
+			return normalizedTx{}, false
+		}
+		return normalizedTx{tx: v0ToTransaction(*raw)}, true
+	case *xdr.Transaction:
+		if raw == nil {
+			return normalizedTx{}, false
+		}
+		return normalizedTx{tx: *raw}, true
+	default:
+		return normalizedTx{}, false
+	}
+}
+
+// v0ToTransaction lifts a V0 transaction onto the V1 struct. V0 has no
+// preconditions beyond a single optional TimeBounds and cannot carry Soroban
+// data, so Cond and Ext map to their empty V1 forms.
+func v0ToTransaction(v0 xdr.TransactionV0) xdr.Transaction {
+	source := v0.SourceAccountEd25519
+	tx := xdr.Transaction{
+		SourceAccount: xdr.MuxedAccount{
+			Type:    xdr.CryptoKeyTypeKeyTypeEd25519,
+			Ed25519: &source,
+		},
+		Fee:        v0.Fee,
+		SeqNum:     v0.SeqNum,
+		Cond:       xdr.Preconditions{Type: xdr.PreconditionTypePrecondNone},
+		Memo:       v0.Memo,
+		Operations: v0.Operations,
+		Ext:        xdr.TransactionExt{V: 0},
+	}
+	if v0.TimeBounds != nil {
+		tx.Cond = xdr.Preconditions{
+			Type:       xdr.PreconditionTypePrecondTime,
+			TimeBounds: v0.TimeBounds,
+		}
+	}
+	return tx
 }
 
 // diffNodesWithOptions walks two subtrees in parallel, appending changes as it goes.
