@@ -1,11 +1,13 @@
 package lens_test
 
 import (
+	"bytes"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
@@ -306,20 +308,28 @@ func TestRedactAddresses(t *testing.T) {
 
 	account := "GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ"
 	contract := "CBGSBKYMYO6OMGHQXXNOBRGVUDFUDVC2XLC3SXON5R2SNXILR7XCKKY3"
-	muxed := "M" + strings.Repeat("A", 68)
-	hexHash := "9e9dfcffc2a451db2125c09ea8fa17e88af14fd044dee19f0453106ee5aab2df"
+	muxed := strkey.MustEncode(strkey.VersionByteMuxedAccount, bytes.Repeat([]byte{7}, 40))
+	// A raw ed25519 public key rendered as 64 hex characters in a raw XDR field.
+	hexKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	// A 64-hex hash cannot be distinguished from a public key in a context-free
+	// stream transform, so it is masked the same way.
+	hash := "9e9dfcffc2a451db2125c09ea8fa17e88af14fd044dee19f0453106ee5aab2df"
+	// A 128-hex signature is a longer run and must be left intact.
+	signature := strings.Repeat("ab", 64)
 
 	input := strings.Join([]string{
 		"source=" + account,
 		"contract=" + contract,
 		"muxed=" + muxed,
-		"hash=" + hexHash,
+		"key=" + hexKey,
+		"hash=" + hash,
+		"sig=" + signature,
 		"short=GABC",
 		"json=\"" + account + "\"",
 	}, "\n")
 	got := lens.RedactAddresses(input)
 
-	for _, full := range []string{account, contract, muxed} {
+	for _, full := range []string{account, contract, muxed, hexKey, hash} {
 		if strings.Contains(got, full) {
 			t.Errorf("redacted output still contains %q:\n%s", full, got)
 		}
@@ -327,13 +337,69 @@ func TestRedactAddresses(t *testing.T) {
 	for _, want := range []string{
 		"GAPB...WYXZ",
 		"CBGS...KKY3",
-		"MAAA...AAAA",
-		hexHash,
+		"MADQ...6OSU",
+		"0123...cdef",
+		"9e9d...b2df",
+		signature,
 		"short=GABC",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("redacted output does not contain %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestRedactAddressesAllStrkeyKinds(t *testing.T) {
+	t.Parallel()
+
+	payload32 := bytes.Repeat([]byte{7}, 32)
+	account := strkey.MustEncode(strkey.VersionByteAccountID, payload32)
+	signed, err := strkey.NewSignedPayload(account, []byte("payload"))
+	if err != nil {
+		t.Fatalf("NewSignedPayload() error = %v", err)
+	}
+	signedPayload, err := signed.Encode()
+	if err != nil {
+		t.Fatalf("SignedPayload.Encode() error = %v", err)
+	}
+
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{"account G", account},
+		{"muxed M", strkey.MustEncode(strkey.VersionByteMuxedAccount, bytes.Repeat([]byte{8}, 40))},
+		{"contract C", strkey.MustEncode(strkey.VersionByteContract, payload32)},
+		{"seed S", strkey.MustEncode(strkey.VersionByteSeed, payload32)},
+		{"hash tx T", strkey.MustEncode(strkey.VersionByteHashTx, payload32)},
+		{"hash x X", strkey.MustEncode(strkey.VersionByteHashX, payload32)},
+		{"liquidity pool L", strkey.MustEncode(strkey.VersionByteLiquidityPool, payload32)},
+		{"claimable balance B", strkey.MustEncode(strkey.VersionByteClaimableBalance, bytes.Repeat([]byte{9}, 33))},
+		{"signed payload P", signedPayload},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			input := "before " + tc.key + " after"
+			got := lens.RedactAddresses(input)
+			if strings.Contains(got, tc.key) {
+				t.Errorf("redacted output still contains full key %q: %s", tc.key, got)
+			}
+			want := "before " + lens.RedactAddress(tc.key) + " after"
+			if got != want {
+				t.Errorf("RedactAddresses() = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestRedactAddressesLeavesInvalidChecksumAlone(t *testing.T) {
+	t.Parallel()
+
+	bad := "G" + strings.Repeat("A", 57)
+	if got := lens.RedactAddresses("prefix " + bad + " suffix"); got != "prefix "+bad+" suffix" {
+		t.Errorf("RedactAddresses() masked a non-strkey string: %q", got)
 	}
 }
 

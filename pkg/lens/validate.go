@@ -501,7 +501,25 @@ func StrictTxSpecSchema() *SchemaRule {
 				},
 			},
 			"soroban_data": {
-				Type: "object",
+				Type:            "object",
+				DisallowUnknown: true,
+				Aliases: map[string]string{
+					"resourceFee":     "resource_fee",
+					"diskReadBytes":   "disk_read_bytes",
+					"writeBytes":      "write_bytes",
+					"readOnly":        "read_only",
+					"readWrite":       "read_write",
+					"archivedEntries": "archived_entries",
+				},
+				Properties: map[string]*SchemaRule{
+					"resource_fee":     {Type: "number", Custom: ValidateNonNegativeNumber},
+					"disk_read_bytes":  {Type: "number", Custom: ValidateNonNegativeNumber},
+					"write_bytes":      {Type: "number", Custom: ValidateNonNegativeNumber},
+					"instructions":     {Type: "number", Custom: ValidateNonNegativeNumber},
+					"read_only":        {Type: "array", Items: &SchemaRule{Type: "any"}},
+					"read_write":       {Type: "array", Items: &SchemaRule{Type: "any"}},
+					"archived_entries": {Type: "array", Items: &SchemaRule{Type: "integer", Custom: ValidateNonNegativeNumber}},
+				},
 			},
 			"type": {
 				Type: "string",

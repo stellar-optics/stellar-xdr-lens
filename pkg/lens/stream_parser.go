@@ -23,10 +23,11 @@ var (
 
 // Default limits for streaming parser.
 const (
-	DefaultMaxRecordSize = 64 * 1024 * 1024 // 64 MB maximum record size
-	DefaultBufferSize    = 64 * 1024        // 64 KB read buffer
-	RFC5531LastFragMask  = 0x80000000       // Highest bit indicates final fragment
-	RFC5531LengthMask    = 0x7FFFFFFF       // Lower 31 bits encode fragment length
+	DefaultMaxRecordSize  = 64 * 1024 * 1024 // 64 MB maximum record size
+	DefaultBufferSize     = 64 * 1024        // 64 KB read buffer
+	RFC5531LastFragMask   = 0x80000000       // Highest bit indicates final fragment
+	RFC5531LengthMask     = 0x7FFFFFFF       // Lower 31 bits encode fragment length
+	maxFragmentsPerRecord = 65536            // Maximum RFC 5531 fragments per single record
 )
 
 // StreamFraming defines the framing protocol used by the stream.
@@ -262,16 +263,22 @@ func (p *StreamParser) detectFraming() (StreamFraming, error) {
 func (p *StreamParser) readRecordMarking() ([]byte, error) {
 	var record bytes.Buffer
 	var totalSize uint64
+	fragments := 0
 
 	for {
 		var headerBuf [4]byte
 		n, err := io.ReadFull(p.reader, headerBuf[:])
 		p.totalBytes += int64(n)
 		if err != nil {
-			if errors.Is(err, io.EOF) && record.Len() == 0 {
+			if errors.Is(err, io.EOF) && record.Len() == 0 && fragments == 0 {
 				return nil, io.EOF
 			}
 			return nil, fmt.Errorf("%w: record marking fragment header: %w", ErrPrematureEOF, err)
+		}
+
+		fragments++
+		if fragments > maxFragmentsPerRecord {
+			return nil, fmt.Errorf("%w: record exceeds maximum fragment count %d", ErrInvalidFraming, maxFragmentsPerRecord)
 		}
 
 		header := binary.BigEndian.Uint32(headerBuf[:])
@@ -287,8 +294,6 @@ func (p *StreamParser) readRecordMarking() ([]byte, error) {
 			return nil, fmt.Errorf("%w: size %d exceeds limit %d", ErrRecordTooLarge, totalSize, p.maxRecordSize)
 		}
 
-		// Copy rather than pre-allocate fragLen bytes: the header is untrusted
-		// and a truncated stream must not cost memory for data it never sent.
 		copied, err := io.CopyN(&record, p.reader, int64(fragLen))
 		p.totalBytes += copied
 		if err != nil {
@@ -322,8 +327,6 @@ func (p *StreamParser) readLengthPrefixed() ([]byte, error) {
 	if length == 0 {
 		return []byte{}, nil
 	}
-	// Copy rather than pre-allocate length bytes: the prefix is untrusted and
-	// a truncated stream must not cost memory for data it never sent.
 	var data bytes.Buffer
 	copied, err := io.CopyN(&data, p.reader, int64(length))
 	p.totalBytes += copied

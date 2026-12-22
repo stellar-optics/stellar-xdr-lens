@@ -1,6 +1,7 @@
 package lens
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -62,11 +63,93 @@ type FeeBumpSpec struct {
 
 // SorobanDataSpec defines Soroban footprint and resource fee data.
 type SorobanDataSpec struct {
-	ResourceFee   any      `json:"resource_fee"`
-	DiskReadBytes any      `json:"disk_read_bytes,omitempty"`
-	WriteBytes    any      `json:"write_bytes,omitempty"`
-	ReadOnly      []string `json:"read_only,omitempty"`
-	ReadWrite     []string `json:"read_write,omitempty"`
+	ResourceFee     any      `json:"resource_fee"`
+	DiskReadBytes   any      `json:"disk_read_bytes,omitempty"`
+	WriteBytes      any      `json:"write_bytes,omitempty"`
+	Instructions    any      `json:"instructions,omitempty"`
+	ReadOnly        []string `json:"read_only,omitempty"`
+	ReadWrite       []string `json:"read_write,omitempty"`
+	ArchivedEntries []uint32 `json:"archived_entries,omitempty"`
+}
+
+// UnmarshalJSON accepts footprint keys as base64 XDR strings or as the
+// structured JSON form that encode supports for LedgerKey. Structured entries
+// are normalised to base64 so SorobanDataSpec keeps a simple []string shape.
+func (s *SorobanDataSpec) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ResourceFee     any               `json:"resource_fee"`
+		DiskReadBytes   any               `json:"disk_read_bytes"`
+		WriteBytes      any               `json:"write_bytes"`
+		Instructions    any               `json:"instructions"`
+		ReadOnly        []json.RawMessage `json:"read_only"`
+		ReadWrite       []json.RawMessage `json:"read_write"`
+		ArchivedEntries []uint32          `json:"archived_entries"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&raw); err != nil {
+		return err
+	}
+	readOnly, err := decodeFootprintSpec(raw.ReadOnly, "read_only")
+	if err != nil {
+		return err
+	}
+	readWrite, err := decodeFootprintSpec(raw.ReadWrite, "read_write")
+	if err != nil {
+		return err
+	}
+	*s = SorobanDataSpec{
+		ResourceFee:     raw.ResourceFee,
+		DiskReadBytes:   raw.DiskReadBytes,
+		WriteBytes:      raw.WriteBytes,
+		Instructions:    raw.Instructions,
+		ReadOnly:        readOnly,
+		ReadWrite:       readWrite,
+		ArchivedEntries: raw.ArchivedEntries,
+	}
+	return nil
+}
+
+// decodeFootprintSpec normalises one footprint list. String entries are kept
+// verbatim (base64 XDR); object entries are encoded through the LedgerKey
+// structural encoder.
+func decodeFootprintSpec(items []json.RawMessage, field string) ([]string, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(items))
+	for i, raw := range items {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return nil, fmt.Errorf("%w: soroban_data %s[%d]: empty ledger key", ErrInvalidTxSpec, field, i)
+		}
+		if trimmed[0] == '"' {
+			var str string
+			if err := json.Unmarshal(trimmed, &str); err != nil {
+				return nil, fmt.Errorf("%w: soroban_data %s[%d]: %v", ErrInvalidTxSpec, field, i, err)
+			}
+			out = append(out, str)
+			continue
+		}
+		var value any
+		if err := decodeJSONNumberValue(trimmed, &value); err != nil {
+			return nil, fmt.Errorf("%w: soroban_data %s[%d]: %v", ErrInvalidTxSpec, field, i, err)
+		}
+		encoded, err := EncodeJSONValue("LedgerKey", value)
+		if err != nil {
+			return nil, fmt.Errorf("%w: soroban_data %s[%d]: %v", ErrInvalidTxSpec, field, i, err)
+		}
+		out = append(out, encoded)
+	}
+	return out, nil
+}
+
+// decodeJSONNumberValue decodes JSON into dst with json.Number preserved for
+// any-typed fields, so large integers do not lose precision through float64.
+func decodeJSONNumberValue(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode(dst)
 }
 
 // OperationSpec defines an individual transaction operation.
@@ -1284,17 +1367,91 @@ func buildTransactionExt(spec *SorobanDataSpec) (xdr.TransactionExt, error) {
 		}
 		writeBytes = wb
 	}
+	var instructions uint32
+	if spec.Instructions != nil {
+		ins, err := CoerceUint32(spec.Instructions)
+		if err != nil {
+			return xdr.TransactionExt{}, fmt.Errorf("soroban_data instructions: %w", err)
+		}
+		instructions = ins
+	}
+
+	readOnly := make([]xdr.LedgerKey, 0, len(spec.ReadOnly))
+	for i, entry := range spec.ReadOnly {
+		key, err := parseLedgerKeyEntry(entry)
+		if err != nil {
+			return xdr.TransactionExt{}, fmt.Errorf("soroban_data read_only[%d]: %w", i, err)
+		}
+		readOnly = append(readOnly, key)
+	}
+	readWrite := make([]xdr.LedgerKey, 0, len(spec.ReadWrite))
+	for i, entry := range spec.ReadWrite {
+		key, err := parseLedgerKeyEntry(entry)
+		if err != nil {
+			return xdr.TransactionExt{}, fmt.Errorf("soroban_data read_write[%d]: %w", i, err)
+		}
+		readWrite = append(readWrite, key)
+	}
+
+	dataExt := xdr.SorobanTransactionDataExt{V: 0}
+	if len(spec.ArchivedEntries) > 0 {
+		archived := make([]xdr.Uint32, len(spec.ArchivedEntries))
+		for i, idx := range spec.ArchivedEntries {
+			archived[i] = xdr.Uint32(idx)
+		}
+		dataExt = xdr.SorobanTransactionDataExt{
+			V: 1,
+			ResourceExt: &xdr.SorobanResourcesExtV0{
+				ArchivedSorobanEntries: archived,
+			},
+		}
+	}
 
 	return xdr.TransactionExt{
 		V: 1,
 		SorobanData: &xdr.SorobanTransactionData{
+			Ext:         dataExt,
 			ResourceFee: xdr.Int64(resourceFee),
 			Resources: xdr.SorobanResources{
+				Footprint: xdr.LedgerFootprint{
+					ReadOnly:  readOnly,
+					ReadWrite: readWrite,
+				},
+				Instructions:  xdr.Uint32(instructions),
 				DiskReadBytes: xdr.Uint32(diskRead),
 				WriteBytes:    xdr.Uint32(writeBytes),
 			},
 		},
 	}, nil
+}
+
+// parseLedgerKeyEntry decodes one footprint entry. Entries are base64 XDR, or
+// the structured JSON form supported by encode for LedgerKey.
+func parseLedgerKeyEntry(entry string) (xdr.LedgerKey, error) {
+	var key xdr.LedgerKey
+	trimmed := strings.TrimSpace(entry)
+	if trimmed == "" {
+		return key, fmt.Errorf("%w: empty ledger key", ErrInvalidTxSpec)
+	}
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		var value any
+		if err := decodeJSONNumberValue([]byte(trimmed), &value); err != nil {
+			return key, fmt.Errorf("%w: %v", ErrInvalidTxSpec, err)
+		}
+		encoded, err := EncodeJSONValue("LedgerKey", value)
+		if err != nil {
+			return key, err
+		}
+		trimmed = encoded
+	}
+	raw, err := decodeBase64(trimmed)
+	if err != nil {
+		return key, err
+	}
+	if err := unmarshalXDR(raw, &key, "LedgerKey"); err != nil {
+		return key, err
+	}
+	return key, nil
 }
 
 func unmarshalTxSpecFromMap(m map[string]any) (*TxSpec, error) {
@@ -1315,12 +1472,12 @@ func unmarshalTxSpecFromMap(m map[string]any) (*TxSpec, error) {
 		m = mCopy
 	}
 
-	bytes, err := json.Marshal(m)
+	encoded, err := json.Marshal(m)
 	if err != nil {
 		return nil, err
 	}
 	var spec TxSpec
-	if err := json.Unmarshal(bytes, &spec); err != nil {
+	if err := decodeJSONNumberValue(encoded, &spec); err != nil {
 		return nil, err
 	}
 	// Fallbacks for alternate property casings
@@ -1465,11 +1622,15 @@ func parseClaimPredicate(spec any) (xdr.ClaimPredicate, error) {
 
 	switch s := spec.(type) {
 	case string:
-		str := strings.ToLower(strings.TrimSpace(s))
-		if str == "unconditional" || str == "" {
+		str := strings.TrimSpace(s)
+		if strings.EqualFold(str, "unconditional") || str == "" {
 			return xdr.ClaimPredicate{Type: xdr.ClaimPredicateTypeClaimPredicateUnconditional}, nil
 		}
-		return xdr.ClaimPredicate{}, fmt.Errorf("%w: unknown claim predicate string %q", ErrInvalidTxSpec, s)
+		pred, err := ParseClaimPredicate(str)
+		if err != nil {
+			return xdr.ClaimPredicate{}, fmt.Errorf("%w: %w", ErrInvalidTxSpec, err)
+		}
+		return pred, nil
 
 	case xdr.ClaimPredicate:
 		return s, nil
@@ -1808,7 +1969,7 @@ func BuildOperation(spec map[string]any) (xdr.Operation, error) {
 			return operation, err
 		}
 		var opSpec OperationSpec
-		if err := json.Unmarshal(raw, &opSpec); err != nil {
+		if err := decodeJSONNumberValue(raw, &opSpec); err != nil {
 			return operation, err
 		}
 		return buildOperation(opSpec)

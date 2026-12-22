@@ -214,6 +214,44 @@ func TestStateArchivalDetectionIsUnambiguous(t *testing.T) {
 	}
 }
 
+func TestDecodeLedgerCloseMetaV1EvictionSummary(t *testing.T) {
+	t.Parallel()
+
+	v, err := lens.DecodeAs(loadFixture(t, "ledger_close_meta_v1_evictions"), "LedgerCloseMeta")
+	if err != nil {
+		t.Fatalf("DecodeAs() error = %v", err)
+	}
+	raw, ok := v.Raw.(*xdr.LedgerCloseMeta)
+	if !ok || raw.V1 == nil {
+		t.Fatalf("Raw is %T, want *xdr.LedgerCloseMeta with V1", v.Raw)
+	}
+
+	v1 := v.Node.Find("V1")
+	if v1 == nil || len(v1.Children) == 0 {
+		t.Fatal("V1 node is missing or empty")
+	}
+	summary := v1.Children[0]
+	if summary.Name != "EvictionSummary" {
+		t.Fatalf("first V1 child = %q, want EvictionSummary at the top", summary.Name)
+	}
+	want := "2 keys evicted (1 contract data, 1 contract code)"
+	if got := summary.String(); got != want {
+		t.Errorf("EvictionSummary = %q, want %q", got, want)
+	}
+
+	evicted := v1.Child("EvictedKeys")
+	if evicted == nil || len(evicted.Children) != 2 {
+		t.Fatalf("EvictedKeys = %v, want two keys", evicted)
+	}
+	addr, err := raw.V1.EvictedKeys[0].ContractData.Contract.String()
+	if err != nil {
+		t.Fatalf("contract address: %v", err)
+	}
+	if !strings.Contains(evicted.Children[0].Note, addr) {
+		t.Errorf("EvictedKeys[0].Note = %q, want contract address %s", evicted.Children[0].Note, addr)
+	}
+}
+
 // TestFormatTtlRemaining exercises FormatTtlRemaining for the common cases.
 func TestFormatTtlRemaining(t *testing.T) {
 	t.Parallel()

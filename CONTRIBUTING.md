@@ -175,6 +175,10 @@ In the PR description, include the linked issue, what changed and why, and
 **evidence it works** — the actual command output, not a claim that you ran it.
 The template will prompt you for these.
 
+PR descriptions, lint output and coverage reports belong in the pull request
+(or CI artefacts), not in the repository tree. Do not commit `pr*.md`,
+`*.out` or `coverage.out`; they are gitignored for exactly this reason.
+
 Please open an issue before starting anything large, so we can agree on the
 approach before you spend the time.
 

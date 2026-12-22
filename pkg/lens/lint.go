@@ -2,6 +2,7 @@ package lens
 
 import (
 	"bytes"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -167,14 +168,34 @@ var lintRules = []LintRule{
 	},
 	{
 		Name:            "fee-below-minimum",
-		Description:     "the fee bid is below base fee times operation count",
+		Description:     "the fee bid is below the minimum inclusion fee (base fee times operation count, plus the Soroban resource fee when present)",
 		Check:           lintFeeSufficiency,
 		CheckWithConfig: lintFeeSufficiencyWithConfig,
 	},
 	{
+		Name:        "resource-fee-exceeds-fee",
+		Description: "the Soroban resource fee is larger than the transaction fee",
+		Check:       lintResourceFeeExceedsFee,
+	},
+	{
 		Name:        "fee-bump-fee-too-low",
-		Description: "the fee-bump fee is below the inner transaction fee",
+		Description: "the fee-bump fee does not cover the inner operation and resource fee requirements under CAP-15",
 		Check:       lintFeeBumpMinimum,
+	},
+	{
+		Name:        "footprint-key-conflict",
+		Description: "a LedgerKey appears in both the read-only and read-write footprint sets",
+		Check:       lintFootprintKeyConflict,
+	},
+	{
+		Name:        "footprint-duplicate-key",
+		Description: "a LedgerKey appears more than once within one footprint set",
+		Check:       lintFootprintDuplicateKey,
+	},
+	{
+		Name:        "footprint-contract-instance-missing",
+		Description: "an invoke_contract target is missing its contract-instance LedgerKey",
+		Check:       lintFootprintContractInstanceMissing,
 	},
 	{
 		Name:        "missing-signatures",
@@ -376,6 +397,36 @@ func envelopeFee(env *xdr.TransactionEnvelope) uint64 {
 	}
 }
 
+// sorobanResourceFee returns the Soroban resource fee from a transaction
+// extension. The bool is false for a classic transaction (Ext.V != 1); it is
+// true for a Soroban transaction even when the resource fee is zero. A
+// negative resource fee is invalid, so it is reported as zero rather than
+// wrapping around to a huge uint64.
+func sorobanResourceFee(ext xdr.TransactionExt) (uint64, bool) {
+	if ext.V != 1 || ext.SorobanData == nil {
+		return 0, false
+	}
+	if ext.SorobanData.ResourceFee < 0 {
+		return 0, true
+	}
+	return uint64(ext.SorobanData.ResourceFee), true
+}
+
+// envelopeResourceFee returns the resource fee of the effective (inner for fee
+// bumps) transaction, and whether that transaction is a Soroban transaction.
+func envelopeResourceFee(env *xdr.TransactionEnvelope) (uint64, bool) {
+	switch envelopeArm(env) {
+	case variantV1:
+		return sorobanResourceFee(env.V1.Tx.Ext)
+	case variantV0:
+		return 0, false
+	case variantFeeBump:
+		return sorobanResourceFee(env.FeeBump.Tx.InnerTx.V1.Tx.Ext)
+	default:
+		return 0, false
+	}
+}
+
 func lintZeroFeeBid(env *xdr.TransactionEnvelope) []LintIssue {
 	if envelopeArm(env) == variantInvalid {
 		return nil
@@ -383,17 +434,27 @@ func lintZeroFeeBid(env *xdr.TransactionEnvelope) []LintIssue {
 	if envelopeFee(env) != 0 {
 		return nil
 	}
+	hint := "Stellar Core rejects zero-fee transactions; set the fee to at least the number of operations times the base fee (100 stroops)"
+	if resourceFee, isSoroban := envelopeResourceFee(env); isSoroban && resourceFee > 0 {
+		hint = fmt.Sprintf(
+			"Stellar Core rejects zero-fee transactions; for Soroban the fee must cover the resource fee (%d stroops) plus the number of operations times the base fee (%d stroops each)",
+			resourceFee, DefaultBaseFee,
+		)
+	}
 	return []LintIssue{{
 		Rule:     "zero-fee-bid",
 		Severity: LintError,
 		Path:     feePath(env),
 		Line:     1,
 		Message:  "the transaction bids a zero fee",
-		Hint:     "Stellar Core rejects zero-fee transactions; set the fee to at least the number of operations times the base fee (100 stroops)",
+		Hint:     hint,
 	}}
 }
 
-// lintFeeSufficiency implements issue #325: fee >= op_count * base fee.
+// lintFeeSufficiency implements issue #325: the inclusion fee must be at
+// least op_count * base fee. For a Soroban transaction the envelope fee is
+// inclusion fee + ResourceFee, so the resource fee is removed before the
+// comparison. Classic transactions are compared on the whole fee as before.
 func lintFeeSufficiency(env *xdr.TransactionEnvelope) []LintIssue {
 	return lintFeeSufficiencyWithBaseFee(env, DefaultBaseFee)
 }
@@ -409,12 +470,38 @@ func lintFeeSufficiencyWithBaseFee(env *xdr.TransactionEnvelope, baseFee uint64)
 	}
 	ops := envelopeOperations(env)
 	fee := envelopeFee(env)
+	resourceFee, isSoroban := envelopeResourceFee(env)
 	if fee == 0 {
 		// The zero-fee rule already reports the strongest form of this
-		// finding, so do not duplicate it here.
+		// finding, so do not duplicate it here. For a Soroban envelope with
+		// a resource fee, resource-fee-exceeds-fee reports the split.
+		return nil
+	}
+	if isSoroban && resourceFee > fee {
+		// Reported as an error by lintResourceFeeExceedsFee.
 		return nil
 	}
 	minFee := uint64(len(ops)) * baseFee
+	if isSoroban {
+		inclusion := fee - resourceFee
+		if inclusion >= minFee {
+			return nil
+		}
+		return []LintIssue{{
+			Rule:     "fee-below-minimum",
+			Severity: LintWarning,
+			Path:     feePath(env),
+			Line:     1,
+			Message: fmt.Sprintf(
+				"fee %d = resource %d + inclusion %d; inclusion must be >= %d",
+				fee, resourceFee, inclusion, minFee,
+			),
+			Hint: fmt.Sprintf(
+				"set the fee to at least %d stroops (resource fee %d plus %d operation(s) times the %d stroop base fee)",
+				resourceFee+minFee, resourceFee, len(ops), baseFee,
+			),
+		}}
+	}
 	if fee >= minFee {
 		return nil
 	}
@@ -431,16 +518,70 @@ func lintFeeSufficiencyWithBaseFee(env *xdr.TransactionEnvelope, baseFee uint64)
 	}}
 }
 
-// lintFeeBumpMinimum verifies that the outer fee bid covers the inner fee.
-// Stellar Core requires the fee-bump fee to be at least the inner fee so the
-// fee source funds the whole transaction.
+// lintResourceFeeExceedsFee reports a Soroban transaction whose resource fee
+// is larger than its fee bid, which implies a negative inclusion fee. Stellar
+// Core rejects such a transaction.
+func lintResourceFeeExceedsFee(env *xdr.TransactionEnvelope) []LintIssue {
+	if envelopeArm(env) == variantInvalid {
+		return nil
+	}
+	resourceFee, isSoroban := envelopeResourceFee(env)
+	if !isSoroban {
+		return nil
+	}
+	fee := envelopeFee(env)
+	if resourceFee <= fee {
+		return nil
+	}
+	inclusion := int64(fee) - int64(resourceFee)
+	return []LintIssue{{
+		Rule:     "resource-fee-exceeds-fee",
+		Severity: LintError,
+		Path:     feePath(env),
+		Line:     1,
+		Message: fmt.Sprintf(
+			"fee %d = resource %d + inclusion %d; the Soroban resource fee exceeds the fee bid",
+			fee, resourceFee, inclusion,
+		),
+		Hint: "raise the fee to at least the resource fee plus the base fee for every operation",
+	}}
+}
+
+// lintFeeBumpMinimum applies the CAP-15 fee-bump minimum: the outer fee source
+// pays for the inner operations plus one fee-bump operation, at no lower
+// inclusion rate than the inner transaction. Soroban resource fee is carried
+// over separately and excluded from the inclusion-rate comparison.
 func lintFeeBumpMinimum(env *xdr.TransactionEnvelope) []LintIssue {
 	if envelopeArm(env) != variantFeeBump {
 		return nil
 	}
 	outer := int64(env.FeeBump.Tx.Fee)
-	inner := uint64(env.FeeBump.Tx.InnerTx.V1.Tx.Fee)
-	if outer >= 0 && uint64(outer) >= inner {
+	innerTx := env.FeeBump.Tx.InnerTx.V1.Tx
+	innerFee := uint64(innerTx.Fee)
+	innerOps := len(innerTx.Operations)
+	resourceFee := uint64(0)
+	if data := sorobanDataFromEnvelope(env); data != nil && data.ResourceFee > 0 {
+		resourceFee = uint64(data.ResourceFee)
+	}
+
+	inclusionFee := uint64(0)
+	if innerFee >= resourceFee {
+		inclusionFee = innerFee - resourceFee
+	}
+	innerRate := uint64(0)
+	if innerOps > 0 {
+		innerRate = ceilDiv(inclusionFee, uint64(innerOps))
+	}
+	bumpOps := uint64(innerOps + 1)
+	rateMinimum := innerRate * bumpOps
+	baseMinimum := bumpOps * DefaultBaseFee
+	requiredInclusion := rateMinimum
+	if baseMinimum > requiredInclusion {
+		requiredInclusion = baseMinimum
+	}
+	required := requiredInclusion + resourceFee
+
+	if outer >= 0 && uint64(outer) >= required {
 		return nil
 	}
 	return []LintIssue{{
@@ -449,11 +590,145 @@ func lintFeeBumpMinimum(env *xdr.TransactionEnvelope) []LintIssue {
 		Path:     "FeeBump.Tx.Fee",
 		Line:     1,
 		Message: fmt.Sprintf(
-			"fee-bump fee bid of %d stroops is below the inner transaction fee of %d stroops",
-			outer, inner,
+			"fee-bump fee bid of %d stroops is below the computed minimum of %d stroops (inner inclusion rate %d stroops/op across %d charged operations, inner resource fee %d stroops)",
+			outer, required, innerRate, bumpOps, resourceFee,
 		),
-		Hint: "raise the fee-bump fee to at least the inner transaction fee so the fee source covers it",
+		Hint: "raise the outer fee to cover max(CAP-15 inclusion minimum, inner inclusion rate) plus the inner Soroban resource fee",
 	}}
+}
+
+func ceilDiv(n, d uint64) uint64 {
+	if d == 0 {
+		return 0
+	}
+	return (n + d - 1) / d
+}
+
+func canonicalLedgerKey(key xdr.LedgerKey) (string, error) {
+	bytes, err := key.MarshalBinary()
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(bytes), nil
+}
+
+func lintFootprintKeyConflict(env *xdr.TransactionEnvelope) []LintIssue {
+	footprint, ok := FootprintFromEnvelope(env)
+	if !ok {
+		return nil
+	}
+	readOnly := make(map[string]struct{}, len(footprint.ReadOnly))
+	for _, key := range footprint.ReadOnly {
+		id, err := canonicalLedgerKey(key)
+		if err == nil {
+			readOnly[id] = struct{}{}
+		}
+	}
+	var issues []LintIssue
+	for _, key := range footprint.ReadWrite {
+		id, err := canonicalLedgerKey(key)
+		if err != nil {
+			continue
+		}
+		if _, conflict := readOnly[id]; conflict {
+			label, _ := ledgerKeySummary(key)
+			if label == "" {
+				label = "LedgerKey " + id
+			}
+			issues = append(issues, LintIssue{
+				Rule:     "footprint-key-conflict",
+				Severity: LintError,
+				Path:     "SorobanTransactionData.Resources.Footprint",
+				Line:     1,
+				Message:  "ledger key appears in both read-only and read-write sets: " + label,
+				Hint:     "remove the key from one of the two footprint sets",
+			})
+		}
+	}
+	return issues
+}
+
+func lintFootprintDuplicateKey(env *xdr.TransactionEnvelope) []LintIssue {
+	footprint, ok := FootprintFromEnvelope(env)
+	if !ok {
+		return nil
+	}
+	var issues []LintIssue
+	check := func(setName string, keys []xdr.LedgerKey) {
+		seen := make(map[string]struct{}, len(keys))
+		for _, key := range keys {
+			id, err := canonicalLedgerKey(key)
+			if err != nil {
+				continue
+			}
+			if _, duplicate := seen[id]; duplicate {
+				label, _ := ledgerKeySummary(key)
+				if label == "" {
+					label = "LedgerKey " + id
+				}
+				issues = append(issues, LintIssue{
+					Rule:     "footprint-duplicate-key",
+					Severity: LintWarning,
+					Path:     "SorobanTransactionData.Resources.Footprint." + setName,
+					Line:     1,
+					Message:  "ledger key appears more than once in " + setName + ": " + label,
+					Hint:     "remove duplicate ledger keys from the footprint",
+				})
+				continue
+			}
+			seen[id] = struct{}{}
+		}
+	}
+	check("ReadOnly", footprint.ReadOnly)
+	check("ReadWrite", footprint.ReadWrite)
+	return issues
+}
+
+func lintFootprintContractInstanceMissing(env *xdr.TransactionEnvelope) []LintIssue {
+	footprint, ok := FootprintFromEnvelope(env)
+	if !ok {
+		return nil
+	}
+	present := make(map[string]struct{}, len(footprint.ReadOnly)+len(footprint.ReadWrite))
+	for _, key := range append(append([]xdr.LedgerKey{}, footprint.ReadOnly...), footprint.ReadWrite...) {
+		id, err := canonicalLedgerKey(key)
+		if err == nil {
+			present[id] = struct{}{}
+		}
+	}
+
+	var issues []LintIssue
+	for i, op := range envelopeOperations(env) {
+		invoke := op.Body.InvokeHostFunctionOp
+		if invoke == nil || invoke.HostFunction.InvokeContract == nil {
+			continue
+		}
+		address := invoke.HostFunction.InvokeContract.ContractAddress
+		instanceKey := xdr.LedgerKey{
+			Type: xdr.LedgerEntryTypeContractData,
+			ContractData: &xdr.LedgerKeyContractData{
+				Contract:   address,
+				Key:        xdr.ScVal{Type: xdr.ScValTypeScvLedgerKeyContractInstance},
+				Durability: xdr.ContractDataDurabilityPersistent,
+			},
+		}
+		id, err := canonicalLedgerKey(instanceKey)
+		if err != nil {
+			continue
+		}
+		if _, ok := present[id]; ok {
+			continue
+		}
+		issues = append(issues, LintIssue{
+			Rule:     "footprint-contract-instance-missing",
+			Severity: LintWarning,
+			Path:     fmt.Sprintf("V1.Tx.Operations[%d].Body.InvokeHostFunctionOp", i),
+			Line:     i + 1,
+			Message:  "invoke_contract targets a contract whose instance key is absent from the Soroban footprint",
+			Hint:     "include the contract instance ledger key in ReadOnly or ReadWrite",
+		})
+	}
+	return issues
 }
 
 // lintMissingSignatures checks both the outer and inner signature sets of a

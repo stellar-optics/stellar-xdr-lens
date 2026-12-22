@@ -2,6 +2,7 @@ package lens
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -33,6 +34,10 @@ type Candidate struct {
 	Type string
 	// Score ranks candidates; higher is more likely. See scoreCandidate.
 	Score int
+	// Priority is the registry priority of the candidate type.
+	Priority int
+	// Nodes is the number of nodes in the decoded tree.
+	Nodes int
 	// Value is the decoded payload for this candidate.
 	Value *Value
 }
@@ -453,12 +458,22 @@ func unmarshalXDR(raw []byte, dest any, typeName string) (err error) {
 // decodeInto attempts to decode raw as the given registry entry. It returns a
 // Value on success.
 func decodeInto(t xdrType, raw []byte) (*Value, error) {
+	return decodeIntoCancel(nil, t, raw)
+}
+
+func decodeIntoCancel(c *canceller, t xdrType, raw []byte) (*Value, error) {
 	dest := t.new()
 	if err := unmarshalXDR(raw, dest, t.name); err != nil {
 		return nil, err
 	}
+	return valueFromDecoded(t, dest)
+}
+
+// valueFromDecoded turns a freshly decoded SDK value into the neutral Value
+// tree used by formatters and the differ.
+func valueFromDecoded(t xdrType, dest any) (*Value, error) {
 	rv := reflect.ValueOf(dest).Elem()
-	node := buildNode("", rv, 0)
+	node := buildNodeCancel(nil, "", rv, 0)
 	if node == nil {
 		return nil, fmt.Errorf("%w: %s produced an empty tree", ErrInvalidXDR, t.name)
 	}
@@ -494,6 +509,29 @@ func (e *noMatchError) Unwrap() []error {
 // Memo and a native Asset, for example, are both the four zero bytes
 // "AAAAAA==". Callers that need certainty should use DecodeAs.
 func Detect(payload string) ([]Candidate, error) {
+	return DetectContext(context.Background(), payload)
+}
+
+// DetectAll decodes payload against every registered XDR type and returns all
+// candidates that succeeded, ranked by confidence score, best first. Each
+// candidate includes its score, registry priority and decoded node count, so
+// callers can explain why detection chose a type or let users pick another.
+//
+// More than one candidate is normal and not a bug: short XDR values are
+// genuinely ambiguous because distinct types can share an encoding. An empty
+// Memo and a native Asset, for example, are both the four zero bytes
+// "AAAAAA==". Callers that need certainty should use DecodeAs.
+func DetectAll(payload string) ([]Candidate, error) {
+	return DetectContext(context.Background(), payload)
+}
+
+// DetectContext is Detect bounded by ctx, which is checked between registry
+// candidates and while trees are built. A single XDR unmarshal is not
+// interruptible, so cap the payload size as well.
+func DetectContext(ctx context.Context, payload string) ([]Candidate, error) {
+	if err := interrupted(ctx, "detect"); err != nil {
+		return nil, err
+	}
 	payload = normalizeInput(payload)
 	if payload == "" {
 		return nil, ErrEmptyInput
@@ -509,7 +547,13 @@ func Detect(payload string) ([]Candidate, error) {
 		if detectExcluded[t.name] {
 			continue
 		}
-		v, decErr := decodeInto(t, raw)
+		if err := interrupted(ctx, "detect"); err != nil {
+			return nil, err
+		}
+		v, decErr := decodeIntoCancel(newCanceller(ctx), t, raw)
+		if err := interrupted(ctx, "detect"); err != nil {
+			return nil, err
+		}
 		if decErr != nil {
 			var diag *DecodeDiagnostic
 			if errors.As(decErr, &diag) && (closest == nil || diag.Offset > closest.Offset) {
@@ -517,10 +561,13 @@ func Detect(payload string) ([]Candidate, error) {
 			}
 			continue
 		}
+		nodes := countNodes(v.Node)
 		out = append(out, Candidate{
-			Type:  t.name,
-			Score: scoreCandidate(t, v, len(raw)),
-			Value: v,
+			Type:     t.name,
+			Score:    scoreCandidate(t, v, len(raw)),
+			Priority: t.priority,
+			Nodes:    nodes,
+			Value:    v,
 		})
 	}
 	if len(out) == 0 {
@@ -536,10 +583,16 @@ func Detect(payload string) ([]Candidate, error) {
 //   - the registry priority dominates, so common types win ties;
 //   - trees with more decoded content score higher, since a type that
 //     explains many bytes is a better fit than one that explains few;
-//   - for exactly 32-byte (256-bit) payloads, an additional disambiguation
-//     pass boosts AccountID when the first scalar looks like a G-address and
-//     boosts Hash when the value renders as 64 lowercase hex characters,
-//     reducing false positives when users paste raw keys or hashes.
+//   - short payloads (8 bytes or less) are ranked by priority alone.
+//
+// There is no 32-byte disambiguation pass. A bare 32-byte payload is an
+// opaque 256-bit value: LedgerKeyTtl (priority 38) is the registered type
+// that decodes it, because its wire form is a single Hash field. Hash,
+// AccountId, SignerKey and ClaimableBalanceId are not separate 32-byte
+// detection targets: AccountId and SignerKey carry a 4-byte union
+// discriminant and are 36 bytes on the wire. Because the bytes cannot
+// distinguish a raw hash from an ed25519 public key, users who need another
+// interpretation supply --type explicitly.
 func scoreCandidate(t xdrType, v *Value, rawLen int) int {
 	score := t.priority * 1000
 	score += countNodes(v.Node)
@@ -548,56 +601,7 @@ func scoreCandidate(t xdrType, v *Value, rawLen int) int {
 	if rawLen <= 8 {
 		score = t.priority * 1000
 	}
-	// 32-byte disambiguation: a G-address first scalar favours AccountID/
-	// SignerKey; a 64-char lowercase hex scalar favours Hash types.
-	if rawLen == 32 {
-		if firstScalar := firstScalarValue(v.Node); firstScalar != "" {
-			switch {
-			case strings.HasPrefix(firstScalar, "G") && len(firstScalar) == 56:
-				// Looks like a Stellar account address.
-				if t.name == "SignerKey" {
-					score += 500
-				}
-			case isLowercaseHex64(firstScalar):
-				// Looks like a raw hash rendered as hex.
-				if t.name == "Hash" {
-					score += 500
-				}
-			}
-		}
-	}
 	return score
-}
-
-// firstScalarValue returns the string representation of the first scalar node
-// in the tree, or "" when there is none.
-func firstScalarValue(n *Node) string {
-	if n == nil {
-		return ""
-	}
-	if n.Kind == KindScalar {
-		return fmt.Sprintf("%v", n.Value)
-	}
-	for _, child := range n.Children {
-		if s := firstScalarValue(child); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-// isLowercaseHex64 reports whether s is exactly 64 lowercase hexadecimal
-// characters, which is the canonical rendering of a 32-byte hash.
-func isLowercaseHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 func countNodes(n *Node) int {
@@ -616,7 +620,12 @@ func countNodes(n *Node) int {
 // Use Detect when the caller needs to know that the input was ambiguous, or
 // DecodeAs when the type is already known.
 func Decode(payload string) (*Value, error) {
-	cands, err := Detect(payload)
+	return DecodeContext(context.Background(), payload)
+}
+
+// DecodeContext is Decode bounded by ctx. See DetectContext.
+func DecodeContext(ctx context.Context, payload string) (*Value, error) {
+	cands, err := DetectContext(ctx, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -626,6 +635,14 @@ func Decode(payload string) (*Value, error) {
 // DecodeAs decodes payload as the named XDR type. The name is matched
 // case-insensitively against TypeNames.
 func DecodeAs(payload, typeName string) (*Value, error) {
+	return DecodeAsContext(context.Background(), payload, typeName)
+}
+
+// DecodeAsContext is DecodeAs bounded by ctx.
+func DecodeAsContext(ctx context.Context, payload, typeName string) (*Value, error) {
+	if err := interrupted(ctx, "decode"); err != nil {
+		return nil, err
+	}
 	payload = normalizeInput(payload)
 	if payload == "" {
 		return nil, ErrEmptyInput
@@ -636,7 +653,10 @@ func DecodeAs(payload, typeName string) (*Value, error) {
 	}
 	for _, t := range registryEntries() {
 		if strings.EqualFold(t.name, typeName) {
-			v, decErr := decodeInto(t, raw)
+			v, decErr := decodeIntoCancel(newCanceller(ctx), t, raw)
+			if err := interrupted(ctx, "decode"); err != nil {
+				return nil, err
+			}
 			if decErr != nil {
 				return nil, decErr
 			}
@@ -652,6 +672,11 @@ type ValidationResult struct {
 	Type string
 	// Bytes is the size of the decoded binary payload.
 	Bytes int
+	// Ambiguous reports that more than one auto-detectable type validated
+	// for the payload. Type is still the highest-priority match, which is
+	// what Decode returns for payloads where the structural score does not
+	// override priority.
+	Ambiguous bool
 }
 
 // Validate checks that payload is syntactically valid XDR without building a
@@ -672,8 +697,9 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 		return nil, err
 	}
 
+	entries := registryEntries()
 	if typeName != "" {
-		for _, t := range registry {
+		for _, t := range entries {
 			if strings.EqualFold(t.name, typeName) {
 				if err := unmarshalXDR(raw, t.new(), t.name); err != nil {
 					return nil, err
@@ -684,8 +710,27 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 		return nil, fmt.Errorf("%w: %q (see `lens types` for the supported list)", ErrUnknownType, typeName)
 	}
 
+	// Auto-detection must apply the same exclusions as Detect, otherwise
+	// Validate can report a type such as TimeBounds that Decode never returns.
+	// Try candidates in priority order (descending) so the first success is
+	// the highest-priority match. Detect adds a structural node count to this
+	// ranking; for large payloads that tie-break can differ only when two
+	// distinct types both decode the same bytes with different tree sizes.
+	eligible := make([]xdrType, 0, len(entries))
+	for _, t := range entries {
+		if detectExcluded[t.name] {
+			continue
+		}
+		eligible = append(eligible, t)
+	}
+	sort.SliceStable(eligible, func(i, j int) bool {
+		return eligible[i].priority > eligible[j].priority
+	})
+
 	var closest *DecodeDiagnostic
-	for _, t := range registry {
+	var best *ValidationResult
+	matches := 0
+	for _, t := range eligible {
 		if err := unmarshalXDR(raw, t.new(), t.name); err != nil {
 			var diag *DecodeDiagnostic
 			if errors.As(err, &diag) && (closest == nil || diag.Offset > closest.Offset) {
@@ -693,7 +738,14 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 			}
 			continue
 		}
-		return &ValidationResult{Type: t.name, Bytes: len(raw)}, nil
+		matches++
+		if best == nil {
+			best = &ValidationResult{Type: t.name, Bytes: len(raw)}
+		}
 	}
-	return nil, &noMatchError{diagnostic: closest}
+	if best == nil {
+		return nil, &noMatchError{diagnostic: closest}
+	}
+	best.Ambiguous = matches > 1
+	return best, nil
 }

@@ -2,6 +2,7 @@ package lens
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -172,6 +173,14 @@ type DiffOptions struct {
 	// differ only in those fields compare equal. The zero value redacts
 	// nothing and preserves the historical behavior. See diff_redact.go.
 	Redaction RedactionPolicy
+	// NormalizeVersions maps compatible transaction versions onto a common
+	// shape before comparison, so a TransactionV0 envelope and the equivalent
+	// TransactionV1 envelope compare equal instead of reporting structural
+	// noise for the V0-to-V1 field renames.
+	NormalizeVersions bool
+
+	// cancel is set by DiffWithOptionsContext.
+	cancel *canceller
 }
 
 // nodeHashCache memoizes SHA-256 digests of Node subtrees. A digest is built
@@ -242,6 +251,29 @@ func Diff(left, right *Value) (*DiffResult, error) {
 // DiffWithOptions structurally compares two values using the supplied options.
 // The default Diff function remains positional for ordered XDR sequences.
 func DiffWithOptions(left, right *Value, options DiffOptions) (*DiffResult, error) {
+	return DiffWithOptionsContext(context.Background(), left, right, options)
+}
+
+// DiffContext is Diff bounded by ctx.
+func DiffContext(ctx context.Context, left, right *Value) (*DiffResult, error) {
+	return DiffWithOptionsContext(ctx, left, right, DiffOptions{})
+}
+
+// DiffWithOptionsContext is DiffWithOptions bounded by ctx, which is checked
+// throughout the walk and inside list alignment.
+func DiffWithOptionsContext(ctx context.Context, left, right *Value, options DiffOptions) (*DiffResult, error) {
+	if err := interrupted(ctx, "diff"); err != nil {
+		return nil, err
+	}
+	options.cancel = newCanceller(ctx)
+	res, err := diffValues(left, right, options)
+	if ctxErr := interrupted(ctx, "diff"); ctxErr != nil {
+		return nil, ctxErr
+	}
+	return res, err
+}
+
+func diffValues(left, right *Value, options DiffOptions) (*DiffResult, error) {
 	if left == nil || right == nil {
 		return nil, fmt.Errorf("%w: diff requires two decoded values", ErrInvalidArgument)
 	}
@@ -285,6 +317,11 @@ func DiffWithOptions(left, right *Value, options DiffOptions) (*DiffResult, erro
 	}
 
 	leftNode, rightNode := left.Node, right.Node
+	if options.NormalizeVersions {
+		if l, r, ok := normalizeVersionPair(left, right); ok {
+			leftNode, rightNode = l, r
+		}
+	}
 	if options.Semantic {
 		var err error
 		leftNode, err = scValNodeForValue(left, true)
@@ -311,8 +348,132 @@ func DiffWithOptions(left, right *Value, options DiffOptions) (*DiffResult, erro
 	return res, nil
 }
 
+// normalizedTx is the common view of a TransactionV0 and a Transaction before
+// their nodes are built for comparison.
+type normalizedTx struct {
+	tx         xdr.Transaction
+	signatures []xdr.DecoratedSignature
+	envelope   bool
+}
+
+// normalizeVersionPair converts two decoded values to canonical node trees
+// when both are compatible transaction versions. V0 transactions are lifted
+// onto TransactionV1 field names: SourceAccountEd25519 becomes the ed25519
+// SourceAccount muxed account and TimeBounds moves under Cond.TimeBounds.
+// ok is false when either side is not a transaction/envelope or the kinds do
+// not match, in which case the caller keeps the original nodes.
+func normalizeVersionPair(left, right *Value) (*Node, *Node, bool) {
+	l, ok := normalizeTransactionValue(left)
+	if !ok {
+		return nil, nil, false
+	}
+	r, ok := normalizeTransactionValue(right)
+	if !ok || l.envelope != r.envelope {
+		return nil, nil, false
+	}
+	var lv, rv any
+	if l.envelope {
+		lv = xdr.TransactionEnvelope{
+			Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+			V1: &xdr.TransactionV1Envelope{
+				Tx:         l.tx,
+				Signatures: l.signatures,
+			},
+		}
+		rv = xdr.TransactionEnvelope{
+			Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+			V1: &xdr.TransactionV1Envelope{
+				Tx:         r.tx,
+				Signatures: r.signatures,
+			},
+		}
+	} else {
+		lv, rv = l.tx, r.tx
+	}
+	return nodeFor("", lv), nodeFor("", rv), true
+}
+
+// normalizeTransactionValue extracts a canonical Transaction from the decoded
+// value. It accepts envelopes and bare transactions in both V0 and V1 forms.
+func normalizeTransactionValue(v *Value) (normalizedTx, bool) {
+	if v == nil || v.Raw == nil {
+		return normalizedTx{}, false
+	}
+	switch raw := v.Raw.(type) {
+	case *xdr.TransactionEnvelope:
+		if raw == nil {
+			return normalizedTx{}, false
+		}
+		switch raw.Type {
+		case xdr.EnvelopeTypeEnvelopeTypeTxV0:
+			if raw.V0 == nil {
+				return normalizedTx{}, false
+			}
+			return normalizedTx{tx: v0ToTransaction(raw.V0.Tx), signatures: raw.V0.Signatures, envelope: true}, true
+		case xdr.EnvelopeTypeEnvelopeTypeTx:
+			if raw.V1 == nil {
+				return normalizedTx{}, false
+			}
+			return normalizedTx{tx: raw.V1.Tx, signatures: raw.V1.Signatures, envelope: true}, true
+		default:
+			return normalizedTx{}, false
+		}
+	case *xdr.TransactionV0Envelope:
+		if raw == nil {
+			return normalizedTx{}, false
+		}
+		return normalizedTx{tx: v0ToTransaction(raw.Tx), signatures: raw.Signatures, envelope: true}, true
+	case *xdr.TransactionV1Envelope:
+		if raw == nil {
+			return normalizedTx{}, false
+		}
+		return normalizedTx{tx: raw.Tx, signatures: raw.Signatures, envelope: true}, true
+	case *xdr.TransactionV0:
+		if raw == nil {
+			return normalizedTx{}, false
+		}
+		return normalizedTx{tx: v0ToTransaction(*raw)}, true
+	case *xdr.Transaction:
+		if raw == nil {
+			return normalizedTx{}, false
+		}
+		return normalizedTx{tx: *raw}, true
+	default:
+		return normalizedTx{}, false
+	}
+}
+
+// v0ToTransaction lifts a V0 transaction onto the V1 struct. V0 has no
+// preconditions beyond a single optional TimeBounds and cannot carry Soroban
+// data, so Cond and Ext map to their empty V1 forms.
+func v0ToTransaction(v0 xdr.TransactionV0) xdr.Transaction {
+	source := v0.SourceAccountEd25519
+	tx := xdr.Transaction{
+		SourceAccount: xdr.MuxedAccount{
+			Type:    xdr.CryptoKeyTypeKeyTypeEd25519,
+			Ed25519: &source,
+		},
+		Fee:        v0.Fee,
+		SeqNum:     v0.SeqNum,
+		Cond:       xdr.Preconditions{Type: xdr.PreconditionTypePrecondNone},
+		Memo:       v0.Memo,
+		Operations: v0.Operations,
+		Ext:        xdr.TransactionExt{V: 0},
+	}
+	if v0.TimeBounds != nil {
+		tx.Cond = xdr.Preconditions{
+			Type:       xdr.PreconditionTypePrecondTime,
+			TimeBounds: v0.TimeBounds,
+		}
+	}
+	return tx
+}
+
 // diffNodesWithOptions walks two subtrees in parallel, appending changes as it goes.
 func diffNodesWithOptions(a, b *Node, path string, out *[]Change, options DiffOptions) {
+	if options.cancel.stopped() {
+		return
+	}
 	// Check if this path is masked - if so, skip comparison entirely.
 	if options.Mask != nil && !options.Mask.Empty() && options.Mask.Matches(path) {
 		return
@@ -1048,10 +1209,16 @@ func diffAlignedLists(left, right []*Node, path string, out *[]Change, options D
 	cache := newNodeHashCache()
 	leftDigests := make([][sha256.Size]byte, len(left))
 	for i := range left {
+		if options.cancel.stopped() {
+			return
+		}
 		leftDigests[i] = cache.hash(left[i])
 	}
 	rightDigests := make([][sha256.Size]byte, len(right))
 	for j := range right {
+		if options.cancel.stopped() {
+			return
+		}
 		rightDigests[j] = cache.hash(right[j])
 	}
 	equal := func(i, j int) bool {
@@ -1064,10 +1231,16 @@ func diffAlignedLists(left, right []*Node, path string, out *[]Change, options D
 	rows, columns := len(left)+1, len(right)+1
 	lcs := make([][]int, rows)
 	for i := range rows {
+		if options.cancel.stopped() {
+			return
+		}
 		lcs[i] = make([]int, columns)
 	}
 	for i := len(left) - 1; i >= 0; i-- {
 		for j := len(right) - 1; j >= 0; j-- {
+			if options.cancel.stopped() {
+				return
+			}
 			if equal(i, j) {
 				lcs[i][j] = 1 + lcs[i+1][j+1]
 			} else if lcs[i+1][j] > lcs[i][j+1] {
@@ -1538,6 +1711,9 @@ func diffOperationLists(a, b *Node, path string, out *[]Change, options DiffOpti
 			continue
 		}
 		for j := 0; j < len(rightOps); j++ {
+			if options.cancel.stopped() {
+				return
+			}
 			if matchedRight[j] {
 				continue
 			}
@@ -1757,6 +1933,9 @@ func diffEventLists(a, b *Node, path string, out *[]Change, options DiffOptions)
 	// Pass 1: exact match on contract ID and full topic signature.
 	for i := range leftEvents {
 		for j := range rightEvents {
+			if options.cancel.stopped() {
+				return
+			}
 			if matchedRight[j] {
 				continue
 			}
@@ -1776,6 +1955,9 @@ func diffEventLists(a, b *Node, path string, out *[]Change, options DiffOptions)
 			continue
 		}
 		for j := range rightEvents {
+			if options.cancel.stopped() {
+				return
+			}
 			if matchedRight[j] {
 				continue
 			}

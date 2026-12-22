@@ -40,6 +40,10 @@ built incorrectly:
   unreachable-operation an operation follows an ACCOUNT_MERGE
   redundant-operation   a path payment converts an asset to itself, or an
                         operation repeats the one before it
+  footprint-key-conflict       a key is in both read-only and read-write sets
+  footprint-duplicate-key      a key is duplicated within a footprint set
+  footprint-contract-instance-missing
+                               an invoke_contract target lacks its instance key
 
 Each finding names the field path, its severity (ERROR or WARN), the affected
 line, and a remediation hint. The exit code is 0 when the envelope is clean and

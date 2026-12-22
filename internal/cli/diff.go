@@ -15,29 +15,31 @@ import (
 
 func newDiffCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Command {
 	var (
-		typeName         string
-		formatName       string
-		asJSON           bool
-		jsonPatch        bool
-		unified          bool
-		sideBySide       bool
-		exitDiff         bool
-		alignLists       bool
-		alignOps         bool
-		semantic         bool
-		unorderedSigners bool
-		statsOnly        bool
-		summaryOnly      bool
-		markdownOnly     bool
-		footprintMode    bool
-		includePaths     []string
-		excludePaths     []string
-		maskPaths        []string
-		redact           []string
-		redactFields     []string
-		context          int
-		sideWidth        int
-		diffThreshold    float64
+		typeName          string
+		formatName        string
+		asJSON            bool
+		jsonPatch         bool
+		unified           bool
+		sideBySide        bool
+		exitDiff          bool
+		alignLists        bool
+		alignOps          bool
+		semantic          bool
+		unorderedSigners  bool
+		statsOnly         bool
+		summaryOnly       bool
+		markdownOnly      bool
+		footprintMode     bool
+		includePaths      []string
+		excludePaths      []string
+		maskPaths         []string
+		redact            []string
+		redactFields      []string
+		context           int
+		sideWidth         int
+		diffThreshold     float64
+		normalizeVersions []string
+		baseXDR           string
 	)
 
 	cmd := &cobra.Command{
@@ -96,6 +98,7 @@ Four output formats render the difference for other tools:
 
 These are mutually exclusive with each other and with --json/--stats/--summary.`,
 		Example: `  lens diff "$XDR_A" "$XDR_B"
+  lens diff --base BASE_XDR LEFT_XDR RIGHT_XDR
   lens diff before.xdr after.xdr
   lens diff --type TransactionEnvelope a.xdr b.xdr
   lens diff --align before.xdr after.xdr
@@ -115,7 +118,7 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
   lens diff --summary before.xdr after.xdr
   lens diff --diff-threshold 5 before.xdr after.xdr
   lens diff --exit-code a.xdr b.xdr   # non-zero when they differ`,
-		Args: cobra.ExactArgs(2),
+		Args: cobra.MaximumNArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if diffThreshold < 0 {
 				return fmt.Errorf("%w: --diff-threshold must be non-negative", lens.ErrInvalidArgument)
@@ -145,6 +148,18 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 			}
 			if err := validateDiffModes(asJSON, statsOnly, summaryOnly, jsonPatch, unified, sideBySide, footprintMode, markdownOnly); err != nil {
 				return err
+			}
+			if baseXDR != "" {
+				if len(args) != 2 {
+					return fmt.Errorf("%w: --base takes LEFT and RIGHT as its two operands", lens.ErrInvalidArgument)
+				}
+				if jsonPatch || unified || sideBySide || statsOnly || summaryOnly || footprintMode {
+					return fmt.Errorf("%w: --base supports only the text and --json output formats", lens.ErrInvalidArgument)
+				}
+				return runThreeWayDiff(stdout, baseXDR, args[0], args[1], typeName, asJSON, g.quiet, exitDiff, stdin)
+			}
+			if len(args) != 2 {
+				return fmt.Errorf("%w: diff needs two values; use --base BASE for a three-way diff", lens.ErrInvalidArgument)
 			}
 			if footprintMode && (len(includePaths) > 0 || len(excludePaths) > 0) {
 				return fmt.Errorf("%w: --include-paths and --exclude-paths do not apply to --footprint",
@@ -191,14 +206,15 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 			}
 
 			result, err := lens.DiffBase64WithOptions(left, right, typeName, lens.DiffOptions{
-				AlignLists:       alignLists,
-				AlignOps:         alignOps,
-				Semantic:         semantic,
-				UnorderedSigners: unorderedSigners,
-				Filter:           filter,
-				Mask:             maskFilter,
-				Threshold:        diffThreshold,
-				Redaction:        redaction,
+				AlignLists:        alignLists,
+				AlignOps:          alignOps,
+				Semantic:          semantic,
+				UnorderedSigners:  unorderedSigners,
+				Filter:            filter,
+				Mask:              maskFilter,
+				Threshold:         diffThreshold,
+				Redaction:         redaction,
+				NormalizeVersions: len(normalizeVersions) > 0,
 			})
 			if err != nil {
 				return err
@@ -362,10 +378,107 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 		"print a table of change counts by top-level field path")
 	cmd.Flags().Float64Var(&diffThreshold, "diff-threshold", 0,
 		"ignore scalar numeric differences below the given delta")
+	cmd.Flags().StringSliceVar(&normalizeVersions, "normalize-versions", nil,
+		"normalize compatible transaction version pairs before diffing (e.g. V0_ENVELOPE,V1_ENVELOPE)")
 	cmd.Flags().BoolVar(&exitDiff, "exit-code", false,
 		"exit with a non-zero status when the values differ")
+	cmd.Flags().StringVar(&baseXDR, "base", "",
+		"common ancestor XDR for a three-way diff: --base BASE LEFT RIGHT")
 
 	return cmd
+}
+
+// runThreeWayDiff compares left and right against a common base and reports
+// each changed path as left-only, right-only, both-same, or conflict.
+func runThreeWayDiff(stdout io.Writer, baseArg, leftArg, rightArg, typeName string, asJSON, quietMode, exitDiff bool, stdin io.Reader) error {
+	basePayload, err := readOperand(baseArg, stdin)
+	if err != nil {
+		return fmt.Errorf("reading base value: %w", err)
+	}
+	leftPayload, err := readOperand(leftArg, stdin)
+	if err != nil {
+		return fmt.Errorf("reading left value: %w", err)
+	}
+	rightPayload, err := readOperand(rightArg, stdin)
+	if err != nil {
+		return fmt.Errorf("reading right value: %w", err)
+	}
+
+	baseValue, err := decodeValue(basePayload, typeName)
+	if err != nil {
+		return fmt.Errorf("decoding base value: %w", err)
+	}
+	leftValue, err := decodeValue(leftPayload, typeName)
+	if err != nil {
+		return fmt.Errorf("decoding left value: %w", err)
+	}
+	rightValue, err := decodeValue(rightPayload, typeName)
+	if err != nil {
+		return fmt.Errorf("decoding right value: %w", err)
+	}
+
+	result, err := lens.DiffThreeWay(baseValue, leftValue, rightValue)
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case quietMode:
+		// Print nothing; the exit code carries the answer.
+	case asJSON:
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			return fmt.Errorf("encoding three-way diff: %w", err)
+		}
+	default:
+		if err := writeThreeWayDiff(stdout, result); err != nil {
+			return err
+		}
+	}
+
+	if (exitDiff || quietMode) && !result.Equal() {
+		return errValuesDiffer
+	}
+	return nil
+}
+
+func writeThreeWayDiff(w io.Writer, result *lens.ThreeWayDiffResult) error {
+	counts := map[lens.ThreeWayKind]int{}
+	var b strings.Builder
+	b.WriteString("Three-way diff (base, left, right):\n")
+	for _, c := range result.Changes {
+		counts[c.Kind]++
+		fmt.Fprintf(&b, "  [%s] %s: base=%s left=%s right=%s\n",
+			c.Kind, c.Path,
+			threeWayDisplay(c.Base, c.BaseNote),
+			threeWayDisplay(c.Left, c.LeftNote),
+			threeWayDisplay(c.Right, c.RightNote))
+	}
+	if len(result.Changes) == 0 {
+		b.WriteString("  (no changes)\n")
+	}
+	fmt.Fprintf(&b, "Summary: %d conflict(s), %d left-only, %d right-only, %d both-same\n",
+		counts[lens.ThreeWayConflict], counts[lens.ThreeWayLeftOnly],
+		counts[lens.ThreeWayRightOnly], counts[lens.ThreeWayBothSame])
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return fmt.Errorf("writing three-way diff: %w", err)
+	}
+	return nil
+}
+
+func threeWayDisplay(v any, note string) string {
+	if v == nil && note == "" {
+		return "(absent)"
+	}
+	if v == nil {
+		return note
+	}
+	s := fmt.Sprintf("%v", v)
+	if note != "" {
+		return s + " (" + note + ")"
+	}
+	return s
 }
 
 // validateDiffModes rejects combinations of output modes that would otherwise

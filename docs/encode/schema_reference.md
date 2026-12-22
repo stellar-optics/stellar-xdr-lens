@@ -98,6 +98,37 @@ Flags:
 
 ---
 
+## Soroban Data (`soroban_data`)
+
+Attach Soroban resources and footprint to a transaction template:
+
+```json
+{
+  "soroban_data": {
+    "resource_fee": 5000,
+    "instructions": 400000,
+    "disk_read_bytes": 1024,
+    "write_bytes": 2048,
+    "read_only": [
+      "AAAAAQAAAADK..."
+    ],
+    "read_write": [
+      {"type": "account", "accountId": "GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ"}
+    ],
+    "archived_entries": [0]
+  }
+}
+```
+
+- `resource_fee` (int64, stroops): refundable resource fee. Required field.
+- `instructions` (uint32): maximum CPU instructions.
+- `disk_read_bytes` / `write_bytes` (uint32): ledger read and write byte limits.
+- `read_only` / `read_write` (array): ledger keys for the footprint. Each entry is either base64-encoded `LedgerKey` XDR or the structured JSON form accepted by `lens encode --type LedgerKey`.
+- `archived_entries` (array of uint32): indexes of archived keys in the read-write footprint. When present, `SorobanTransactionDataExt` is set to V1.
+- With `--strict`, unknown keys under `soroban_data` are rejected with a field-path error, so typos such as `readonly` are reported instead of being silently ignored.
+
+---
+
 ## Operation Schemas
 
 ### 1. `payment`

@@ -1,9 +1,12 @@
 package lens_test
 
 import (
+	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -627,6 +630,81 @@ func TestValidate(t *testing.T) {
 			t.Errorf("error = %v, want ErrEmptyInput", err)
 		}
 	})
+
+	t.Run("ambiguous payload is ranked like decode", func(t *testing.T) {
+		t.Parallel()
+
+		decoded, err := lens.Decode("AAAAAA==")
+		if err != nil {
+			t.Fatalf("Decode() error = %v", err)
+		}
+		got, err := lens.Validate("AAAAAA==", "")
+		if err != nil {
+			t.Fatalf("Validate() error = %v", err)
+		}
+		if got.Type != decoded.Type {
+			t.Errorf("Validate() type = %q, Decode() type = %q", got.Type, decoded.Type)
+		}
+		if !got.Ambiguous {
+			t.Error("Validate() Ambiguous = false, want true for a payload with multiple matches")
+		}
+	})
+}
+
+// TestValidateAgreesWithDecodeOnCorpus guards that the fast validation path
+// reports the same detected type as full decoding for every fixture.
+func TestValidateAgreesWithDecodeOnCorpus(t *testing.T) {
+	t.Parallel()
+
+	entries, err := os.ReadDir(fixtureDir)
+	if err != nil {
+		t.Fatalf("reading fixture directory: %v", err)
+	}
+	count := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".txt") {
+			continue
+		}
+		name := entry.Name()
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			raw, err := os.ReadFile(filepath.Join(fixtureDir, name))
+			if err != nil {
+				t.Fatalf("reading fixture: %v", err)
+			}
+			payload := strings.TrimSpace(string(raw))
+			decoded, err := lens.Decode(payload)
+			if err != nil {
+				t.Fatalf("Decode() error = %v", err)
+			}
+			validated, err := lens.Validate(payload, "")
+			if err != nil {
+				t.Fatalf("Validate() error = %v", err)
+			}
+			if validated.Type != decoded.Type {
+				t.Errorf("Validate() type = %q, Decode() type = %q", validated.Type, decoded.Type)
+			}
+			if _, excluded := detectExcludedForTest(validated.Type); excluded {
+				t.Errorf("Validate() returned detection-excluded type %q", validated.Type)
+			}
+		})
+		count++
+	}
+	if count == 0 {
+		t.Fatal("no fixtures found")
+	}
+}
+
+// detectExcludedForTest mirrors the package's auto-detection exclusion list for
+// the public property test.
+func detectExcludedForTest(name string) (struct{}, bool) {
+	switch name {
+	case "ScpBallot", "ScpNomination", "TimeBounds", "LedgerBounds":
+		return struct{}{}, true
+	default:
+		return struct{}{}, false
+	}
 }
 
 // BenchmarkDecode and BenchmarkValidate quantify the fast path used by
@@ -691,4 +769,45 @@ func TestOperationResultTrIsInTypeNames(t *testing.T) {
 		}
 	}
 	t.Error("TypeNames() does not include OperationResultTr")
+}
+
+// TestDetectRaw32BytePayloads pins the documented detection rule for bare
+// 32-byte values: a random hash and a raw ed25519 public key are opaque
+// 32-byte strings with no wire-level discriminating field, so both detect as
+// LedgerKeyTtl, the registered type whose wire form is a single Hash field.
+// AccountId and SignerKey carry a 4-byte union discriminant and are 36 bytes,
+// so use --type to decode those explicitly.
+func TestDetectRaw32BytePayloads(t *testing.T) {
+	t.Parallel()
+
+	seed := make([]byte, ed25519.SeedSize)
+	copy(seed, "stellar-xdr-lens-seed")
+	publicKey := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+	cases := []struct {
+		name string
+		raw  [32]byte
+	}{
+		{"random hash", [32]byte{0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc}},
+		{"ed25519 public key", [32]byte(publicKey)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			payload := base64.StdEncoding.EncodeToString(tc.raw[:])
+			cands, err := lens.Detect(payload)
+			if err != nil {
+				t.Fatalf("Detect() error = %v", err)
+			}
+			if len(cands) == 0 || cands[0].Type != "LedgerKeyTtl" {
+				t.Fatalf("top candidate = %+v, want LedgerKeyTtl", cands)
+			}
+			v, err := lens.DecodeAs(payload, "LedgerKeyTtl")
+			if err != nil {
+				t.Fatalf("DecodeAs(LedgerKeyTtl) error = %v", err)
+			}
+			if v.Type != "LedgerKeyTtl" {
+				t.Errorf("Type = %q, want LedgerKeyTtl", v.Type)
+			}
+		})
+	}
 }

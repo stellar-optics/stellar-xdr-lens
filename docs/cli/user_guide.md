@@ -14,8 +14,11 @@ This guide provides an end-to-end walkthrough of every command, practical Unix p
   - [`lens diff`](#lens-diff)
   - [`lens meta-diff`](#lens-meta-diff)
   - [`lens explain`](#lens-explain)
+  - [`lens inspect`](#lens-inspect)
+  - [`lens hash`](#lens-hash)
   - [`lens explore` (TUI)](#lens-explore-tui)
   - [`lens types`](#lens-types)
+  - [`lens lint`](#lens-lint)
   - [Secondary Subcommands](#secondary-subcommands)
     - [`lens encode`](#lens-encode)
     - [`lens asset`](#lens-asset)
@@ -198,6 +201,32 @@ $ lens meta-diff --json meta.xdr | jq '.changes[] | select(.asset == "native")'
 
 ---
 
+### `lens inspect`
+
+Print one line of metrics per record of a payload or stream (newline-separated base64 or framed binary): index, type, bytes, transaction, operation and failed counts, fee charged and Soroban instructions.
+
+```bash
+$ lens inspect --file testdata/ledger_close_meta_batch.txt
+$ lens inspect --json --total --file records.xdr | jq .
+```
+
+`--type` forces the record type, `--json` emits NDJSON, and `--total` appends an aggregate line (its `index` is the record count).
+
+---
+
+### `lens hash`
+
+Compute a transaction hash or ledger header hash offline.
+
+```bash
+$ lens hash --file testdata/tx_success.env.txt --network testnet
+$ lens hash --file testdata/ledger_header_history.txt --json
+```
+
+Transactions require `--network` (`mainnet`, `testnet`, `futurenet` or a passphrase). For fee bumps `--json` also reports `innerHash`.
+
+---
+
 ### `lens explain`
 
 Explains transactions, result codes, and execution failures in plain, actionable English.
@@ -295,6 +324,27 @@ LedgerCloseMeta               Ledger           64
 LedgerEntry                   State            36
 ScVal                         Soroban          4
 ```
+
+---
+
+### `lens lint`
+
+Runs offline transaction-envelope checks for invalid fees, signatures, bounds,
+operation ordering, and Soroban footprint mistakes.
+
+The footprint rules are:
+
+- `footprint-key-conflict` (ERROR): a canonical ledger key appears in both read-only and read-write sets.
+- `footprint-duplicate-key` (WARN): a canonical ledger key is repeated within one set.
+- `footprint-contract-instance-missing` (WARN): an `invoke_contract` target is missing its contract-instance key.
+
+```console
+$ lens lint "$ENVELOPE"
+$ cat tx.env | lens lint -
+$ lens lint --quiet "$ENVELOPE"
+```
+
+Exit code `0` means no findings, while `2` means findings were reported.
 
 ---
 

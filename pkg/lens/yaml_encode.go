@@ -68,6 +68,23 @@ func JSONToYAML(jsonData []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// NodeJSONScalar returns the machine-readable JSON form of a scalar node.
+//
+// Most scalars use their Value unchanged. A binary account data value is the
+// exception: the tree renders its bytes as bare hex, while the encoder treats
+// an unprefixed string as UTF-8 text. Machine-readable output therefore adds
+// the explicit "0x" hex prefix, so that `lens decode --json | lens encode`
+// keeps the original bytes instead of encoding the hex digits as text.
+func NodeJSONScalar(n *Node) any {
+	if n == nil {
+		return nil
+	}
+	if value, ok := n.Value.(string); ok && n.TypeName == "DataValue" && strings.HasPrefix(n.Note, "binary") {
+		return dataValueHexPrefix + value
+	}
+	return n.Value
+}
+
 // NodeToGeneric converts a Node tree into generic Go maps, slices, and scalars.
 func NodeToGeneric(n *Node, annotate bool) any {
 	if n == nil {
@@ -89,13 +106,14 @@ func NodeToGeneric(n *Node, annotate bool) any {
 		return out
 
 	case KindScalar, KindBytes:
+		value := NodeJSONScalar(n)
 		if annotate && n.Note != "" {
 			return map[string]any{
-				"value":   n.Value,
+				"value":   value,
 				"display": n.Note,
 			}
 		}
-		return n.Value
+		return value
 
 	default:
 		return nil

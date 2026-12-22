@@ -147,10 +147,151 @@ func TestLintFeeSufficiency(t *testing.T) {
 	}
 }
 
+// lintSorobanEnvelope builds a signed v1 Soroban envelope with the supplied
+// fee, resource fee and operation count.
+func lintSorobanEnvelope(fee uint32, resourceFee int64, ops []xdr.Operation) *xdr.TransactionEnvelope {
+	env := lintEnvelope(fee, ops, xdr.Preconditions{})
+	env.V1.Tx.Ext = xdr.TransactionExt{
+		V: 1,
+		SorobanData: &xdr.SorobanTransactionData{
+			ResourceFee: xdr.Int64(resourceFee),
+		},
+	}
+	return env
+}
+
+func TestLintSorobanFeeSplit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("resource fee equal to fee leaves zero inclusion", func(t *testing.T) {
+		t.Parallel()
+		env := lintSorobanEnvelope(120000, 120000, []xdr.Operation{lintBumpOp()})
+		issues := lens.LintEnvelope(env)
+		issue := findLintIssue(issues, "fee-below-minimum")
+		if issue == nil {
+			t.Fatalf("missing fee-below-minimum; issues were %v", issues)
+		}
+		if issue.Severity != lens.LintWarning {
+			t.Errorf("severity = %q, want WARN", issue.Severity)
+		}
+		want := "fee 120000 = resource 120000 + inclusion 0; inclusion must be >= 100"
+		if issue.Message != want {
+			t.Errorf("message = %q, want %q", issue.Message, want)
+		}
+		if issue.Hint == "" {
+			t.Error("finding has no remediation hint")
+		}
+	})
+
+	t.Run("inclusion below minimum names both components", func(t *testing.T) {
+		t.Parallel()
+		env := lintSorobanEnvelope(120000, 119950, []xdr.Operation{lintBumpOp()})
+		issues := lens.LintEnvelope(env)
+		issue := findLintIssue(issues, "fee-below-minimum")
+		if issue == nil {
+			t.Fatalf("missing fee-below-minimum; issues were %v", issues)
+		}
+		want := "fee 120000 = resource 119950 + inclusion 50; inclusion must be >= 100"
+		if issue.Message != want {
+			t.Errorf("message = %q, want %q", issue.Message, want)
+		}
+	})
+
+	t.Run("resource fee larger than fee is an error", func(t *testing.T) {
+		t.Parallel()
+		env := lintSorobanEnvelope(100000, 120000, []xdr.Operation{lintBumpOp()})
+		issues := lens.LintEnvelope(env)
+		issue := findLintIssue(issues, "resource-fee-exceeds-fee")
+		if issue == nil {
+			t.Fatalf("missing resource-fee-exceeds-fee; issues were %v", issues)
+		}
+		if issue.Severity != lens.LintError {
+			t.Errorf("severity = %q, want ERROR", issue.Severity)
+		}
+		if findLintIssue(issues, "fee-below-minimum") != nil {
+			t.Errorf("negative inclusion should not also report fee-below-minimum: %v", issues)
+		}
+	})
+
+	t.Run("correctly funded Soroban envelope is clean", func(t *testing.T) {
+		t.Parallel()
+		env := lintSorobanEnvelope(120000, 119950, []xdr.Operation{lintBumpOp()})
+		env.V1.Tx.Fee = xdr.Uint32(120050)
+		issues := lens.LintEnvelope(env)
+		if issue := findLintIssue(issues, "fee-below-minimum"); issue != nil {
+			t.Errorf("funded Soroban envelope was flagged: %v", *issue)
+		}
+		if issue := findLintIssue(issues, "resource-fee-exceeds-fee"); issue != nil {
+			t.Errorf("funded Soroban envelope was flagged: %v", *issue)
+		}
+		if len(issues) != 0 {
+			t.Errorf("funded Soroban envelope produced %d issue(s): %v", len(issues), issues)
+		}
+	})
+
+	t.Run("fee-bump inner Soroban transaction uses the same split", func(t *testing.T) {
+		t.Parallel()
+		env := lintFeeBumpEnvelope(120000, 120000, []xdr.Operation{lintBumpOp()})
+		env.FeeBump.Tx.InnerTx.V1.Tx.Ext = xdr.TransactionExt{
+			V: 1,
+			SorobanData: &xdr.SorobanTransactionData{
+				ResourceFee: xdr.Int64(119950),
+			},
+		}
+		issues := lens.LintEnvelope(env)
+		issue := findLintIssue(issues, "fee-below-minimum")
+		if issue == nil {
+			t.Fatalf("missing fee-below-minimum for fee-bump inner transaction; issues were %v", issues)
+		}
+		if !strings.Contains(issue.Message, "resource 119950 + inclusion 50") {
+			t.Errorf("message = %q, want the resource/inclusion split", issue.Message)
+		}
+		if !strings.Contains(issue.Path, "InnerTx") {
+			t.Errorf("path = %q, want the inner transaction fee", issue.Path)
+		}
+	})
+
+	t.Run("fixture correctly funded Soroban envelope has no fee finding", func(t *testing.T) {
+		t.Parallel()
+		value, err := lens.DecodeAs(loadFixture(t, "tx_soroban.env"), "TransactionEnvelope")
+		if err != nil {
+			t.Fatalf("DecodeAs() error = %v", err)
+		}
+		env, ok := value.Raw.(*xdr.TransactionEnvelope)
+		if !ok {
+			t.Fatalf("Raw is %T, want *xdr.TransactionEnvelope", value.Raw)
+		}
+		issues := lens.LintEnvelope(env)
+		if issue := findLintIssue(issues, "fee-below-minimum"); issue != nil {
+			t.Errorf("fixture produced fee-below-minimum: %v", *issue)
+		}
+		if issue := findLintIssue(issues, "resource-fee-exceeds-fee"); issue != nil {
+			t.Errorf("fixture produced resource-fee-exceeds-fee: %v", *issue)
+		}
+	})
+}
+
+func TestLintZeroFeeBidSorobanHint(t *testing.T) {
+	t.Parallel()
+
+	env := lintSorobanEnvelope(0, 5000, []xdr.Operation{lintBumpOp()})
+	issues := lens.LintEnvelope(env)
+	zero := findLintIssue(issues, "zero-fee-bid")
+	if zero == nil {
+		t.Fatalf("missing zero-fee-bid; issues were %v", issues)
+	}
+	if !strings.Contains(zero.Hint, "5000") {
+		t.Errorf("zero-fee hint = %q, want it to mention the Soroban resource fee", zero.Hint)
+	}
+	if exceed := findLintIssue(issues, "resource-fee-exceeds-fee"); exceed == nil || exceed.Severity != lens.LintError {
+		t.Errorf("resource fee above a zero fee must be an error: %v", issues)
+	}
+}
+
 func TestLintFeeBumpMinimum(t *testing.T) {
 	t.Parallel()
 
-	underpaid := lens.LintEnvelope(lintFeeBumpEnvelope(400, 500, []xdr.Operation{lintBumpOp()}))
+	underpaid := lens.LintEnvelope(lintFeeBumpEnvelope(500, 500, []xdr.Operation{lintBumpOp()}))
 	issue := findLintIssue(underpaid, "fee-bump-fee-too-low")
 	if issue == nil {
 		t.Fatalf("missing fee-bump-fee-too-low; issues were %v", underpaid)
@@ -159,7 +300,7 @@ func TestLintFeeBumpMinimum(t *testing.T) {
 		t.Errorf("severity = %q, want ERROR", issue.Severity)
 	}
 
-	covered := lens.LintEnvelope(lintFeeBumpEnvelope(500, 500, []xdr.Operation{lintBumpOp()}))
+	covered := lens.LintEnvelope(lintFeeBumpEnvelope(1000, 500, []xdr.Operation{lintBumpOp()}))
 	if issue := findLintIssue(covered, "fee-bump-fee-too-low"); issue != nil {
 		t.Errorf("a covered fee bump was flagged: %v", *issue)
 	}

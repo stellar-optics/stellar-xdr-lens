@@ -1608,9 +1608,27 @@ func describeHostFunction(o xdr.InvokeHostFunctionOp) string {
 		fn := string(inv.FunctionName)
 		return fmt.Sprintf("call %s on contract %s with %d argument(s)", fn, contract, len(inv.Args))
 
-	case xdr.HostFunctionTypeHostFunctionTypeCreateContract,
-		xdr.HostFunctionTypeHostFunctionTypeCreateContractV2:
-		return "create a contract instance"
+	case xdr.HostFunctionTypeHostFunctionTypeCreateContract:
+		args := o.HostFunction.CreateContract
+		if args == nil {
+			break
+		}
+		return "create a contract instance (" + formatContractIdPreimage(args.ContractIdPreimage) + ")"
+
+	case xdr.HostFunctionTypeHostFunctionTypeCreateContractV2:
+		args := o.HostFunction.CreateContractV2
+		if args == nil {
+			break
+		}
+		rendered := make([]string, 0, len(args.ConstructorArgs))
+		for _, arg := range args.ConstructorArgs {
+			rendered = append(rendered, FormatScValShort(arg))
+		}
+		if len(rendered) == 0 {
+			return "create a contract instance (" + formatContractIdPreimage(args.ContractIdPreimage) + ") with no constructor arguments"
+		}
+		return fmt.Sprintf("create a contract instance (%s) with %d constructor argument(s): %s",
+			formatContractIdPreimage(args.ContractIdPreimage), len(rendered), strings.Join(rendered, ", "))
 
 	case xdr.HostFunctionTypeHostFunctionTypeUploadContractWasm:
 		wasm, ok := o.HostFunction.GetWasm()
