@@ -58,7 +58,7 @@ $ lens decode [base64-payload] [flags]
 | `--json` | | Emit stable, machine-readable JSON representation. |
 | `--compact` | | Emit single-line compact JSON (with `--json`). |
 | `--yaml` | | Emit formatted YAML. |
-| `--format` | | Format name: `tree`, `json`, `summary`, `txrep`, `csv`, `html`, `mermaid`, `junit`, `latex`, `dot`. |
+| `--format` | | Format name: `tree`, `json`, `yaml`, `summary`, `txrep`, `csv`, `html`, `markdown`, `mermaid`, `junit`, `latex`, `sarif`, `dot`. |
 | `--type` | `-t` | Explicit XDR type (skips type guessing). See `lens types`. |
 | `--depth` | | Limit tree recursion depth (0 = unlimited). |
 | `--show-types` | | Annotate each node with its concrete XDR type. |
@@ -135,7 +135,7 @@ Operands can be base64 strings, file paths, or `-` for `stdin`.
 
 | Flag | Description |
 |---|---|
-| `--format` | Output format: `text`, `json`, `json-patch`, `unified`, `side-by-side`, `stats`, `summary`. |
+| `--format` | Output format: `text`, `json`, `json-patch` (`patch`), `unified`, `side-by-side`, `stats`, `summary`, `summary-detail`, `markdown` (`md`). |
 | `--unified` | Unified diff format (like `diff -u`). |
 | `--side-by-side`| Two-column terminal diff. |
 | `--stats` | Numeric breakdown of changes (additions, deletions, modifications). |
@@ -247,8 +247,10 @@ $ lens explain <envelope> [flags]
 | `--reference-time` | Reference timestamp (RFC 3339 or Unix seconds) for expiration verification. |
 | `--fail-on-error` | Exit with code 2 if the transaction failed. |
 | `--markdown` | Emit GitHub-flavored Markdown tables. |
+| `--format` | Output format: `text`, `summary`, `json`, `markdown` (`md`), `sarif`, `html`, `csv`. |
 | `--format sarif` | Emit SARIF 2.1.0 for GitHub Code Scanning or GitLab Security. |
-| `--json` | Emit diagnostic report as structured JSON. |
+| `--json` | Deprecated alias for `--format json`. |
+| `--markdown` | Deprecated alias for `--format markdown`. |
 | `--verbose`, `-v` | Include protocol constants alongside explanations. |
 | `--network` | Stellar Expert network for clickable address links: `public` (default) or `testnet`; empty disables links. |
 
@@ -525,3 +527,22 @@ xdr-scval() {
   lens decode --type ScVal "$1"
 }
 ```
+
+---
+
+## Machine-readable JSON and schemas
+
+Every top-level JSON object emitted by `lens` includes `"schemaVersion": 1`.
+Additive changes keep the version; breaking changes bump it. Use the schemas
+below to validate scripts and indexers:
+
+- [decode document](../schema/decode.schema.json) (`lens decode --json`)
+- [explain summary](../schema/explain.schema.json) (`lens explain --json`)
+- [diff result](../schema/diff.schema.json) (`lens diff --json`)
+- [meta-diff result](../schema/meta-diff.schema.json) (`lens meta-diff --json`)
+
+All schemas target JSON Schema draft 2020-12. `decode --json`, `explain --json`,
+`diff --json` and `meta-diff --json` are validated against these schemas across
+the `testdata/` fixture corpus in CI. `lint --json` emits
+`{"schemaVersion":1,"issues":[...]}` and `types --json` emits
+`{"schemaVersion":1,"types":[...]}`.

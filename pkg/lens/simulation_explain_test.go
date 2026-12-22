@@ -216,7 +216,7 @@ func TestSimulationResponseRealRPCJSON(t *testing.T) {
 		},
 		ResourceFee: 999,
 	}
-	payload := lens.TestMarshalBase64(data)
+	payload := lens.MarshalBase64ForTest(data)
 	body := `{
 		"error": "",
 		"minResourceFee": "511771",

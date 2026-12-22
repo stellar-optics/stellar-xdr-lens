@@ -13,30 +13,30 @@ import (
 // Sentinel errors for canonical XDR validation.
 var (
 	ErrNonCanonical        = errors.New("non-canonical XDR serialization")
-	ErrMisalignedXDR       = fmt.Errorf("%w: byte length is not a multiple of 4", ErrNonCanonical)
+	errMisalignedXDR       = fmt.Errorf("%w: byte length is not a multiple of 4", ErrNonCanonical)
 	ErrNonCanonicalPadding = fmt.Errorf("%w: trailing padding bytes are non-zero", ErrNonCanonical)
 	ErrTrailingGarbage     = fmt.Errorf("%w: trailing unconsumed bytes detected", ErrNonCanonical)
-	ErrInvalidXDRLength    = fmt.Errorf("%w: payload exceeds available buffer", ErrNonCanonical)
-	ErrNonCanonicalBool    = fmt.Errorf("%w: boolean integer must be strictly 0 or 1", ErrNonCanonical)
+	errInvalidXDRLength    = fmt.Errorf("%w: payload exceeds available buffer", ErrNonCanonical)
+	errNonCanonicalBool    = fmt.Errorf("%w: boolean integer must be strictly 0 or 1", ErrNonCanonical)
 )
 
 // CanonicalValidationError gives precise offset and diagnostic context for non-canonical bytes.
-type CanonicalValidationError struct {
+type canonicalValidationError struct {
 	Offset   int
 	Expected byte
 	Actual   byte
 	Reason   string
 }
 
-func (e *CanonicalValidationError) Error() string {
+func (e *canonicalValidationError) Error() string {
 	return fmt.Sprintf("%s at byte offset %d (expected 0x%02x, got 0x%02x)", e.Reason, e.Offset, e.Expected, e.Actual)
 }
 
-func (e *CanonicalValidationError) Unwrap() error {
+func (e *canonicalValidationError) Unwrap() error {
 	return ErrNonCanonicalPadding
 }
 
-func (e *CanonicalValidationError) Is(target error) bool {
+func (e *canonicalValidationError) Is(target error) bool {
 	return errors.Is(target, ErrNonCanonical) || errors.Is(target, ErrNonCanonicalPadding)
 }
 
@@ -50,13 +50,13 @@ func ValidateCanonicalXDR(data []byte) error {
 	}
 
 	if len(data)%4 != 0 {
-		return fmt.Errorf("%w: got %d bytes", ErrMisalignedXDR, len(data))
+		return fmt.Errorf("%w: got %d bytes", errMisalignedXDR, len(data))
 	}
 
 	b64 := base64.StdEncoding.EncodeToString(data)
 	cands, err := Detect(b64)
 	if err == nil && len(cands) > 0 {
-		return CheckCanonicalEncoding(data, cands[0].Value.Raw)
+		return checkCanonicalEncoding(data, cands[0].Value.Raw)
 	}
 
 	// If type is not recognized in registry, check standalone opaque/string pattern
@@ -71,7 +71,7 @@ func ValidateCanonicalXDR(data []byte) error {
 			padStart := 4 + valLen
 			for p := 0; p < padLen; p++ {
 				if data[padStart+p] != 0x00 {
-					return &CanonicalValidationError{
+					return &canonicalValidationError{
 						Offset:   padStart + p,
 						Expected: 0x00,
 						Actual:   data[padStart+p],
@@ -86,24 +86,24 @@ func ValidateCanonicalXDR(data []byte) error {
 }
 
 // IsCanonicalXDR reports whether data passes canonical XDR validation.
-func IsCanonicalXDR(data []byte) bool {
+func isCanonicalXDR(data []byte) bool {
 	return ValidateCanonicalXDR(data) == nil
 }
 
 // CanonicalizeXDR takes an XDR byte stream and cleans any non-canonical padding bytes,
 // replacing non-zero padding with 0x00 without altering actual data payloads.
-func CanonicalizeXDR(data []byte) ([]byte, error) {
+func canonicalizeXDR(data []byte) ([]byte, error) {
 	if len(data) == 0 {
 		return []byte{}, nil
 	}
 	if len(data)%4 != 0 {
-		return nil, fmt.Errorf("%w: got %d bytes", ErrMisalignedXDR, len(data))
+		return nil, fmt.Errorf("%w: got %d bytes", errMisalignedXDR, len(data))
 	}
 
 	b64 := base64.StdEncoding.EncodeToString(data)
 	cands, err := Detect(b64)
 	if err == nil && len(cands) > 0 {
-		return CanonicalEncode(cands[0].Value.Raw)
+		return canonicalEncode(cands[0].Value.Raw)
 	}
 
 	clean := make([]byte, len(data))
@@ -129,7 +129,7 @@ func CanonicalizeXDR(data []byte) ([]byte, error) {
 
 // CanonicalEncode marshals any XDR data structure into canonical binary XDR.
 // It verifies that the resulting encoding is 4-byte aligned and contains zero padding leaks.
-func CanonicalEncode(val any) ([]byte, error) {
+func canonicalEncode(val any) ([]byte, error) {
 	if val == nil {
 		return nil, fmt.Errorf("%w: cannot encode nil value", ErrNonCanonical)
 	}
@@ -141,15 +141,15 @@ func CanonicalEncode(val any) ([]byte, error) {
 
 	b := buf.Bytes()
 	if len(b)%4 != 0 {
-		return nil, fmt.Errorf("%w: encoded length is %d", ErrMisalignedXDR, len(b))
+		return nil, fmt.Errorf("%w: encoded length is %d", errMisalignedXDR, len(b))
 	}
 
 	return b, nil
 }
 
 // CanonicalEncodeBase64 marshals an XDR value to standard base64 using canonical serialization.
-func CanonicalEncodeBase64(val any) (string, error) {
-	b, err := CanonicalEncode(val)
+func canonicalEncodeBase64(val any) (string, error) {
+	b, err := canonicalEncode(val)
 	if err != nil {
 		return "", err
 	}
@@ -158,12 +158,12 @@ func CanonicalEncodeBase64(val any) (string, error) {
 
 // CheckCanonicalEncoding verifies that an existing XDR byte slice matches the canonical
 // re-encoding of its decoded structure, detecting any hidden or non-canonical variations.
-func CheckCanonicalEncoding(raw []byte, val any) error {
+func checkCanonicalEncoding(raw []byte, val any) error {
 	if len(raw)%4 != 0 {
-		return fmt.Errorf("%w: got %d bytes", ErrMisalignedXDR, len(raw))
+		return fmt.Errorf("%w: got %d bytes", errMisalignedXDR, len(raw))
 	}
 
-	reencoded, err := CanonicalEncode(val)
+	reencoded, err := canonicalEncode(val)
 	if err != nil {
 		return err
 	}
@@ -178,7 +178,7 @@ func CheckCanonicalEncoding(raw []byte, val any) error {
 	for i := 0; i < len(raw); i++ {
 		if raw[i] != reencoded[i] {
 			if reencoded[i] == 0x00 {
-				return &CanonicalValidationError{
+				return &canonicalValidationError{
 					Offset:   i,
 					Expected: 0x00,
 					Actual:   raw[i],
@@ -195,7 +195,7 @@ func CheckCanonicalEncoding(raw []byte, val any) error {
 // ValidateTypeCanonicalXDR decodes raw XDR as the specified registered type and verifies its canonical encoding.
 func ValidateTypeCanonicalXDR(raw []byte, typeName string) error {
 	if len(raw)%4 != 0 {
-		return fmt.Errorf("%w: got %d bytes", ErrMisalignedXDR, len(raw))
+		return fmt.Errorf("%w: got %d bytes", errMisalignedXDR, len(raw))
 	}
 
 	b64 := base64.StdEncoding.EncodeToString(raw)
@@ -207,5 +207,5 @@ func ValidateTypeCanonicalXDR(raw []byte, typeName string) error {
 		return err
 	}
 
-	return CheckCanonicalEncoding(raw, val.Raw)
+	return checkCanonicalEncoding(raw, val.Raw)
 }

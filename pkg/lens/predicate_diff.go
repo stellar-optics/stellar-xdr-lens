@@ -8,7 +8,7 @@ import (
 )
 
 // PredicateChange describes one semantic difference found by DiffClaimPredicate.
-type PredicateChange struct {
+type predicateChange struct {
 	// Path locates the change within the predicate tree, e.g. "AND[0]" or "NOT.inner".
 	Path string
 	// Description is a human-readable summary of the change.
@@ -25,8 +25,8 @@ type PredicateChange struct {
 //
 // Unlike a node-level diff, this walks the XDR values directly so that changes
 // to time bounds produce deltas like "+3600s" rather than raw integer differences.
-func DiffClaimPredicate(left, right xdr.ClaimPredicate) []PredicateChange {
-	var changes []PredicateChange
+func diffClaimPredicate(left, right xdr.ClaimPredicate) []predicateChange {
+	var changes []predicateChange
 	diffPredicateAt(left, right, "", &changes)
 	return changes
 }
@@ -35,8 +35,8 @@ func DiffClaimPredicate(left, right xdr.ClaimPredicate) []PredicateChange {
 // semantic differences between two predicates, suitable for embedding in a
 // claimable-balance diff report. Returns an empty string when the predicates
 // are identical.
-func SummarizePredicateDiff(left, right xdr.ClaimPredicate) string {
-	changes := DiffClaimPredicate(left, right)
+func summarizePredicateDiff(left, right xdr.ClaimPredicate) string {
+	changes := diffClaimPredicate(left, right)
 	if len(changes) == 0 {
 		return ""
 	}
@@ -142,9 +142,9 @@ func predicateNode(name string, p xdr.ClaimPredicate) *Node {
 
 // diffPredicateAt recursively compares two predicates at a given path,
 // appending semantic PredicateChange entries for every difference found.
-func diffPredicateAt(left, right xdr.ClaimPredicate, path string, out *[]PredicateChange) {
+func diffPredicateAt(left, right xdr.ClaimPredicate, path string, out *[]predicateChange) {
 	if left.Type != right.Type {
-		*out = append(*out, PredicateChange{
+		*out = append(*out, predicateChange{
 			Path:        path,
 			Description: fmt.Sprintf("predicate type changed from %s to %s", left.Type, right.Type),
 			Before:      DescribeClaimPredicate(left),
@@ -167,7 +167,7 @@ func diffPredicateAt(left, right xdr.ClaimPredicate, path string, out *[]Predica
 				} else {
 					desc = fmt.Sprintf("absolute time bound tightened by %ds", delta)
 				}
-				*out = append(*out, PredicateChange{
+				*out = append(*out, predicateChange{
 					Path:        path,
 					Description: desc,
 					Before:      fmt.Sprintf("%d", lv),
@@ -187,7 +187,7 @@ func diffPredicateAt(left, right xdr.ClaimPredicate, path string, out *[]Predica
 				} else {
 					desc = fmt.Sprintf("relative time bound tightened by %ds", delta)
 				}
-				*out = append(*out, PredicateChange{
+				*out = append(*out, predicateChange{
 					Path:        path,
 					Description: desc,
 					Before:      fmt.Sprintf("%d", lv),
@@ -217,7 +217,7 @@ func diffPredicateAt(left, right xdr.ClaimPredicate, path string, out *[]Predica
 
 // diffPredicateSlices aligns two predicate slices by position and reports
 // additions, removals and modifications.
-func diffPredicateSlices(lefts, rights []xdr.ClaimPredicate, basePath string, out *[]PredicateChange) {
+func diffPredicateSlices(lefts, rights []xdr.ClaimPredicate, basePath string, out *[]predicateChange) {
 	shared := len(lefts)
 	if len(rights) < shared {
 		shared = len(rights)
@@ -226,14 +226,14 @@ func diffPredicateSlices(lefts, rights []xdr.ClaimPredicate, basePath string, ou
 		diffPredicateAt(lefts[i], rights[i], fmt.Sprintf("%s[%d]", basePath, i), out)
 	}
 	for i := shared; i < len(rights); i++ {
-		*out = append(*out, PredicateChange{
+		*out = append(*out, predicateChange{
 			Path:        fmt.Sprintf("%s[%d]", basePath, i),
 			Description: "predicate added: " + DescribeClaimPredicate(rights[i]),
 			After:       DescribeClaimPredicate(rights[i]),
 		})
 	}
 	for i := shared; i < len(lefts); i++ {
-		*out = append(*out, PredicateChange{
+		*out = append(*out, predicateChange{
 			Path:        fmt.Sprintf("%s[%d]", basePath, i),
 			Description: "predicate removed: " + DescribeClaimPredicate(lefts[i]),
 			Before:      DescribeClaimPredicate(lefts[i]),

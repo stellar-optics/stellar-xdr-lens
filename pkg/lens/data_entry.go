@@ -32,7 +32,7 @@ func init() {
 // disqualify it, because rendering them inside a one-line tree node would
 // corrupt the surrounding output. Anything else, including invalid UTF-8 and
 // embedded NUL bytes, is rendered as lower-case hex.
-func DescribeDataValue(b []byte) (display string, textual bool) {
+func describeDataValue(b []byte) (display string, textual bool) {
 	if len(b) > 0 && utf8.Valid(b) {
 		text := string(b)
 		textual = true
@@ -58,7 +58,7 @@ func enrichDataValue(rv reflect.Value) (string, any, bool) {
 	if !ok {
 		return "", nil, false
 	}
-	switch display, textual := DescribeDataValue(v); {
+	switch display, textual := describeDataValue(v); {
 	case len(v) == 0:
 		return "empty", "", true
 	case textual:

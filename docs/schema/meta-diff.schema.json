@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/stellar-optics/stellar-xdr-lens/docs/schema/meta-diff.schema.json",
+  "title": "lens meta-diff JSON document",
+  "description": "Balance deltas derived from TransactionMeta by `lens meta-diff --json`.",
+  "type": "object",
+  "required": ["schemaVersion", "changes"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["entryKey", "holder", "asset", "before", "after", "delta", "beforeKnown", "afterKnown"],
+        "properties": {
+          "entryKey": { "type": "string" },
+          "holder": { "type": "string" },
+          "asset": { "type": "string" },
+          "before": { "type": "integer" },
+          "after": { "type": "integer" },
+          "delta": { "type": "integer" },
+          "beforeKnown": { "type": "boolean" },
+          "afterKnown": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

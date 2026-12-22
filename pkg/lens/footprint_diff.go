@@ -61,6 +61,8 @@ func (d FootprintKeySetDiff) Summary() string {
 // FootprintDiff is the read-only and read-write set differences between two
 // Soroban ledger footprints.
 type FootprintDiff struct {
+	// SchemaVersion is the version of the footprint diff JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
 	// ReadOnly is the difference between the two read-only key sets.
 	ReadOnly FootprintKeySetDiff `json:"readOnly"`
 	// ReadWrite is the difference between the two read-write key sets.
@@ -88,7 +90,7 @@ type footprintKey struct {
 // DiffFootprintKeys computes the set difference between two ledger-key
 // collections. Order is ignored and duplicates are collapsed, so the function
 // reports membership rather than sequence.
-func DiffFootprintKeys(left, right []xdr.LedgerKey) (*FootprintKeySetDiff, error) {
+func diffFootprintKeys(left, right []xdr.LedgerKey) (*FootprintKeySetDiff, error) {
 	leftKeys, err := footprintKeys(left)
 	if err != nil {
 		return nil, fmt.Errorf("left footprint: %w", err)
@@ -129,21 +131,21 @@ func DiffFootprintKeys(left, right []xdr.LedgerKey) (*FootprintKeySetDiff, error
 // DiffFootprints computes the read-only and read-write set differences between
 // two footprints.
 func DiffFootprints(left, right xdr.LedgerFootprint) (*FootprintDiff, error) {
-	readOnly, err := DiffFootprintKeys(left.ReadOnly, right.ReadOnly)
+	readOnly, err := diffFootprintKeys(left.ReadOnly, right.ReadOnly)
 	if err != nil {
 		return nil, fmt.Errorf("read-only keys: %w", err)
 	}
-	readWrite, err := DiffFootprintKeys(left.ReadWrite, right.ReadWrite)
+	readWrite, err := diffFootprintKeys(left.ReadWrite, right.ReadWrite)
 	if err != nil {
 		return nil, fmt.Errorf("read-write keys: %w", err)
 	}
-	return &FootprintDiff{ReadOnly: *readOnly, ReadWrite: *readWrite}, nil
+	return &FootprintDiff{SchemaVersion: 1, ReadOnly: *readOnly, ReadWrite: *readWrite}, nil
 }
 
 // DiffSorobanFootprints compares the footprints of two Soroban transaction
 // data values. A nil value is rejected rather than treated as an empty
 // footprint, since "no data" and "empty footprint" are different claims.
-func DiffSorobanFootprints(left, right *xdr.SorobanTransactionData) (*FootprintDiff, error) {
+func diffSorobanFootprints(left, right *xdr.SorobanTransactionData) (*FootprintDiff, error) {
 	if left == nil || right == nil {
 		return nil, fmt.Errorf("%w: two SorobanTransactionData values are required", ErrInvalidArgument)
 	}
@@ -153,7 +155,7 @@ func DiffSorobanFootprints(left, right *xdr.SorobanTransactionData) (*FootprintD
 // DiffEnvelopeFootprints compares the Soroban footprints declared by two
 // transaction envelopes. It returns an error when either envelope carries no
 // Soroban data, because there is then nothing to compare.
-func DiffEnvelopeFootprints(left, right *xdr.TransactionEnvelope) (*FootprintDiff, error) {
+func diffEnvelopeFootprints(left, right *xdr.TransactionEnvelope) (*FootprintDiff, error) {
 	if left == nil || right == nil {
 		return nil, fmt.Errorf("%w: two TransactionEnvelope values are required", ErrInvalidArgument)
 	}

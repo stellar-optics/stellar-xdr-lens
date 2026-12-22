@@ -12,7 +12,7 @@ import (
 // wall-clock time at which its enclosing ledger closed. The timestamp is not
 // embedded in the event itself; it lives in the ledger header and must be
 // supplied by the caller.
-type DiagnosticEventTimestamp struct {
+type diagnosticEventTimestamp struct {
 	// LedgerSeq is the ledger sequence that closed with this event.
 	LedgerSeq uint32
 	// CloseTime is the UTC wall-clock time at which that ledger closed.
@@ -22,7 +22,7 @@ type DiagnosticEventTimestamp struct {
 }
 
 // String returns the formatted Note.
-func (d *DiagnosticEventTimestamp) String() string {
+func (d *diagnosticEventTimestamp) String() string {
 	if d == nil {
 		return "<nil>"
 	}
@@ -32,12 +32,12 @@ func (d *DiagnosticEventTimestamp) String() string {
 // EnrichDiagnosticEventWithTimestamp formats a timestamp-correlation note for
 // a DiagnosticEvent given its enclosing ledger sequence and Unix close time.
 // It returns nil when closeTime is zero (unknown ledger context).
-func EnrichDiagnosticEventWithTimestamp(event xdr.DiagnosticEvent, ledgerSeq uint32, closeTime int64) *DiagnosticEventTimestamp {
+func enrichDiagnosticEventWithTimestamp(event xdr.DiagnosticEvent, ledgerSeq uint32, closeTime int64) *diagnosticEventTimestamp {
 	if closeTime == 0 {
 		return nil
 	}
 	t := time.Unix(closeTime, 0).UTC()
-	return &DiagnosticEventTimestamp{
+	return &diagnosticEventTimestamp{
 		LedgerSeq: ledgerSeq,
 		CloseTime: t,
 		Note:      fmt.Sprintf("Emitted at %s (Ledger #%d)", t.Format(time.RFC3339), ledgerSeq),

@@ -15,6 +15,8 @@ import (
 // derived entirely from an existing DiffResult and adds no new decoding, so it
 // stays offline and deterministic.
 type DiffStats struct {
+	// SchemaVersion is the version of the diff statistics JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
 	// LeftType and RightType are the XDR types that were compared.
 	LeftType  string `json:"leftType"`
 	RightType string `json:"rightType"`
@@ -36,7 +38,7 @@ type DiffStats struct {
 	Reordered int `json:"reordered"`
 	// Sections aggregates the changes by their top-level path segment, in
 	// the order they first appear in the diff.
-	Sections []DiffSection `json:"sections,omitempty"`
+	Sections []diffSection `json:"sections,omitempty"`
 	// DeepestPath is the path of the most deeply nested change. It is empty
 	// when there are no changes.
 	DeepestPath string `json:"deepestPath,omitempty"`
@@ -45,7 +47,7 @@ type DiffStats struct {
 // DiffSection aggregates the changes that fall under one top-level path
 // segment of a compared value, for example "V1" in a transaction envelope or
 // "Result" in a transaction result.
-type DiffSection struct {
+type diffSection struct {
 	// Path is the top-level segment, or "(root)" for changes at the root.
 	Path string `json:"path"`
 	// Total is the number of changes under this section.
@@ -64,7 +66,7 @@ type DiffSection struct {
 // output of a comparison.
 func SummarizeDiff(result *DiffResult) DiffStats {
 	if result == nil {
-		return DiffStats{Equal: true}
+		return DiffStats{SchemaVersion: 1, Equal: true}
 	}
 	return SummarizeChanges(result.LeftType, result.RightType, result.Changes)
 }
@@ -74,14 +76,15 @@ func SummarizeDiff(result *DiffResult) DiffStats {
 // []Change rather than a DiffResult.
 func SummarizeChanges(leftType, rightType string, changes []Change) DiffStats {
 	stats := DiffStats{
-		LeftType:  leftType,
-		RightType: rightType,
-		Total:     len(changes),
-		Equal:     len(changes) == 0,
+		SchemaVersion: 1,
+		LeftType:      leftType,
+		RightType:     rightType,
+		Total:         len(changes),
+		Equal:         len(changes) == 0,
 	}
 
 	var order []string
-	byPath := make(map[string]*DiffSection, len(changes))
+	byPath := make(map[string]*diffSection, len(changes))
 	deepestDepth := -1
 
 	for _, change := range changes {
@@ -90,7 +93,7 @@ func SummarizeChanges(leftType, rightType string, changes []Change) DiffStats {
 		section := topLevelSection(change.Path)
 		aggregate, ok := byPath[section]
 		if !ok {
-			aggregate = &DiffSection{Path: section}
+			aggregate = &diffSection{Path: section}
 			byPath[section] = aggregate
 			order = append(order, section)
 		}
@@ -104,7 +107,7 @@ func SummarizeChanges(leftType, rightType string, changes []Change) DiffStats {
 	}
 
 	if len(order) > 0 {
-		stats.Sections = make([]DiffSection, 0, len(order))
+		stats.Sections = make([]diffSection, 0, len(order))
 		for _, path := range order {
 			stats.Sections = append(stats.Sections, *byPath[path])
 		}
@@ -118,7 +121,7 @@ func (s *DiffStats) add(op ChangeOp) {
 }
 
 // add folds one change operation into the section counters.
-func (s *DiffSection) add(op ChangeOp) {
+func (s *diffSection) add(op ChangeOp) {
 	addChange(op, &s.Modified, &s.Added, &s.Removed, &s.TypeChanged, &s.Reordered)
 }
 
@@ -140,13 +143,13 @@ func addChange(op ChangeOp, modified, added, removed, typeChanged, reordered *in
 }
 
 // Section returns the aggregate for a top-level path segment, if present.
-func (s DiffStats) Section(path string) (DiffSection, bool) {
+func (s DiffStats) Section(path string) (diffSection, bool) {
 	for _, section := range s.Sections {
 		if section.Path == path {
 			return section, true
 		}
 	}
-	return DiffSection{}, false
+	return diffSection{}, false
 }
 
 // Summary renders a one-line description of the statistics, suitable for a CI
@@ -224,6 +227,8 @@ func pathDepth(path string) int {
 // split by kind, depth and section, which operations were affected, and where
 // the deepest change sits. The JSON tags match the documented wire shape.
 type DiffDetailedSummary struct {
+	// SchemaVersion is the version of the detailed summary JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
 	// TotalChanges is the total number of changed paths.
 	TotalChanges int `json:"total_changes"`
 	// ByOp counts changes by operation kind. Only kinds that occurred are
@@ -246,6 +251,7 @@ type DiffDetailedSummary struct {
 // deepest changed path.
 func (d *DiffResult) DetailedSummary() DiffDetailedSummary {
 	out := DiffDetailedSummary{
+		SchemaVersion:      1,
 		ByOp:               map[string]int{},
 		ByDepth:            map[string]int{},
 		BySection:          map[string]int{},

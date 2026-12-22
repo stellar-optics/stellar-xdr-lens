@@ -955,16 +955,23 @@ func TestTypesJSONCommand(t *testing.T) {
 		t.Fatalf("Execute() error = %v", err)
 	}
 
-	var doc []struct {
-		Name        string `json:"name"`
-		Category    string `json:"category"`
-		Description string `json:"description"`
-		Priority    int    `json:"priority"`
-		MinWireSize int    `json:"minWireSize"`
+	var envelope struct {
+		SchemaVersion int `json:"schemaVersion"`
+		Types         []struct {
+			Name        string `json:"name"`
+			Category    string `json:"category"`
+			Description string `json:"description"`
+			Priority    int    `json:"priority"`
+			MinWireSize int    `json:"minWireSize"`
+		} `json:"types"`
 	}
-	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
 		t.Fatalf("types --json output is not valid JSON: %v\n%s", err, stdout)
 	}
+	if envelope.SchemaVersion != 1 {
+		t.Errorf("types --json schemaVersion = %d, want 1", envelope.SchemaVersion)
+	}
+	doc := envelope.Types
 	if len(doc) != plainCount {
 		t.Errorf("types --json lists %d types, plain output lists %d", len(doc), plainCount)
 	}

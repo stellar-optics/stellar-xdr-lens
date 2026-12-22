@@ -21,7 +21,7 @@ import (
 // SignerSetDiff is the multiset difference between two signer, signature or
 // signature-key collections. Order is irrelevant: collections that contain the
 // same elements the same number of times are equal.
-type SignerSetDiff struct {
+type internalSignerSetDiff struct {
 	// Path locates the collection within the compared tree, when known.
 	Path string `json:"path,omitempty"`
 	// Added holds elements present only on the right-hand side.
@@ -33,10 +33,10 @@ type SignerSetDiff struct {
 }
 
 // Equal reports whether the two collections held the same elements.
-func (d SignerSetDiff) Equal() bool { return len(d.Added) == 0 && len(d.Removed) == 0 }
+func (d internalSignerSetDiff) Equal() bool { return len(d.Added) == 0 && len(d.Removed) == 0 }
 
 // Summary renders a one-line description of the difference.
-func (d SignerSetDiff) Summary() string {
+func (d internalSignerSetDiff) Summary() string {
 	if d.Equal() {
 		return "no signer differences"
 	}
@@ -51,7 +51,7 @@ func (d SignerSetDiff) Summary() string {
 }
 
 // DiffSignerKeys compares two signer-key collections as unordered multisets.
-func DiffSignerKeys(left, right []xdr.SignerKey) (*SignerSetDiff, error) {
+func diffSignerKeys(left, right []xdr.SignerKey) (*internalSignerSetDiff, error) {
 	leftItems, err := signerKeyItems(left)
 	if err != nil {
 		return nil, err
@@ -66,7 +66,7 @@ func DiffSignerKeys(left, right []xdr.SignerKey) (*SignerSetDiff, error) {
 // DiffSigners compares two account-signer collections as unordered multisets.
 // Weight is part of each signer's identity, so changing a signer's weight is
 // reported as one removal plus one addition rather than a reordering.
-func DiffSigners(left, right []xdr.Signer) (*SignerSetDiff, error) {
+func diffSigners(left, right []xdr.Signer) (*internalSignerSetDiff, error) {
 	leftItems, err := signerItems(left)
 	if err != nil {
 		return nil, err
@@ -81,7 +81,7 @@ func DiffSigners(left, right []xdr.Signer) (*SignerSetDiff, error) {
 // DiffDecoratedSignatures compares two signature collections as unordered
 // multisets. The signature hint is not unique, so identity uses the full
 // encoded signature.
-func DiffDecoratedSignatures(left, right []xdr.DecoratedSignature) (*SignerSetDiff, error) {
+func diffDecoratedSignatures(left, right []xdr.DecoratedSignature) (*internalSignerSetDiff, error) {
 	leftItems, err := decoratedSignatureItems(left)
 	if err != nil {
 		return nil, err
@@ -148,7 +148,7 @@ func decoratedSignatureItems(signatures []xdr.DecoratedSignature) ([]multisetIte
 // signerSetDiff performs the multiset difference. Removed and Common preserve
 // left-hand order; Added preserves right-hand order, so the output is
 // deterministic for a given input.
-func signerSetDiff(left, right []multisetItem) *SignerSetDiff {
+func signerSetDiff(left, right []multisetItem) *internalSignerSetDiff {
 	leftCounts := make(map[string]int, len(left))
 	for _, item := range left {
 		leftCounts[item.key]++
@@ -158,7 +158,7 @@ func signerSetDiff(left, right []multisetItem) *SignerSetDiff {
 		remaining[item.key]++
 	}
 
-	diff := &SignerSetDiff{
+	diff := &internalSignerSetDiff{
 		Added:   []string{},
 		Removed: []string{},
 		Common:  []string{},
@@ -193,7 +193,7 @@ func signerSetDiff(left, right []multisetItem) *SignerSetDiff {
 
 // SignerDrift describes a quorum change detected between two decoded account
 // entries or signer lists. It is returned by SignerDriftDetector.
-type SignerDrift struct {
+type signerDrift struct {
 	// Added holds signers present only in the right-hand value.
 	Added []string `json:"added,omitempty"`
 	// Removed holds signers present only in the left-hand value.
@@ -208,12 +208,12 @@ type SignerDrift struct {
 }
 
 // Equal reports whether no drift was detected.
-func (d SignerDrift) Equal() bool {
+func (d signerDrift) Equal() bool {
 	return len(d.Added) == 0 && len(d.Removed) == 0 && len(d.WeightChanged) == 0 && d.ThresholdNote == ""
 }
 
 // Summary returns a one-line description of the drift.
-func (d SignerDrift) Summary() string {
+func (d signerDrift) Summary() string {
 	if d.Equal() {
 		return "no signer drift"
 	}
@@ -237,30 +237,30 @@ func (d SignerDrift) Summary() string {
 // configurations, reporting semantic drift: added/removed signers, weight
 // changes, and quorum-threshold shifts. It is intended for account-level
 // diffing where both inputs are decoded AccountEntry or raw Signer slices.
-type SignerDriftDetector struct{}
+type signerDriftDetector struct{}
 
 // DetectFromSigners compares two Signer slices and returns the drift.
-func (SignerDriftDetector) DetectFromSigners(left, right []xdr.Signer) (SignerDrift, error) {
+func (signerDriftDetector) DetectFromSigners(left, right []xdr.Signer) (signerDrift, error) {
 	return detectSignerDrift(left, right, nil, nil)
 }
 
 // DetectFromAccounts compares two AccountEntry values, capturing both signer
 // set changes and threshold shifts.
-func (SignerDriftDetector) DetectFromAccounts(left, right *xdr.AccountEntry) (SignerDrift, error) {
+func (signerDriftDetector) DetectFromAccounts(left, right *xdr.AccountEntry) (signerDrift, error) {
 	if left == nil || right == nil {
-		return SignerDrift{}, fmt.Errorf("nil AccountEntry")
+		return signerDrift{}, fmt.Errorf("nil AccountEntry")
 	}
 	return detectSignerDrift(left.Signers, right.Signers, &left.Thresholds, &right.Thresholds)
 }
 
 // detectSignerDrift performs the shared comparison logic.
-func detectSignerDrift(left, right []xdr.Signer, leftTh, rightTh *xdr.Thresholds) (SignerDrift, error) {
+func detectSignerDrift(left, right []xdr.Signer, leftTh, rightTh *xdr.Thresholds) (signerDrift, error) {
 	// Build key → weight maps for both sides.
 	leftMap := make(map[string]uint32, len(left))
 	for i := range left {
 		b, err := left[i].Key.MarshalBinary()
 		if err != nil {
-			return SignerDrift{}, fmt.Errorf("encoding left signer %d: %w", i, err)
+			return signerDrift{}, fmt.Errorf("encoding left signer %d: %w", i, err)
 		}
 		leftMap[hex.EncodeToString(b)] = uint32(left[i].Weight)
 	}
@@ -269,7 +269,7 @@ func detectSignerDrift(left, right []xdr.Signer, leftTh, rightTh *xdr.Thresholds
 	for i := range right {
 		b, err := right[i].Key.MarshalBinary()
 		if err != nil {
-			return SignerDrift{}, fmt.Errorf("encoding right signer %d: %w", i, err)
+			return signerDrift{}, fmt.Errorf("encoding right signer %d: %w", i, err)
 		}
 		k := hex.EncodeToString(b)
 		rightMap[k] = uint32(right[i].Weight)
@@ -284,7 +284,7 @@ func detectSignerDrift(left, right []xdr.Signer, leftTh, rightTh *xdr.Thresholds
 	for i := range left {
 		b, err := left[i].Key.MarshalBinary()
 		if err != nil {
-			return SignerDrift{}, fmt.Errorf("encoding left signer %d: %w", i, err)
+			return signerDrift{}, fmt.Errorf("encoding left signer %d: %w", i, err)
 		}
 		k := hex.EncodeToString(b)
 		label := k
@@ -294,7 +294,7 @@ func detectSignerDrift(left, right []xdr.Signer, leftTh, rightTh *xdr.Thresholds
 		leftLabels[k] = label
 	}
 
-	var drift SignerDrift
+	var drift signerDrift
 
 	// Check left signers: removed or weight-changed.
 	for k, lw := range leftMap {

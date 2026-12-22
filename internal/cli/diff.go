@@ -127,12 +127,16 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 				return fmt.Errorf("%w: --diff-threshold must be non-negative", lens.ErrInvalidArgument)
 			}
 			if formatName != "" {
-				switch strings.ToLower(formatName) {
-				case "text":
-					// standard text diff
+				entry, ok := format.DefaultRegistry.Lookup(formatName)
+				if !ok || !entry.Capabilities.Supports(format.CapDiff) || entry.NewDiff == nil {
+					return fmt.Errorf("%w: unknown format %q (allowed: %s)",
+						lens.ErrInvalidArgument, formatName, format.DefaultRegistry.QuotedNames(format.CapDiff))
+				}
+				formatName = entry.Name
+				switch formatName {
 				case "json":
 					asJSON = true
-				case "json-patch", "patch":
+				case "json-patch":
 					jsonPatch = true
 				case "unified":
 					unified = true
@@ -144,11 +148,29 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 					summaryOnly = true
 				case "summary-detail":
 					summaryDetail = true
-				case "markdown", "md":
+				case "markdown":
 					markdownOnly = true
+				}
+			} else {
+				switch {
+				case asJSON:
+					formatName = "json"
+				case jsonPatch:
+					formatName = "json-patch"
+				case unified:
+					formatName = "unified"
+				case sideBySide:
+					formatName = "side-by-side"
+				case statsOnly:
+					formatName = "stats"
+				case summaryOnly:
+					formatName = "summary"
+				case summaryDetail:
+					formatName = "summary-detail"
+				case markdownOnly:
+					formatName = "markdown"
 				default:
-					return fmt.Errorf("%w: unknown format %q (allowed: text, json, json-patch, patch, unified, side-by-side, stats, summary, summary-detail, markdown)",
-						lens.ErrInvalidArgument, formatName)
+					formatName = "text"
 				}
 			}
 			if err := validateDiffModes(asJSON, statsOnly, summaryOnly, summaryDetail, jsonPatch, unified, sideBySide, footprintMode, markdownOnly); err != nil {
@@ -228,110 +250,59 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 			switch {
 			case g.quiet:
 				// Print nothing; the exit code carries the answer.
-			case summaryDetail:
-				detail := result.DetailedSummary()
-				enc := json.NewEncoder(stdout)
-				enc.SetIndent("", "  ")
-				if err := enc.Encode(detail); err != nil {
-					return fmt.Errorf("encoding detailed diff summary: %w", err)
-				}
-			case statsOnly:
-				stats := lens.SummarizeDiff(result)
-				if asJSON {
-					enc := json.NewEncoder(stdout)
-					enc.SetIndent("", "  ")
-					if err := enc.Encode(stats); err != nil {
-						return fmt.Errorf("encoding diff stats: %w", err)
-					}
-				} else {
-					fmt.Fprintln(stdout, stats.String())
-				}
-			case summaryOnly:
-				palette, err := paletteForOutput(stdout, g.color)
-				if err != nil {
-					return err
-				}
-				f := format.NewDiffSummaryFormatter(
-					format.WithDiffSummaryPalette(palette),
-				)
-				if err := f.Format(stdout, result); err != nil {
-					return err
-				}
-			case jsonPatch:
-				leftValue, err := decodeValue(left, typeName)
-				if err != nil {
-					return fmt.Errorf("decoding first value: %w", err)
-				}
-				rightValue, err := decodeValue(right, typeName)
-				if err != nil {
-					return fmt.Errorf("decoding second value: %w", err)
-				}
-				f := format.NewJSONPatchFormatter(
-					format.WithJSONPatchSources(leftValue, rightValue),
-				)
-				if err := f.Format(stdout, result); err != nil {
-					return err
-				}
-			case unified:
-				leftValue, err := decodeValue(left, typeName)
-				if err != nil {
-					return fmt.Errorf("decoding first value: %w", err)
-				}
-				rightValue, err := decodeValue(right, typeName)
-				if err != nil {
-					return fmt.Errorf("decoding second value: %w", err)
-				}
-				f := format.NewUnifiedFormatter(
-					format.WithUnifiedContext(context),
-					format.WithUnifiedFilter(filter),
-				)
-				if err := f.Format(stdout, leftValue, rightValue); err != nil {
-					return err
-				}
-			case markdownOnly:
-				f := format.NewDiffMarkdownFormatter()
-				if err := f.Format(stdout, result); err != nil {
-					return err
-				}
-			case sideBySide:
-				leftValue, err := decodeValue(left, typeName)
-				if err != nil {
-					return fmt.Errorf("decoding first value: %w", err)
-				}
-				rightValue, err := decodeValue(right, typeName)
-				if err != nil {
-					return fmt.Errorf("decoding second value: %w", err)
-				}
-				palette, err := paletteForOutput(stdout, g.color)
-				if err != nil {
-					return err
-				}
-				f := format.NewSideBySideFormatter(
-					format.WithSideBySidePalette(palette),
-					format.WithSideBySideContext(context),
-					format.WithSideBySideWidth(sideWidth),
-					format.WithSideBySideFilter(filter),
-				)
-				if err := f.Format(stdout, leftValue, rightValue); err != nil {
-					return err
-				}
-			case asJSON:
-				f := format.NewDiffJSONFormatter()
-				if err := f.Format(stdout, result); err != nil {
-					return err
-				}
 			default:
-				palette, err := paletteForOutput(stdout, g.color)
-				if err != nil {
+				renderFormat := formatName
+				switch {
+				case summaryDetail:
+					renderFormat = "summary-detail"
+				case statsOnly:
+					renderFormat = "stats"
+				case summaryOnly:
+					renderFormat = "summary"
+				case jsonPatch:
+					renderFormat = "json-patch"
+				case unified:
+					renderFormat = "unified"
+				case markdownOnly:
+					renderFormat = "markdown"
+				case sideBySide:
+					renderFormat = "side-by-side"
+				case asJSON:
+					renderFormat = "json"
+				}
+				entry, ok := format.DefaultRegistry.Lookup(renderFormat)
+				if !ok || entry.NewDiff == nil {
+					return fmt.Errorf("%w: unknown format %q", lens.ErrInvalidArgument, renderFormat)
+				}
+				opts := format.DiffOptions{
+					Indent:  "  ",
+					Context: context,
+					Width:   sideWidth,
+					Filter:  filter,
+					JSON:    asJSON,
+				}
+				if entry.ColorAware {
+					palette, err := paletteForOutput(stdout, g.color)
+					if err != nil {
+						return err
+					}
+					opts.Palette = palette
+				}
+				var leftValue, rightValue *lens.Value
+				if renderFormat == "json-patch" || renderFormat == "unified" || renderFormat == "side-by-side" {
+					leftValue, err = decodeValue(left, typeName)
+					if err != nil {
+						return fmt.Errorf("decoding first value: %w", err)
+					}
+					rightValue, err = decodeValue(right, typeName)
+					if err != nil {
+						return fmt.Errorf("decoding second value: %w", err)
+					}
+				}
+				if err := entry.NewDiff(opts)(stdout, result, leftValue, rightValue); err != nil {
 					return err
 				}
-				f := format.NewDiffFormatter(
-					format.WithDiffPalette(palette),
-				)
-				if err := f.Format(stdout, result); err != nil {
-					return err
-				}
-				if len(result.Redacted) > 0 {
+				if renderFormat == "text" && len(result.Redacted) > 0 {
 					fmt.Fprintf(stdout, "\n%d path(s) redacted: %s\n",
 						len(result.Redacted), strings.Join(result.Redacted, ", "))
 				}
@@ -346,7 +317,8 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
 		"decode both values as this XDR type instead of detecting each")
-	cmd.Flags().StringVar(&formatName, "format", "", "output format: text, json, json-patch, unified, side-by-side, stats, summary, summary-detail, markdown")
+	cmd.Flags().StringVar(&formatName, "format", "",
+		fmt.Sprintf("output format: %s", format.DefaultRegistry.QuotedNames(format.CapDiff)))
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the diff as JSON")
 	cmd.Flags().BoolVar(&jsonPatch, "json-patch", false, "emit an RFC 6902 JSON Patch of the difference")
 	cmd.Flags().BoolVar(&unified, "unified", false, "emit a standard unified diff")

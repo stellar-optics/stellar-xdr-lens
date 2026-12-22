@@ -54,7 +54,7 @@ func cleanHexString(s string) string {
 
 // NormalizeHex cleans whitespace, removes optional 0x/0X prefix, validates hex digits,
 // and returns the lowercase normalized hex string.
-func NormalizeHex(s string) (string, error) {
+func normalizeHex(s string) (string, error) {
 	s = cleanHexString(s)
 	if s == "" {
 		return "", ErrEmptyHex
@@ -73,7 +73,7 @@ func NormalizeHex(s string) (string, error) {
 
 // HexToBytes decodes a hexadecimal string into raw bytes.
 func HexToBytes(s string) ([]byte, error) {
-	norm, err := NormalizeHex(s)
+	norm, err := normalizeHex(s)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func HexToBytes(s string) ([]byte, error) {
 }
 
 // BytesToHex encodes raw bytes into a lowercase hexadecimal string.
-func BytesToHex(b []byte) string {
+func bytesToHex(b []byte) string {
 	return hex.EncodeToString(b)
 }
 
@@ -113,7 +113,7 @@ func Base64ToHex(b64 string) (string, error) {
 
 // DetectHex decodes a hexadecimal payload against every registered XDR type and returns
 // the candidates that succeeded, best first.
-func DetectHex(hexStr string) ([]Candidate, error) {
+func detectHex(hexStr string) ([]Candidate, error) {
 	b64, err := HexToBase64(hexStr)
 	if err != nil {
 		return nil, err

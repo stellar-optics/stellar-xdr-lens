@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/stellar-optics/stellar-xdr-lens/docs/schema/decode.schema.json",
+  "title": "lens decode JSON document",
+  "description": "Stable top-level shape emitted by `lens decode --json`. Additive changes keep schemaVersion 1; breaking changes bump it.",
+  "type": "object",
+  "required": ["schemaVersion", "type", "value"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "type": { "type": "string", "description": "Decoded XDR type name." },
+    "value": { "description": "Decoded tree: objects for structs, arrays for lists, scalars for leaves. With --annotate a noted scalar is {value, display}." }
+  },
+  "additionalProperties": false
+}

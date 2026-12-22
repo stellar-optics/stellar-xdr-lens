@@ -132,7 +132,11 @@ that GitHub Code Scanning and VS Code can ingest. Use --base-fee, --rules,
 				}
 				enc := json.NewEncoder(stdout)
 				enc.SetIndent("", "  ")
-				if err := enc.Encode(issues); err != nil {
+				doc := struct {
+					SchemaVersion int              `json:"schemaVersion"`
+					Issues        []lens.LintIssue `json:"issues"`
+				}{SchemaVersion: 1, Issues: issues}
+				if err := enc.Encode(doc); err != nil {
 					return fmt.Errorf("encoding lint findings: %w", err)
 				}
 			case "sarif":

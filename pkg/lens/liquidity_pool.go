@@ -103,7 +103,7 @@ func decorateLiquidityPoolEntry(n *Node, v any) {
 // asset A per asset B, so the ratio implied by the offered amounts is
 // maxAmountA/maxAmountB. It returns "" for a nil operation and for codes the
 // operation's parameters cannot shed any light on.
-func DiagnosePoolDeposit(op *xdr.LiquidityPoolDepositOp, code xdr.LiquidityPoolDepositResultCode) string {
+func diagnosePoolDeposit(op *xdr.LiquidityPoolDepositOp, code xdr.LiquidityPoolDepositResultCode) string {
 	if op == nil {
 		return ""
 	}
@@ -163,7 +163,7 @@ func withPoolDepositDiagnosis(o xdr.LiquidityPoolDepositOp, r Reason) Reason {
 		xdr.LiquidityPoolDepositResultCodeLiquidityPoolDepositPoolFull,
 	} {
 		if code.String() == r.Constant {
-			r.Context = DiagnosePoolDeposit(&o, code)
+			r.Context = diagnosePoolDeposit(&o, code)
 			break
 		}
 	}
@@ -174,7 +174,7 @@ func withPoolDepositDiagnosis(o xdr.LiquidityPoolDepositOp, r Reason) Reason {
 // pool shares the operation burns and the minimum returns it demands. It
 // returns "" for a nil operation and for codes the operation's parameters
 // cannot shed any light on.
-func DiagnosePoolWithdraw(op *xdr.LiquidityPoolWithdrawOp, code xdr.LiquidityPoolWithdrawResultCode) string {
+func diagnosePoolWithdraw(op *xdr.LiquidityPoolWithdrawOp, code xdr.LiquidityPoolWithdrawResultCode) string {
 	if op == nil {
 		return ""
 	}
@@ -206,7 +206,7 @@ func withPoolWithdrawDiagnosis(o xdr.LiquidityPoolWithdrawOp, r Reason) Reason {
 		xdr.LiquidityPoolWithdrawResultCodeLiquidityPoolWithdrawUnderMinimum,
 	} {
 		if code.String() == r.Constant {
-			r.Context = DiagnosePoolWithdraw(&o, code)
+			r.Context = diagnosePoolWithdraw(&o, code)
 			break
 		}
 	}

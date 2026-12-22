@@ -16,10 +16,17 @@ func TestLintCommandJSON(t *testing.T) {
 		t.Errorf("exit code = %d, want %d (err=%v)", code, cli.ExitDiffFound, err)
 	}
 
-	var findings []map[string]any
-	if err := json.Unmarshal([]byte(stdout), &findings); err != nil {
+	var envelope struct {
+		SchemaVersion int              `json:"schemaVersion"`
+		Issues        []map[string]any `json:"issues"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
 		t.Fatalf("--json output is not valid JSON: %v\n%s", err, stdout)
 	}
+	if envelope.SchemaVersion != 1 {
+		t.Errorf("--json schemaVersion = %d, want 1", envelope.SchemaVersion)
+	}
+	findings := envelope.Issues
 	if len(findings) == 0 {
 		t.Fatal("--json output has no findings for the lint fixture")
 	}
@@ -35,8 +42,15 @@ func TestLintCommandJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("clean --json returned error: %v", err)
 	}
-	if strings.TrimSpace(clean) != "[]" {
-		t.Errorf("clean --json = %q, want []", strings.TrimSpace(clean))
+	var cleanDoc struct {
+		SchemaVersion int              `json:"schemaVersion"`
+		Issues        []map[string]any `json:"issues"`
+	}
+	if err := json.Unmarshal([]byte(clean), &cleanDoc); err != nil {
+		t.Fatalf("clean --json is not valid JSON: %v\n%s", err, clean)
+	}
+	if cleanDoc.SchemaVersion != 1 || len(cleanDoc.Issues) != 0 {
+		t.Errorf("clean --json = %s, want schemaVersion 1 with no issues", strings.TrimSpace(clean))
 	}
 }
 
@@ -157,10 +171,14 @@ func TestLintCommandConfigFlags(t *testing.T) {
 		if code, _ := cli.ExitCode(err); code != cli.ExitDiffFound {
 			t.Errorf("exit code = %d, want %d", code, cli.ExitDiffFound)
 		}
-		var findings []map[string]any
-		if err := json.Unmarshal([]byte(stdout), &findings); err != nil {
+		var envelope struct {
+			SchemaVersion int              `json:"schemaVersion"`
+			Issues        []map[string]any `json:"issues"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
 			t.Fatalf("invalid JSON: %v\n%s", err, stdout)
 		}
+		findings := envelope.Issues
 		found := false
 		for _, finding := range findings {
 			if finding["rule"] == "zero-fee-bid" {

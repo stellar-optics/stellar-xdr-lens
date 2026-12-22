@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
-	"strings"
 
 	"github.com/stellar/go-stellar-sdk/amount"
 	"github.com/stellar/go-stellar-sdk/strkey"
@@ -15,62 +14,19 @@ import (
 // OperationMetaV2 event streams. They use the same ContractEvent shape as
 // Soroban events, distinguished by a well-known topic signature.
 const (
-	CAP67EventTransfer = "transfer"
-	CAP67EventMint     = "mint"
-	CAP67EventBurn     = "burn"
-	CAP67EventClawback = "clawback"
-	CAP67EventFee      = "fee"
+	CAP67EventTransfer      = "transfer"
+	CAP67EventMint          = "mint"
+	CAP67EventBurn          = "burn"
+	CAP67EventClawback      = "clawback"
+	CAP67EventSetAuthorized = "set_authorized"
+	CAP67EventFee           = "fee"
 )
-
-// CAP67AssetEvent is the decoded, human-readable form of a CAP-67 unified
-// asset event.
-type CAP67AssetEvent struct {
-	// Kind is one of transfer, mint, burn, clawback or fee.
-	Kind string
-	// ContractID is the SAC contract id that emitted the event, if present.
-	ContractID string
-	// Asset is the SEP-11 asset string from the event topics, or "native"
-	// for fee events.
-	Asset string
-	// Amount is the formatted decimal amount, for example "10.0000000".
-	Amount string
-	// AmountStroops is the raw integer amount in stroops when it fits int64.
-	AmountStroops int64
-	// From is the source address for transfer, burn, clawback and fee events.
-	From string
-	// To is the destination address for transfer and mint events.
-	To string
-	// ToMuxedID carries the optional CAP-67 muxed id or memo from map data.
-	ToMuxedID string
-}
-
-// Summary renders the event as a one-line human-readable label.
-func (e *CAP67AssetEvent) Summary() string {
-	if e == nil {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "CAP-67 %s: amount=%s", e.Kind, e.Amount)
-	if e.From != "" {
-		fmt.Fprintf(&b, ", from=%s", e.From)
-	}
-	if e.To != "" {
-		fmt.Fprintf(&b, ", to=%s", e.To)
-	}
-	if e.ToMuxedID != "" {
-		fmt.Fprintf(&b, ", to_muxed_id=%s", e.ToMuxedID)
-	}
-	if e.Asset != "" {
-		fmt.Fprintf(&b, ", asset=%s", e.Asset)
-	}
-	return b.String()
-}
 
 func init() {
 	nodeHooks[reflect.TypeOf(xdr.ContractEvent{})] = decorateCAP67Event
 	nodeHooks[reflect.TypeOf(xdr.TransactionEvent{})] = decorateTransactionEvent
 	registerDerivedNodeFields(reflect.TypeOf(xdr.ContractEvent{}),
-		"CAP67Kind", "Amount", "From", "To", "Asset")
+		"CAP67Kind", "Amount", "From", "To", "Asset", "Authorized", "Refund")
 }
 
 // ParseCAP67Event recognises a CAP-67 unified asset event by its topic
@@ -130,6 +86,25 @@ func ParseCAP67Event(event xdr.ContractEvent) (parsed *CAP67AssetEvent, ok bool)
 		if ev.From == "" {
 			return nil, false
 		}
+	case CAP67EventSetAuthorized:
+		if len(topics) < 3 {
+			return nil, false
+		}
+		ev.From = cap67AddressText(topics[1])
+		ev.Asset = cap67StringText(topics[2])
+		if ev.From == "" {
+			return nil, false
+		}
+		if ev.Asset == "" {
+			ev.Asset = ev.ContractID
+		}
+		data := event.Body.V0.Data
+		if data.Type != xdr.ScValTypeScvBool || data.B == nil {
+			return nil, false
+		}
+		authorized := *data.B
+		ev.Authorized = &authorized
+		return ev, true
 	case CAP67EventFee:
 		if len(topics) < 2 {
 			return nil, false
@@ -268,13 +243,28 @@ func decorateCAP67Event(n *Node, raw any) {
 	add("From", parsed.From)
 	add("To", parsed.To)
 	add("Asset", parsed.Asset)
+	if parsed.Authorized != nil {
+		add("Authorized", fmt.Sprintf("%t", *parsed.Authorized))
+	}
+	if parsed.Refund {
+		add("Refund", "true")
+	}
 }
 
-// decorateTransactionEvent labels a TransactionEvent with its stage.
+// decorateTransactionEvent labels a TransactionEvent with its stage and, for
+// CAP-67 fee events, whether it is a charge or a refund.
 func decorateTransactionEvent(n *Node, raw any) {
 	event, ok := raw.(xdr.TransactionEvent)
 	if !ok {
 		return
 	}
 	n.Note = "stage " + event.Stage.String()
+	parsed, ok := ParseCAP67Event(event.Event)
+	if !ok {
+		return
+	}
+	if parsed.Kind == CAP67EventFee {
+		parsed.Refund = event.Stage == xdr.TransactionEventStageTransactionEventStageAfterAllTxs || parsed.hasNegativeAmount()
+		n.Note = parsed.Summary() + " (stage " + event.Stage.String() + ")"
+	}
 }

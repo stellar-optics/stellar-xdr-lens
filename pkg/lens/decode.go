@@ -216,7 +216,7 @@ func TypeNames() []string {
 
 // RegisterType dynamically registers a new XDR type in a thread-safe manner.
 // It returns an error if name is empty or already registered.
-func RegisterType(name string, ctor func() any, priority int) error {
+func registerType(name string, ctor func() any, priority int) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return fmt.Errorf("%w: type name must not be empty", ErrInvalidArgument)
@@ -262,30 +262,30 @@ func normalizeInput(s string) string {
 }
 
 // DiagnosticStage identifies the decoding stage that failed.
-type DiagnosticStage string
+type diagnosticStage string
 
 const (
 	// StageBase64 means the payload failed while being base64-decoded.
-	StageBase64 DiagnosticStage = "base64"
+	stageBase64 diagnosticStage = "base64"
 	// StageXDR means the payload was valid base64 but failed XDR decoding.
-	StageXDR DiagnosticStage = "xdr"
+	stageXDR diagnosticStage = "xdr"
 )
 
 // DiagnosticReason classifies a decode failure so callers can branch on it
 // without parsing the message.
-type DiagnosticReason string
+type diagnosticReason string
 
 const (
 	// ReasonIllegalCharacter is a byte outside the base64 alphabet.
-	ReasonIllegalCharacter DiagnosticReason = "illegal character"
+	reasonIllegalCharacter diagnosticReason = "illegal character"
 	// ReasonPadding is malformed or missing base64 padding.
-	ReasonPadding DiagnosticReason = "invalid padding"
+	reasonPadding diagnosticReason = "invalid padding"
 	// ReasonTruncated means the input ended before the structure did.
-	ReasonTruncated DiagnosticReason = "truncated payload"
+	reasonTruncated diagnosticReason = "truncated payload"
 	// ReasonTrailingBytes means decoding succeeded but bytes were left over.
-	ReasonTrailingBytes DiagnosticReason = "trailing bytes"
+	reasonTrailingBytes diagnosticReason = "trailing bytes"
 	// ReasonMalformed covers structural XDR errors such as bad union tags.
-	ReasonMalformed DiagnosticReason = "malformed structure"
+	reasonMalformed diagnosticReason = "malformed structure"
 )
 
 // DecodeDiagnostic reports exactly where and why a payload failed to decode.
@@ -298,9 +298,9 @@ const (
 // The type implements error and unwraps to both the stage sentinel
 // (ErrInvalidBase64 or ErrInvalidXDR) and the underlying decoder error, so
 // errors.Is and errors.As work as usual.
-type DecodeDiagnostic struct {
-	Stage    DiagnosticStage
-	Reason   DiagnosticReason
+type decodeDiagnostic struct {
+	Stage    diagnosticStage
+	Reason   diagnosticReason
 	Offset   int
 	Total    int
 	TypeName string
@@ -308,9 +308,9 @@ type DecodeDiagnostic struct {
 }
 
 // Error renders a compact, byte-accurate description of the failure.
-func (d *DecodeDiagnostic) Error() string {
+func (d *decodeDiagnostic) Error() string {
 	var b strings.Builder
-	if d.Stage == StageBase64 {
+	if d.Stage == stageBase64 {
 		b.WriteString("invalid base64")
 	} else {
 		b.WriteString("invalid XDR")
@@ -330,9 +330,9 @@ func (d *DecodeDiagnostic) Error() string {
 
 // Unwrap exposes both the stage sentinel and the decoder error to errors.Is
 // and errors.As.
-func (d *DecodeDiagnostic) Unwrap() []error {
+func (d *decodeDiagnostic) Unwrap() []error {
 	sentinel := ErrInvalidXDR
-	if d.Stage == StageBase64 {
+	if d.Stage == stageBase64 {
 		sentinel = ErrInvalidBase64
 	}
 	if d.Err == nil {
@@ -350,9 +350,9 @@ func decodeBase64(payload string) ([]byte, error) {
 		return raw, nil
 	}
 
-	diag := &DecodeDiagnostic{
-		Stage:  StageBase64,
-		Reason: ReasonPadding,
+	diag := &decodeDiagnostic{
+		Stage:  stageBase64,
+		Reason: reasonPadding,
 		Offset: 0,
 		Total:  len(payload),
 		Err:    err,
@@ -366,12 +366,12 @@ func decodeBase64(payload string) ([]byte, error) {
 		}
 		badByte := diag.Offset < len(payload) && !isBase64Byte(payload[diag.Offset])
 		if badByte {
-			diag.Reason = ReasonIllegalCharacter
+			diag.Reason = reasonIllegalCharacter
 		}
 		// Otherwise the characters are legal but the group is incomplete or
 		// mis-padded, which is what a truncated paste looks like.
 	} else {
-		diag.Reason = ReasonMalformed
+		diag.Reason = reasonMalformed
 	}
 	return nil, diag
 }
@@ -420,9 +420,9 @@ func unmarshalXDR(raw []byte, dest any, typeName string) (err error) {
 	opts := xdr.DecodeOptions{MaxInputLen: len(raw), MaxDepth: xdr3.DecodeDefaultMaxDepth}
 	defer func() {
 		if r := recover(); r != nil {
-			err = &DecodeDiagnostic{
-				Stage:    StageXDR,
-				Reason:   ReasonMalformed,
+			err = &decodeDiagnostic{
+				Stage:    stageXDR,
+				Reason:   reasonMalformed,
 				Offset:   cr.lastReadStart,
 				Total:    len(raw),
 				TypeName: typeName,
@@ -433,14 +433,14 @@ func unmarshalXDR(raw []byte, dest any, typeName string) (err error) {
 
 	_, decErr := xdr.UnmarshalWithOptions(cr, dest, opts)
 	if decErr != nil {
-		reason := ReasonMalformed
+		reason := reasonMalformed
 		offset := cr.lastReadStart
 		if errors.Is(decErr, io.EOF) || errors.Is(decErr, io.ErrUnexpectedEOF) {
-			reason = ReasonTruncated
+			reason = reasonTruncated
 			offset = len(raw)
 		}
-		return &DecodeDiagnostic{
-			Stage:    StageXDR,
+		return &decodeDiagnostic{
+			Stage:    stageXDR,
 			Reason:   reason,
 			Offset:   offset,
 			Total:    len(raw),
@@ -449,9 +449,9 @@ func unmarshalXDR(raw []byte, dest any, typeName string) (err error) {
 		}
 	}
 	if cr.offset != len(raw) {
-		return &DecodeDiagnostic{
-			Stage:    StageXDR,
-			Reason:   ReasonTrailingBytes,
+		return &decodeDiagnostic{
+			Stage:    stageXDR,
+			Reason:   reasonTrailingBytes,
 			Offset:   cr.offset,
 			Total:    len(raw),
 			TypeName: typeName,
@@ -484,7 +484,7 @@ func valueFromDecoded(t xdrType, dest any) (*Value, error) {
 // noMatchError preserves ErrNoMatch while carrying the closest diagnostic so
 // callers still learn where the payload went wrong.
 type noMatchError struct {
-	diagnostic *DecodeDiagnostic
+	diagnostic *decodeDiagnostic
 }
 
 func (e *noMatchError) Error() string {
@@ -509,7 +509,7 @@ func (e *noMatchError) Unwrap() []error {
 // Memo and a native Asset, for example, are both the four zero bytes
 // "AAAAAA==". Callers that need certainty should use DecodeAs.
 func Detect(payload string) ([]Candidate, error) {
-	return DetectContext(context.Background(), payload)
+	return detectContext(context.Background(), payload)
 }
 
 // DetectAll decodes payload against every registered XDR type and returns all
@@ -522,13 +522,13 @@ func Detect(payload string) ([]Candidate, error) {
 // Memo and a native Asset, for example, are both the four zero bytes
 // "AAAAAA==". Callers that need certainty should use DecodeAs.
 func DetectAll(payload string) ([]Candidate, error) {
-	return DetectContext(context.Background(), payload)
+	return detectContext(context.Background(), payload)
 }
 
 // DetectContext is Detect bounded by ctx, which is checked between registry
 // candidates and while trees are built. A single XDR unmarshal is not
 // interruptible, so cap the payload size as well.
-func DetectContext(ctx context.Context, payload string) ([]Candidate, error) {
+func detectContext(ctx context.Context, payload string) ([]Candidate, error) {
 	if err := interrupted(ctx, "detect"); err != nil {
 		return nil, err
 	}
@@ -542,7 +542,7 @@ func DetectContext(ctx context.Context, payload string) ([]Candidate, error) {
 	}
 
 	var out []Candidate
-	var closest *DecodeDiagnostic
+	var closest *decodeDiagnostic
 	for _, t := range registryEntries() {
 		if detectExcluded[t.name] {
 			continue
@@ -555,7 +555,7 @@ func DetectContext(ctx context.Context, payload string) ([]Candidate, error) {
 			return nil, err
 		}
 		if decErr != nil {
-			var diag *DecodeDiagnostic
+			var diag *decodeDiagnostic
 			if errors.As(decErr, &diag) && (closest == nil || diag.Offset > closest.Offset) {
 				closest = diag
 			}
@@ -620,12 +620,12 @@ func countNodes(n *Node) int {
 // Use Detect when the caller needs to know that the input was ambiguous, or
 // DecodeAs when the type is already known.
 func Decode(payload string) (*Value, error) {
-	return DecodeContext(context.Background(), payload)
+	return decodeContext(context.Background(), payload)
 }
 
 // DecodeContext is Decode bounded by ctx. See DetectContext.
-func DecodeContext(ctx context.Context, payload string) (*Value, error) {
-	cands, err := DetectContext(ctx, payload)
+func decodeContext(ctx context.Context, payload string) (*Value, error) {
+	cands, err := detectContext(ctx, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -635,11 +635,11 @@ func DecodeContext(ctx context.Context, payload string) (*Value, error) {
 // DecodeAs decodes payload as the named XDR type. The name is matched
 // case-insensitively against TypeNames.
 func DecodeAs(payload, typeName string) (*Value, error) {
-	return DecodeAsContext(context.Background(), payload, typeName)
+	return decodeAsContext(context.Background(), payload, typeName)
 }
 
 // DecodeAsContext is DecodeAs bounded by ctx.
-func DecodeAsContext(ctx context.Context, payload, typeName string) (*Value, error) {
+func decodeAsContext(ctx context.Context, payload, typeName string) (*Value, error) {
 	if err := interrupted(ctx, "decode"); err != nil {
 		return nil, err
 	}
@@ -667,7 +667,7 @@ func DecodeAsContext(ctx context.Context, payload, typeName string) (*Value, err
 }
 
 // ValidationResult describes a successful Validate call.
-type ValidationResult struct {
+type validationResult struct {
 	// Type is the XDR type the payload validated as.
 	Type string
 	// Bytes is the size of the decoded binary payload.
@@ -687,7 +687,7 @@ type ValidationResult struct {
 // materialising trees. The returned error is a *DecodeDiagnostic whenever the
 // failure has a byte offset, so callers can report exactly where decoding
 // stopped.
-func Validate(payload, typeName string) (*ValidationResult, error) {
+func Validate(payload, typeName string) (*validationResult, error) {
 	payload = normalizeInput(payload)
 	if payload == "" {
 		return nil, ErrEmptyInput
@@ -704,7 +704,7 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 				if err := unmarshalXDR(raw, t.new(), t.name); err != nil {
 					return nil, err
 				}
-				return &ValidationResult{Type: t.name, Bytes: len(raw)}, nil
+				return &validationResult{Type: t.name, Bytes: len(raw)}, nil
 			}
 		}
 		return nil, fmt.Errorf("%w: %q (see `lens types` for the supported list)", ErrUnknownType, typeName)
@@ -727,12 +727,12 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 		return eligible[i].priority > eligible[j].priority
 	})
 
-	var closest *DecodeDiagnostic
-	var best *ValidationResult
+	var closest *decodeDiagnostic
+	var best *validationResult
 	matches := 0
 	for _, t := range eligible {
 		if err := unmarshalXDR(raw, t.new(), t.name); err != nil {
-			var diag *DecodeDiagnostic
+			var diag *decodeDiagnostic
 			if errors.As(err, &diag) && (closest == nil || diag.Offset > closest.Offset) {
 				closest = diag
 			}
@@ -740,7 +740,7 @@ func Validate(payload, typeName string) (*ValidationResult, error) {
 		}
 		matches++
 		if best == nil {
-			best = &ValidationResult{Type: t.name, Bytes: len(raw)}
+			best = &validationResult{Type: t.name, Bytes: len(raw)}
 		}
 	}
 	if best == nil {

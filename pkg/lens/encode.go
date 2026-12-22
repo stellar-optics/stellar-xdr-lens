@@ -39,7 +39,7 @@ import (
 // value and works for every registered type.
 
 // ErrInvalidJSON is returned when encoder input is not valid JSON.
-var ErrInvalidJSON = errors.New("invalid JSON input")
+var errInvalidJSON = errors.New("invalid JSON input")
 
 // Encode serializes a decoded value back to base64 XDR. It is the inverse of
 // Decode and DecodeAs: the result decodes to the same type and, for canonical
@@ -67,17 +67,17 @@ func Encode(v *Value) (string, error) {
 func EncodeJSON(data []byte) (string, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
-		return "", fmt.Errorf("%w: empty input", ErrInvalidJSON)
+		return "", fmt.Errorf("%w: empty input", errInvalidJSON)
 	}
 
 	var doc map[string]any
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	if err := dec.Decode(&doc); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrInvalidJSON, err)
+		return "", fmt.Errorf("%w: %w", errInvalidJSON, err)
 	}
 	if dec.More() {
-		return "", fmt.Errorf("%w: trailing data after the JSON document", ErrInvalidJSON)
+		return "", fmt.Errorf("%w: trailing data after the JSON document", errInvalidJSON)
 	}
 
 	for _, key := range []string{"xdr", "base64", "payload", "raw"} {
@@ -116,14 +116,14 @@ func EncodeJSONAs(typeName string, data []byte) (string, error) {
 	}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
-		return "", fmt.Errorf("%w: empty input", ErrInvalidJSON)
+		return "", fmt.Errorf("%w: empty input", errInvalidJSON)
 	}
 
 	var value any
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	if err := dec.Decode(&value); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrInvalidJSON, err)
+		return "", fmt.Errorf("%w: %w", errInvalidJSON, err)
 	}
 
 	// Accept a full {"type": ..., "value": ...} document as well as a bare

@@ -11,31 +11,31 @@ import (
 
 // SimulationKind names the root-cause category of a simulateTransaction
 // failure. It is a stable, machine-readable value for scripts and CI gates.
-type SimulationKind string
+type simulationKind string
 
 const (
 	// SimulationKindSuccess indicates simulation reported no error.
-	SimulationKindSuccess SimulationKind = "success"
+	simulationKindSuccess simulationKind = "success"
 	// SimulationKindMissingFootprint indicates the footprint omits keys the
 	// contract reads or writes.
-	SimulationKindMissingFootprint SimulationKind = "missing_footprint"
+	simulationKindMissingFootprint simulationKind = "missing_footprint"
 	// SimulationKindCPUExceeded indicates the declared CPU budget was too small.
-	SimulationKindCPUExceeded SimulationKind = "cpu_exceeded"
+	simulationKindCPUExceeded simulationKind = "cpu_exceeded"
 	// SimulationKindMemoryExceeded indicates the declared memory budget was too small.
-	SimulationKindMemoryExceeded SimulationKind = "memory_exceeded"
+	simulationKindMemoryExceeded simulationKind = "memory_exceeded"
 	// SimulationKindInsufficientFee indicates the refundable fee cannot cover
 	// rent and events.
-	SimulationKindInsufficientFee SimulationKind = "insufficient_fee"
+	simulationKindInsufficientFee simulationKind = "insufficient_fee"
 	// SimulationKindArchivedEntry indicates the footprint touches an archived entry.
-	SimulationKindArchivedEntry SimulationKind = "archived_entry"
+	simulationKindArchivedEntry simulationKind = "archived_entry"
 	// SimulationKindAuthMissing indicates required Soroban auth entries are absent.
-	SimulationKindAuthMissing SimulationKind = "auth_missing"
+	simulationKindAuthMissing simulationKind = "auth_missing"
 	// SimulationKindContractTrapped indicates the contract panicked or returned an error.
-	SimulationKindContractTrapped SimulationKind = "contract_trapped"
+	simulationKindContractTrapped simulationKind = "contract_trapped"
 	// SimulationKindInvalidInput indicates the request itself was malformed.
-	SimulationKindInvalidInput SimulationKind = "invalid_input"
+	simulationKindInvalidInput simulationKind = "invalid_input"
 	// SimulationKindUnknown covers errors that match no known pattern.
-	SimulationKindUnknown SimulationKind = "unknown"
+	simulationKindUnknown simulationKind = "unknown"
 )
 
 // SimulationResponse is the offline subset of a Soroban RPC
@@ -63,20 +63,20 @@ type SimulationResponse struct {
 	// for the transaction (the real simulateTransaction field name).
 	TransactionData string `json:"transactionData,omitempty"`
 	// RestorePreamble is set when a restore-footprint operation must run first.
-	RestorePreamble *SimulationRestorePreamble `json:"restorePreamble,omitempty"`
+	RestorePreamble *simulationRestorePreamble `json:"restorePreamble,omitempty"`
 	// LatestLedger is the ledger the RPC simulated against.
 	LatestLedger uint32 `json:"latestLedger,omitempty"`
 }
 
 // SimulationRestorePreamble is the restore-footprint preamble returned by
 // simulateTransaction when archived entries must be restored before execution.
-type SimulationRestorePreamble struct {
+type simulationRestorePreamble struct {
 	TransactionData string `json:"transactionData,omitempty"`
 	MinResourceFee  int64  `json:"minResourceFee,omitempty"`
 }
 
 // UnmarshalJSON accepts minResourceFee as either a JSON string or a number.
-func (r *SimulationRestorePreamble) UnmarshalJSON(data []byte) error {
+func (r *simulationRestorePreamble) UnmarshalJSON(data []byte) error {
 	var aux struct {
 		TransactionData string          `json:"transactionData"`
 		MinResourceFee  json.RawMessage `json:"minResourceFee"`
@@ -102,7 +102,7 @@ func (r *SimulationResponse) UnmarshalJSON(data []byte) error {
 		MemoryBytesLimit     uint64                     `json:"memoryBytesLimit"`
 		MinResourceFee       json.RawMessage            `json:"minResourceFee"`
 		TransactionData      string                     `json:"transactionData"`
-		RestorePreamble      *SimulationRestorePreamble `json:"restorePreamble"`
+		RestorePreamble      *simulationRestorePreamble `json:"restorePreamble"`
 		LatestLedger         uint32                     `json:"latestLedger"`
 		Cost                 *struct {
 			CPUInsns json.RawMessage `json:"cpuInsns"`
@@ -172,11 +172,11 @@ func parseFlexibleUint64(raw json.RawMessage) uint64 {
 }
 
 // SimulationDiagnosis explains a simulateTransaction failure in plain English.
-type SimulationDiagnosis struct {
+type simulationDiagnosis struct {
 	// Success reports whether simulation succeeded.
 	Success bool `json:"success"`
 	// Kind is the machine-readable root-cause category.
-	Kind SimulationKind `json:"kind"`
+	Kind simulationKind `json:"kind"`
 	// Summary explains the failure in one or two sentences.
 	Summary string `json:"summary"`
 	// Hint suggests what to do about it. Empty on success.
@@ -189,7 +189,7 @@ type SimulationDiagnosis struct {
 
 // SimulationResourceUsage summarises the resource costs reported by a
 // simulation response. Counters come from transactionData when it decodes.
-type SimulationResourceUsage struct {
+type simulationResourceUsage struct {
 	CPUInstructions int64 `json:"cpuInstructions"`
 	MemoryBytes     int64 `json:"memoryBytes"`
 	DiskReadBytes   int64 `json:"diskReadBytes"`
@@ -197,7 +197,7 @@ type SimulationResourceUsage struct {
 }
 
 // SimulationRestoreSummary describes the restore preamble when present.
-type SimulationRestoreSummary struct {
+type simulationRestoreSummary struct {
 	Required        bool   `json:"required"`
 	MinResourceFee  int64  `json:"minResourceFee,omitempty"`
 	TransactionData string `json:"transactionData,omitempty"`
@@ -205,31 +205,33 @@ type SimulationRestoreSummary struct {
 
 // SimulationExplanation is the offline explanation of a simulateTransaction
 // JSON response: outcome, refundable fee, resource usage and restore preamble.
-type SimulationExplanation struct {
+type simulationExplanation struct {
+	SchemaVersion   int                       `json:"schemaVersion"`
 	Success         bool                      `json:"success"`
-	Kind            SimulationKind            `json:"kind"`
+	Kind            simulationKind            `json:"kind"`
 	Summary         string                    `json:"summary"`
 	Hint            string                    `json:"hint,omitempty"`
 	Detail          string                    `json:"detail,omitempty"`
 	RefundableFee   int64                     `json:"refundableFee,omitempty"`
-	Resources       SimulationResourceUsage   `json:"resources"`
-	RestorePreamble *SimulationRestoreSummary `json:"restorePreamble,omitempty"`
+	Resources       simulationResourceUsage   `json:"resources"`
+	RestorePreamble *simulationRestoreSummary `json:"restorePreamble,omitempty"`
 }
 
 // SummarizeSimulationResponse explains a parsed simulateTransaction response.
-func SummarizeSimulationResponse(resp *SimulationResponse) (*SimulationExplanation, error) {
+func SummarizeSimulationResponse(resp *SimulationResponse) (*simulationExplanation, error) {
 	diag, err := DiagnoseSimulationResponse(resp)
 	if err != nil {
 		return nil, err
 	}
-	exp := &SimulationExplanation{
+	exp := &simulationExplanation{
+		SchemaVersion: 1,
 		Success:       diag.Success,
 		Kind:          diag.Kind,
 		Summary:       diag.Summary,
 		Hint:          diag.Hint,
 		Detail:        diag.Detail,
 		RefundableFee: resp.MinResourceFee,
-		Resources: SimulationResourceUsage{
+		Resources: simulationResourceUsage{
 			CPUInstructions: int64(resp.CPUInstructionsUsed),
 			MemoryBytes:     int64(resp.MemoryBytesUsed),
 		},
@@ -243,7 +245,7 @@ func SummarizeSimulationResponse(resp *SimulationResponse) (*SimulationExplanati
 		exp.Resources.WriteBytes = int64(data.Resources.WriteBytes)
 	}
 	if resp.RestorePreamble != nil {
-		restore := &SimulationRestoreSummary{
+		restore := &simulationRestoreSummary{
 			Required:        true,
 			MinResourceFee:  resp.RestorePreamble.MinResourceFee,
 			TransactionData: resp.RestorePreamble.TransactionData,
@@ -257,7 +259,7 @@ func SummarizeSimulationResponse(resp *SimulationResponse) (*SimulationExplanati
 }
 
 // ExplainSimulationResponse is an alias for SummarizeSimulationResponse.
-func ExplainSimulationResponse(resp *SimulationResponse) (*SimulationExplanation, error) {
+func explainSimulationResponse(resp *SimulationResponse) (*simulationExplanation, error) {
 	return SummarizeSimulationResponse(resp)
 }
 
@@ -273,7 +275,7 @@ func decodeSimulationTransactionData(payload string) (xdr.SorobanTransactionData
 }
 
 // String renders the explanation as a stable human-readable block.
-func (e *SimulationExplanation) String() string {
+func (e *simulationExplanation) String() string {
 	if e == nil {
 		return ""
 	}
@@ -311,18 +313,18 @@ func (e *SimulationExplanation) String() string {
 // error return. An empty error means success.
 //
 // The function is purely local: no network, no clock, no environment.
-func DiagnoseSimulationError(errMsg string) (*SimulationDiagnosis, error) {
+func diagnoseSimulationError(errMsg string) (*simulationDiagnosis, error) {
 	trimmed := strings.TrimSpace(errMsg)
 	if trimmed == "" {
-		return &SimulationDiagnosis{
+		return &simulationDiagnosis{
 			Success: true,
-			Kind:    SimulationKindSuccess,
+			Kind:    simulationKindSuccess,
 			Summary: "Simulation succeeded with no reported error.",
 		}, nil
 	}
 	lower := strings.ToLower(trimmed)
 	kind := classifySimulationError(lower)
-	d := &SimulationDiagnosis{
+	d := &simulationDiagnosis{
 		Success: false,
 		Kind:    kind,
 		Detail:  trimmed,
@@ -334,7 +336,7 @@ func DiagnoseSimulationError(errMsg string) (*SimulationDiagnosis, error) {
 // DiagnoseSimulationResponse diagnoses a full simulation response, preferring
 // structured fields (missing keys, resource counters) over error-text
 // matching when both are present.
-func DiagnoseSimulationResponse(resp *SimulationResponse) (*SimulationDiagnosis, error) {
+func DiagnoseSimulationResponse(resp *SimulationResponse) (*simulationDiagnosis, error) {
 	if resp == nil {
 		return nil, fmt.Errorf("%w: cannot diagnose nil simulation response", ErrInvalidArgument)
 	}
@@ -342,30 +344,30 @@ func DiagnoseSimulationResponse(resp *SimulationResponse) (*SimulationDiagnosis,
 		// Resource counters alone can still prove exhaustion even when the
 		// error string is absent (some RPC versions omit it).
 		if resp.CPUInstructionsLimit > 0 && resp.CPUInstructionsUsed > resp.CPUInstructionsLimit {
-			d := &SimulationDiagnosis{Success: false, Kind: SimulationKindCPUExceeded}
+			d := &simulationDiagnosis{Success: false, Kind: simulationKindCPUExceeded}
 			d.Summary, d.Hint = simulationSummaryHint(d.Kind, "")
 			d.Detail = fmt.Sprintf("CPU instructions used %d exceed limit %d", resp.CPUInstructionsUsed, resp.CPUInstructionsLimit)
 			return d, nil
 		}
 		if resp.MemoryBytesLimit > 0 && resp.MemoryBytesUsed > resp.MemoryBytesLimit {
-			d := &SimulationDiagnosis{Success: false, Kind: SimulationKindMemoryExceeded}
+			d := &simulationDiagnosis{Success: false, Kind: simulationKindMemoryExceeded}
 			d.Summary, d.Hint = simulationSummaryHint(d.Kind, "")
 			d.Detail = fmt.Sprintf("memory used %d bytes exceeds limit %d bytes", resp.MemoryBytesUsed, resp.MemoryBytesLimit)
 			return d, nil
 		}
-		return &SimulationDiagnosis{
+		return &simulationDiagnosis{
 			Success: true,
-			Kind:    SimulationKindSuccess,
+			Kind:    simulationKindSuccess,
 			Summary: "Simulation succeeded with no reported error.",
 		}, nil
 	}
-	d, err := DiagnoseSimulationError(resp.Error)
+	d, err := diagnoseSimulationError(resp.Error)
 	if err != nil {
 		return nil, err
 	}
 	// Structured keys beat anything guessed from prose.
 	if len(resp.MissingKeys) > 0 {
-		d.Kind = SimulationKindMissingFootprint
+		d.Kind = simulationKindMissingFootprint
 		d.MissingKeys = append([]string(nil), resp.MissingKeys...)
 		d.Summary, d.Hint = simulationSummaryHint(d.Kind, resp.Error)
 		if d.Detail == "" {
@@ -373,13 +375,13 @@ func DiagnoseSimulationResponse(resp *SimulationResponse) (*SimulationDiagnosis,
 		}
 	}
 	// Attach resource detail when the counters are populated.
-	if d.Kind == SimulationKindCPUExceeded && resp.CPUInstructionsLimit > 0 {
+	if d.Kind == simulationKindCPUExceeded && resp.CPUInstructionsLimit > 0 {
 		d.Detail = fmt.Sprintf("%s (used %d of %d CPU instructions)", detailOr(d.Detail, "CPU budget exceeded"), resp.CPUInstructionsUsed, resp.CPUInstructionsLimit)
 	}
-	if d.Kind == SimulationKindMemoryExceeded && resp.MemoryBytesLimit > 0 {
+	if d.Kind == simulationKindMemoryExceeded && resp.MemoryBytesLimit > 0 {
 		d.Detail = fmt.Sprintf("%s (used %d of %d memory bytes)", detailOr(d.Detail, "memory budget exceeded"), resp.MemoryBytesUsed, resp.MemoryBytesLimit)
 	}
-	if d.Kind == SimulationKindInsufficientFee && resp.MinResourceFee > 0 {
+	if d.Kind == simulationKindInsufficientFee && resp.MinResourceFee > 0 {
 		d.Hint = fmt.Sprintf("%s Simulation recommends at least %d stroops of refundable fee.", d.Hint, resp.MinResourceFee)
 	}
 	return d, nil
@@ -387,13 +389,13 @@ func DiagnoseSimulationResponse(resp *SimulationResponse) (*SimulationDiagnosis,
 
 // DiagnoseMissingFootprint builds a diagnosis for explicitly listed footprint
 // keys, for callers that already extracted them from an RPC payload.
-func DiagnoseMissingFootprint(missingKeys []string) (*SimulationDiagnosis, error) {
+func diagnoseMissingFootprint(missingKeys []string) (*simulationDiagnosis, error) {
 	if len(missingKeys) == 0 {
 		return nil, fmt.Errorf("%w: missing footprint diagnosis requires at least one key", ErrInvalidArgument)
 	}
-	d := &SimulationDiagnosis{
+	d := &simulationDiagnosis{
 		Success:     false,
-		Kind:        SimulationKindMissingFootprint,
+		Kind:        simulationKindMissingFootprint,
 		MissingKeys: append([]string(nil), missingKeys...),
 	}
 	d.Summary, d.Hint = simulationSummaryHint(d.Kind, "")
@@ -408,22 +410,22 @@ func DiagnoseMissingFootprint(missingKeys []string) (*SimulationDiagnosis, error
 
 // DiagnoseResourceExhaustion builds a CPU/memory exhaustion diagnosis from
 // used and limit counters, for callers that track budgets numerically.
-func DiagnoseResourceExhaustion(cpuUsed, cpuLimit, memUsed, memLimit uint64) (*SimulationDiagnosis, error) {
+func diagnoseResourceExhaustion(cpuUsed, cpuLimit, memUsed, memLimit uint64) (*simulationDiagnosis, error) {
 	cpuOver := cpuLimit > 0 && cpuUsed > cpuLimit
 	memOver := memLimit > 0 && memUsed > memLimit
 	if !cpuOver && !memOver {
-		return &SimulationDiagnosis{
+		return &simulationDiagnosis{
 			Success: true,
-			Kind:    SimulationKindSuccess,
+			Kind:    simulationKindSuccess,
 			Summary: "Resource usage fits inside the declared budgets.",
 		}, nil
 	}
 	// CPU is the binding constraint in practice, so report it first when both fire.
-	kind := SimulationKindMemoryExceeded
+	kind := simulationKindMemoryExceeded
 	if cpuOver {
-		kind = SimulationKindCPUExceeded
+		kind = simulationKindCPUExceeded
 	}
-	d := &SimulationDiagnosis{Success: false, Kind: kind}
+	d := &simulationDiagnosis{Success: false, Kind: kind}
 	d.Summary, d.Hint = simulationSummaryHint(kind, "")
 	if cpuOver {
 		d.Detail = fmt.Sprintf("CPU instructions used %d exceed limit %d", cpuUsed, cpuLimit)
@@ -438,40 +440,40 @@ func DiagnoseResourceExhaustion(cpuUsed, cpuLimit, memUsed, memLimit uint64) (*S
 	return d, nil
 }
 
-func classifySimulationError(lower string) SimulationKind {
+func classifySimulationError(lower string) simulationKind {
 	switch {
 	case containsAny(lower, []string{"missing footprint", "footprint key", "key not in footprint", "unknown ledger key", "readwrite footprint", "readonly footprint"}):
-		return SimulationKindMissingFootprint
+		return simulationKindMissingFootprint
 	case containsAny(lower, []string{"cpu", "instruction", "budget exceeded", "exceeded limit", "resource limit exceeded"}):
 		// Disambiguate memory from CPU when both vocabularies appear.
 		if containsAny(lower, []string{"memory", "mem ", "ram"}) && !containsAny(lower, []string{"cpu", "instruction"}) {
-			return SimulationKindMemoryExceeded
+			return simulationKindMemoryExceeded
 		}
 		if containsAny(lower, []string{"memory"}) && containsAny(lower, []string{"cpu", "instruction"}) {
 			// Prefer the explicitly named resource when the message names one.
 			if strings.Contains(lower, "memory") && strings.Index(lower, "memory") < strings.Index(lower, "cpu") {
-				return SimulationKindMemoryExceeded
+				return simulationKindMemoryExceeded
 			}
 		}
 		if containsAny(lower, []string{"memory", "mem "}) {
-			return SimulationKindMemoryExceeded
+			return simulationKindMemoryExceeded
 		}
-		return SimulationKindCPUExceeded
+		return simulationKindCPUExceeded
 	case containsAny(lower, []string{"insufficient refundable", "refundable fee", "min resource fee", "fee too small", "insufficient fee"}):
-		return SimulationKindInsufficientFee
+		return simulationKindInsufficientFee
 	case containsAny(lower, []string{"archived", "expired entry", "frozen key", "restore footprint", "needs restore", "ttl"}):
-		return SimulationKindArchivedEntry
+		return simulationKindArchivedEntry
 	case containsAny(lower, []string{"auth", "authorization", "signature missing", "not authorized by"}):
 		// "not authorized" also appears in classic payment failures; in a
 		// simulation context it still means a missing Soroban auth entry, so
 		// keep the simulation-specific wording.
-		return SimulationKindAuthMissing
+		return simulationKindAuthMissing
 	case containsAny(lower, []string{"trapped", "panic", "contract error", "scerror", "host error", "abort"}):
-		return SimulationKindContractTrapped
+		return simulationKindContractTrapped
 	case containsAny(lower, []string{"malformed", "invalid input", "invalid footprint", "parse error", "bad request", "invalid"}):
-		return SimulationKindInvalidInput
+		return simulationKindInvalidInput
 	default:
-		return SimulationKindUnknown
+		return simulationKindUnknown
 	}
 }
 
@@ -484,7 +486,7 @@ func containsAny(s string, subs []string) bool {
 	return false
 }
 
-func simulationSummaryHint(kind SimulationKind, errMsg string) (summary, hint string) {
+func simulationSummaryHint(kind simulationKind, errMsg string) (summary, hint string) {
 	errSuffix := ""
 	if trimmed := strings.TrimSpace(errMsg); trimmed != "" {
 		// Keep the raw text available in prose without letting a huge RPC blob dominate.
@@ -494,28 +496,28 @@ func simulationSummaryHint(kind SimulationKind, errMsg string) (summary, hint st
 		errSuffix = " RPC reported: " + trimmed
 	}
 	switch kind {
-	case SimulationKindMissingFootprint:
+	case simulationKindMissingFootprint:
 		return "Simulation failed: the transaction footprint omits ledger keys the contract needs." + errSuffix,
 			"Re-run simulation and use the footprint it returns verbatim; do not hand-edit readOnly/readWrite keys. Every key the contract reads or writes must be listed."
-	case SimulationKindCPUExceeded:
+	case simulationKindCPUExceeded:
 		return "Simulation failed: the contract exceeded its declared CPU (instruction) budget." + errSuffix,
 			"Raise the CPU instructions in the Soroban resource declaration, starting from the simulation's recommended values with headroom. If the cost keeps growing, the contract loop itself needs optimisation."
-	case SimulationKindMemoryExceeded:
+	case simulationKindMemoryExceeded:
 		return "Simulation failed: the contract exceeded its declared memory budget." + errSuffix,
 			"Raise the memory bytes in the Soroban resource declaration from the simulation's recommended values. Persistently high usage means the contract holds too much state per call."
-	case SimulationKindInsufficientFee:
+	case simulationKindInsufficientFee:
 		return "Simulation failed: the refundable fee cannot cover rent and events." + errSuffix,
 			"Raise the refundable resource fee. Simulation reports the minimum required amount; add headroom for ledger growth."
-	case SimulationKindArchivedEntry:
+	case simulationKindArchivedEntry:
 		return "Simulation failed: the footprint touches an archived (expired) ledger entry." + errSuffix,
 			"Restore the entry with a restore-footprint operation before simulating again, or extend its TTL with extend-footprint-TTL."
-	case SimulationKindAuthMissing:
+	case simulationKindAuthMissing:
 		return "Simulation failed: required Soroban authorization entries are missing." + errSuffix,
 			"Collect the missing auth entries (sign the authorizeEntry payloads with the invoking accounts) and resubmit them with the transaction."
-	case SimulationKindContractTrapped:
+	case simulationKindContractTrapped:
 		return "Simulation failed inside the contract itself: it panicked or returned an error." + errSuffix,
 			"This is a contract bug or a bad argument, not a resource problem. Read the diagnostic events and the panic string, then fix the call or the contract."
-	case SimulationKindInvalidInput:
+	case simulationKindInvalidInput:
 		return "Simulation rejected the request as malformed." + errSuffix,
 			"Validate the transaction envelope and the simulation request fields against the RPC schema before retrying."
 	default:
