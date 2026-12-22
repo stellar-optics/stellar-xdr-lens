@@ -210,8 +210,8 @@ func EncodeJSONValue(typeName string, value any) (encoded string, err error) {
 // as those raised by XDR accessor methods on zero or malformed values, take the
 // same path and produce a normal invalid-argument error.
 func logEncoderPanic(typeName string, r any) {
-	fmt.Fprintln(os.Stderr, "lens: encoder panicked on", typeName, "input:", r)
-	fmt.Print(string(debug.Stack()))
+	_, _ = fmt.Fprintln(os.Stderr, "lens: encoder panicked on", typeName, "input:", r)
+	_, _ = fmt.Print(string(debug.Stack()))
 }
 
 // registryType resolves a type name case-insensitively.
