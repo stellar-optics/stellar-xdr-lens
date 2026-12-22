@@ -415,6 +415,10 @@
       "trustline_entry_v2": {
         "type": "TrustLineEntry",
         "description": "Pool-share trustline whose v1 ext nests a v2: liquidity pool use count 5."
+      },
+      "ledger_close_meta_v1_evictions": {
+        "type": "LedgerCloseMeta",
+        "description": "LedgerCloseMeta V1 with two evicted keys: one persistent contract data key and one contract code key."
       }
     }
   }

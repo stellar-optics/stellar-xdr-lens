@@ -54,6 +54,8 @@ func init() {
 	registerDerivedNodeFields(reflect.TypeOf(xdr.CreateContractArgs{}), "ContractID")
 	registerDerivedNodeFields(reflect.TypeOf(xdr.CreateContractArgsV2{}), "ContractID")
 	registerDerivedNodeFields(reflect.TypeOf(xdr.ContractIdPreimage{}), "ContractID")
+	registerDerivedNodeFields(reflect.TypeOf(xdr.LedgerCloseMetaV1{}), "EvictionSummary")
+	registerDerivedNodeFields(reflect.TypeOf(xdr.LedgerCloseMetaV2{}), "EvictionSummary")
 }
 
 // enrich looks up and applies the Enricher registered for rv's type.

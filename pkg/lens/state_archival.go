@@ -3,6 +3,8 @@ package lens
 import (
 	"fmt"
 	"reflect"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -20,6 +22,8 @@ func init() {
 	fieldNotes["LiveUntilLedgerSeq"] = liveUntilLedgerNote
 	nodeHooks[reflect.TypeOf(xdr.TtlEntry{})] = enrichTtlEntry
 	nodeHooks[reflect.TypeOf(xdr.LedgerKeyTtl{})] = enrichTtlEntry
+	nodeHooks[reflect.TypeOf(xdr.LedgerCloseMetaV1{})] = enrichEvictionMeta
+	nodeHooks[reflect.TypeOf(xdr.LedgerCloseMetaV2{})] = enrichEvictionMeta
 }
 
 // LedgerCloseInterval is the protocol's target time between ledger closes.
@@ -108,4 +112,64 @@ func ttlKeyHashNote(n *Node, hash xdr.Hash) {
 	}
 	kh.Value = hash.HexString()
 	kh.Note = "state archival key hash: contract code or contract data"
+}
+
+// enrichEvictionMeta adds the eviction summary to a LedgerCloseMeta V1 or V2
+// node and annotates each evicted key with its entry kind and, where it has
+// one, its contract address. The summary is prepended so it appears at the
+// top of the meta output; the wire fields are left untouched.
+func enrichEvictionMeta(n *Node, v any) {
+	var keys []xdr.LedgerKey
+	switch meta := v.(type) {
+	case xdr.LedgerCloseMetaV1:
+		keys = meta.EvictedKeys
+	case xdr.LedgerCloseMetaV2:
+		keys = meta.EvictedKeys
+	default:
+		return
+	}
+	if len(keys) == 0 {
+		return
+	}
+	if list := n.Child("EvictedKeys"); list != nil {
+		for i, key := range keys {
+			if i >= len(list.Children) {
+				break
+			}
+			if list.Children[i].Note == "" {
+				list.Children[i].Note = footprintKeyNote(key)
+			}
+		}
+	}
+	summary := &Node{
+		Name:  "EvictionSummary",
+		Kind:  KindScalar,
+		Value: evictionSummary(keys),
+	}
+	n.Children = append([]*Node{summary}, n.Children...)
+}
+
+// evictionSummary counts evicted keys by entry type. Contract data and
+// contract code come first because they are the Soroban state the archival
+// mechanism exists to evict; any other ledger key type follows in name order.
+func evictionSummary(keys []xdr.LedgerKey) string {
+	counts := make(map[string]int, len(keys))
+	for _, key := range keys {
+		counts[ledgerKeyKindName(key)]++
+	}
+	parts := []string{
+		fmt.Sprintf("%d contract data", counts["contract data"]),
+		fmt.Sprintf("%d contract code", counts["contract code"]),
+	}
+	others := make([]string, 0, len(counts))
+	for kind := range counts {
+		if kind != "contract data" && kind != "contract code" {
+			others = append(others, kind)
+		}
+	}
+	sort.Strings(others)
+	for _, kind := range others {
+		parts = append(parts, fmt.Sprintf("%d %s", counts[kind], kind))
+	}
+	return fmt.Sprintf("%d keys evicted (%s)", len(keys), strings.Join(parts, ", "))
 }
