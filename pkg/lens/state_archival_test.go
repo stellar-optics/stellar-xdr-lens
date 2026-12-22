@@ -7,6 +7,7 @@ import (
 	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
+	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens/format"
 )
 
 const ttlKeyHashNote = "333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152"
@@ -80,6 +81,59 @@ func TestDecodeTtlInsideLedgerEntry(t *testing.T) {
 	live := v.Node.Find("Data.Ttl.LiveUntilLedgerSeq")
 	if live == nil || live.Note != "live through ledger 55281000 (~2025-04-03T14:33:02Z)" {
 		t.Errorf("Data.Ttl.LiveUntilLedgerSeq = %v, want a live-through note with an estimated date", live)
+	}
+}
+
+func TestExplainAutoRestoredArchivedEntries(t *testing.T) {
+	t.Parallel()
+
+	payload := loadFixture(t, "soroban_auto_restore.env")
+	v, err := lens.DecodeAs(payload, "TransactionEnvelope")
+	if err != nil {
+		t.Fatalf("DecodeAs() error = %v", err)
+	}
+	summary, err := lens.Explain(v)
+	if err != nil {
+		t.Fatalf("Explain() error = %v", err)
+	}
+	if len(summary.AutoRestoredEntries) != 2 {
+		t.Fatalf("AutoRestoredEntries = %+v, want 2 entries", summary.AutoRestoredEntries)
+	}
+	first := summary.AutoRestoredEntries[0]
+	if first.FootprintIndex != 0 || !strings.Contains(first.Key, "contract data key") || !strings.Contains(first.Key, "symbol:counter") {
+		t.Errorf("first entry = %+v, want footprint index 0 naming symbol:counter", first)
+	}
+	if !strings.Contains(first.Path, "ArchivedSorobanEntries[0]") {
+		t.Errorf("first path = %q, want ArchivedSorobanEntries[0]", first.Path)
+	}
+	second := summary.AutoRestoredEntries[1]
+	if second.FootprintIndex != 1 || !strings.Contains(second.Key, "symbol:total") {
+		t.Errorf("second entry = %+v, want footprint index 1 naming symbol:total", second)
+	}
+	if !strings.Contains(summary.AutoRestoreCostNote, "rent") {
+		t.Errorf("AutoRestoreCostNote = %q, want rent explanation", summary.AutoRestoreCostNote)
+	}
+
+	var out strings.Builder
+	if err := format.NewSummaryFormatter().Format(&out, summary); err != nil {
+		t.Fatalf("Format() error = %v", err)
+	}
+	text := out.String()
+	for _, want := range []string{"Automatic restorations (2)", "symbol:counter", "symbol:total", "rent"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("explanation missing %q:\n%s", want, text)
+		}
+	}
+
+	var tree strings.Builder
+	if err := format.NewTreeFormatter().Format(&tree, v); err != nil {
+		t.Fatalf("tree Format() error = %v", err)
+	}
+	treeText := tree.String()
+	for _, want := range []string{"auto-restores", "symbol:counter", "symbol:total", "costs rent"} {
+		if !strings.Contains(treeText, want) {
+			t.Errorf("decode tree missing %q:\n%s", want, treeText)
+		}
 	}
 }
 

@@ -176,6 +176,22 @@ jobs:
           ./lens asset --file testdata/asset_usdc.txt \
             | grep -q "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"
 
+      - name: lint --json is valid JSON
+        run: |
+          ./lens lint --json --file testdata/tx_lint_issues.env.txt > lint.json || test $? -eq 2
+          jq -e 'type == "array" and length > 0 and (.[0] | has("rule") and has("severity") and has("path") and has("message") and has("hint"))' lint.json
+
+      - name: lint --format sarif is valid SARIF
+        run: |
+          ./lens lint --format sarif --file testdata/tx_lint_issues.env.txt > lint.sarif || test $? -eq 2
+          jq -e '
+            .version == "2.1.0" and
+            .runs[0].tool.driver.name == "lens" and
+            (.runs[0].tool.driver.rules | length > 0) and
+            (.runs[0].results | length > 0) and
+            (.runs[0].results[0] | has("ruleId") and has("level") and has("message") and (.locations | length > 0))
+          ' lint.sarif
+
       - name: types --json is a machine-readable index
         run: ./lens types --json | jq -e '.[] | select(.name == "Hello" and .category == "overlay")'
 

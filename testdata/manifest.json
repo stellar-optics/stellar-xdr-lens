@@ -459,6 +459,14 @@
       "ledger_entry_change_updated": {
         "type": "LedgerEntryChange",
         "description": "Updated change wrapping an AccountEntry."
+      },
+      "tx_lint_issues.env": {
+        "type": "TransactionEnvelope",
+        "description": "Zero-fee, unsigned envelope used by lint --json and --format sarif smoke tests."
+      },
+      "soroban_auto_restore.env": {
+        "type": "TransactionEnvelope",
+        "description": "Soroban envelope whose Protocol 23 ArchivedSorobanEntries lists two read-write footprint indices."
       }
     }
   }

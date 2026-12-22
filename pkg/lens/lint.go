@@ -77,6 +77,66 @@ type LintRule struct {
 	Description string
 	// Check inspects an envelope and returns zero or more findings.
 	Check func(env *xdr.TransactionEnvelope) []LintIssue
+	// CheckWithConfig optionally inspects an envelope with configuration such
+	// as a custom base fee. When set it is used instead of Check.
+	CheckWithConfig func(env *xdr.TransactionEnvelope, cfg LintConfig) []LintIssue
+}
+
+// LintConfig controls which lint rules run and how they report findings.
+type LintConfig struct {
+	// BaseFee is the minimum fee per operation in stroops. Zero selects
+	// DefaultBaseFee.
+	BaseFee uint64
+	// Rules limits the run to the named rules. An empty list runs every
+	// registered rule.
+	Rules []string
+	// DisableRules skips the named rules after Rules selection.
+	DisableRules []string
+	// SeverityOverrides replaces the severity of findings for a rule. Keys
+	// are rule names and values are LintError or LintWarning.
+	SeverityOverrides map[string]LintSeverity
+}
+
+// Validate checks that the configuration names only registered rules and
+// uses valid severity values. It returns ErrInvalidArgument on any mistake.
+func (cfg LintConfig) Validate() error {
+	known := make(map[string]bool)
+	for _, rule := range LintRules() {
+		known[rule.Name] = true
+	}
+	checkName := func(listName, name string) error {
+		if !known[name] {
+			return fmt.Errorf("%w: unknown lint rule %q in %s", ErrInvalidArgument, name, listName)
+		}
+		return nil
+	}
+	for _, name := range cfg.Rules {
+		if err := checkName("Rules", name); err != nil {
+			return err
+		}
+	}
+	for _, name := range cfg.DisableRules {
+		if err := checkName("DisableRules", name); err != nil {
+			return err
+		}
+	}
+	for name, severity := range cfg.SeverityOverrides {
+		if err := checkName("SeverityOverrides", name); err != nil {
+			return err
+		}
+		if severity != LintError && severity != LintWarning {
+			return fmt.Errorf("%w: invalid severity %q for rule %q; use ERROR or WARN", ErrInvalidArgument, severity, name)
+		}
+	}
+	return nil
+}
+
+// normalize returns a copy of cfg with defaults applied.
+func (cfg LintConfig) normalize() LintConfig {
+	if cfg.BaseFee == 0 {
+		cfg.BaseFee = DefaultBaseFee
+	}
+	return cfg
 }
 
 // HasErrors reports whether any finding is an error.
@@ -106,9 +166,10 @@ var lintRules = []LintRule{
 		Check:       lintZeroFeeBid,
 	},
 	{
-		Name:        "fee-below-minimum",
-		Description: "the fee bid is below base fee times operation count",
-		Check:       lintFeeSufficiency,
+		Name:            "fee-below-minimum",
+		Description:     "the fee bid is below base fee times operation count",
+		Check:           lintFeeSufficiency,
+		CheckWithConfig: lintFeeSufficiencyWithConfig,
 	},
 	{
 		Name:        "fee-bump-fee-too-low",
@@ -167,9 +228,33 @@ func RegisterLintRule(rule LintRule) {
 	lintRules = append(lintRules, rule)
 }
 
-// LintEnvelope runs every registered rule against env and returns the findings
-// in deterministic order: by line, then severity, then rule name.
-func LintEnvelope(env *xdr.TransactionEnvelope) []LintIssue {
+// LintEnvelope runs the registered rules against env and returns the findings
+// in deterministic order: by line, then severity, then rule name. An optional
+// LintConfig selects rules, overrides severity and sets the base fee; calls
+// without a config keep the defaults.
+func LintEnvelope(env *xdr.TransactionEnvelope, configs ...LintConfig) []LintIssue {
+	cfg := LintConfig{}
+	if len(configs) > 0 {
+		cfg = configs[0]
+	}
+	return LintEnvelopeWithConfig(env, cfg)
+}
+
+// LintEnvelopeWithConfig is the explicit form of LintEnvelope that takes a
+// LintConfig. Unknown rule names are ignored so a library caller and a CLI
+// caller see the same findings; use LintConfig.Validate to reject typos.
+func LintEnvelopeWithConfig(env *xdr.TransactionEnvelope, cfg LintConfig) []LintIssue {
+	cfg = cfg.normalize()
+
+	enabled := make(map[string]bool, len(cfg.Rules))
+	for _, name := range cfg.Rules {
+		enabled[name] = true
+	}
+	disabled := make(map[string]bool, len(cfg.DisableRules))
+	for _, name := range cfg.DisableRules {
+		disabled[name] = true
+	}
+
 	lintRulesMu.RLock()
 	rules := make([]LintRule, len(lintRules))
 	copy(rules, lintRules)
@@ -177,7 +262,24 @@ func LintEnvelope(env *xdr.TransactionEnvelope) []LintIssue {
 
 	var issues []LintIssue
 	for _, rule := range rules {
-		issues = append(issues, rule.Check(env)...)
+		if len(enabled) > 0 && !enabled[rule.Name] {
+			continue
+		}
+		if disabled[rule.Name] {
+			continue
+		}
+		var found []LintIssue
+		if rule.CheckWithConfig != nil {
+			found = rule.CheckWithConfig(env, cfg)
+		} else if rule.Check != nil {
+			found = rule.Check(env)
+		}
+		if overridden, ok := cfg.SeverityOverrides[rule.Name]; ok {
+			for i := range found {
+				found[i].Severity = overridden
+			}
+		}
+		issues = append(issues, found...)
 	}
 	sort.SliceStable(issues, func(i, j int) bool {
 		if issues[i].Line != issues[j].Line {
@@ -293,6 +395,15 @@ func lintZeroFeeBid(env *xdr.TransactionEnvelope) []LintIssue {
 
 // lintFeeSufficiency implements issue #325: fee >= op_count * base fee.
 func lintFeeSufficiency(env *xdr.TransactionEnvelope) []LintIssue {
+	return lintFeeSufficiencyWithBaseFee(env, DefaultBaseFee)
+}
+
+// lintFeeSufficiencyWithConfig applies the configured base fee.
+func lintFeeSufficiencyWithConfig(env *xdr.TransactionEnvelope, cfg LintConfig) []LintIssue {
+	return lintFeeSufficiencyWithBaseFee(env, cfg.BaseFee)
+}
+
+func lintFeeSufficiencyWithBaseFee(env *xdr.TransactionEnvelope, baseFee uint64) []LintIssue {
 	if envelopeArm(env) == variantInvalid {
 		return nil
 	}
@@ -303,7 +414,7 @@ func lintFeeSufficiency(env *xdr.TransactionEnvelope) []LintIssue {
 		// finding, so do not duplicate it here.
 		return nil
 	}
-	minFee := uint64(len(ops)) * DefaultBaseFee
+	minFee := uint64(len(ops)) * baseFee
 	if fee >= minFee {
 		return nil
 	}
@@ -314,9 +425,9 @@ func lintFeeSufficiency(env *xdr.TransactionEnvelope) []LintIssue {
 		Line:     1,
 		Message: fmt.Sprintf(
 			"fee bid of %d stroops is below the minimum of %d stroops for %d operation(s) at the %d stroop base fee",
-			fee, minFee, len(ops), DefaultBaseFee,
+			fee, minFee, len(ops), baseFee,
 		),
-		Hint: fmt.Sprintf("set the fee to at least %d stroops (operation count times %d)", minFee, DefaultBaseFee),
+		Hint: fmt.Sprintf("set the fee to at least %d stroops (operation count times %d)", minFee, baseFee),
 	}}
 }
 

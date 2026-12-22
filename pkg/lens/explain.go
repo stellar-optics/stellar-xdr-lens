@@ -46,6 +46,24 @@ type Summary struct {
 	Outcome *Outcome `json:"outcome,omitempty"`
 	// Warnings lists non-fatal diagnostic warnings discovered across operations.
 	Warnings []string `json:"warnings,omitempty"`
+	// AutoRestoredEntries lists archived read-write footprint entries that
+	// Protocol 23 restores automatically when the transaction applies.
+	AutoRestoredEntries []AutoRestoredEntry `json:"autoRestoredEntries,omitempty"`
+	// AutoRestoreCostNote explains the rent implications of automatic
+	// restoration.
+	AutoRestoreCostNote string `json:"autoRestoreCostNote,omitempty"`
+}
+
+// AutoRestoredEntry describes one archived read-write footprint entry that
+// Soroban restores automatically during transaction application.
+type AutoRestoredEntry struct {
+	// FootprintIndex is the zero-based index into the read-write footprint.
+	FootprintIndex int `json:"footprintIndex"`
+	// Path is the field path of the index in SorobanTransactionDataExt.
+	Path string `json:"path"`
+	// Key is a human-readable label of the footprint ledger key being
+	// restored, or a description of the out-of-range index.
+	Key string `json:"key"`
 }
 
 // OpSummary describes one operation.
@@ -158,6 +176,7 @@ func explainEnvelope(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 		s.FeeBumpSource = addressOf(env.FeeBumpAccount())
 	}
 	s.Preconds = describePreconditions(env)
+	s.AutoRestoredEntries, s.AutoRestoreCostNote = describeAutoRestoredEntries(env)
 
 	ops := env.Operations()
 	for i, op := range ops {
@@ -250,6 +269,36 @@ func explainEnvelope(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 	}
 	s.Headline = resultHeadline(s, s.Outcome)
 	return s, nil
+}
+
+// describeAutoRestoredEntries reports the Soroban read-write footprint entries
+// that Protocol 23 restores automatically (ArchivedSorobanEntries). Each index
+// is resolved to its ledger key so the explanation names what is restored, and
+// the cost note states that every restoration pays state-archival rent from
+// the transaction's resource fee.
+func describeAutoRestoredEntries(env *xdr.TransactionEnvelope) ([]AutoRestoredEntry, string) {
+	data := sorobanDataFromEnvelope(env)
+	if data == nil {
+		return nil, ""
+	}
+	indices := archivedFootprintIndices(data)
+	if len(indices) == 0 {
+		return nil, ""
+	}
+	prefix := "V1.Tx.Ext.SorobanData.Ext.ResourceExt.ArchivedSorobanEntries"
+	if envelopeArm(env) == variantFeeBump {
+		prefix = "FeeBump.Tx.InnerTx.V1.Tx.Ext.SorobanData.Ext.ResourceExt.ArchivedSorobanEntries"
+	}
+	entries := make([]AutoRestoredEntry, 0, len(indices))
+	for i, idx := range indices {
+		entries = append(entries, AutoRestoredEntry{
+			FootprintIndex: int(uint32(idx)),
+			Path:           fmt.Sprintf("%s[%d]", prefix, i),
+			Key:            archivedFootprintKeyLabel(data, idx),
+		})
+	}
+	costNote := "Each automatically restored entry is fetched from the hot archive into the live ledger and pays state-archival rent from the transaction's resource fee (ResourceFee); simulation reports the exact restoration cost per entry."
+	return entries, costNote
 }
 
 // explainResult builds a Summary from a result alone. Without the envelope

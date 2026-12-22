@@ -22,6 +22,12 @@ func init() {
 	fieldNotes["LiveUntilLedgerSeq"] = liveUntilLedgerNote
 	nodeHooks[reflect.TypeOf(xdr.TtlEntry{})] = enrichTtlEntry
 	nodeHooks[reflect.TypeOf(xdr.LedgerKeyTtl{})] = enrichTtlEntry
+
+	// Protocol 23 adds SorobanTransactionDataExt.ArchivedSorobanEntries, a
+	// list of read-write footprint indices that the network restores from
+	// the hot archive automatically when the transaction applies.
+	nodeHooks[reflect.TypeOf(xdr.SorobanTransactionData{})] = enrichSorobanTransactionData
+	nodeHooks[reflect.TypeOf(xdr.SorobanTransactionDataExt{})] = enrichSorobanTransactionDataExt
 }
 
 // LedgerCloseInterval is the protocol's target time between ledger closes.
@@ -125,6 +131,91 @@ func liveUntilLedgerNote(rv reflect.Value) (string, bool) {
 		note += fmt.Sprintf(" (~%s)", expiry.Format(time.RFC3339))
 	}
 	return note, true
+}
+
+// archivedFootprintIndices returns the read-write footprint indices listed in
+// SorobanTransactionDataExt for automatic restoration. It returns nil for the
+// default extension (V=0), a nil ResourceExt, or an empty list.
+func archivedFootprintIndices(data *xdr.SorobanTransactionData) []xdr.Uint32 {
+	if data == nil || data.Ext.V != 1 || data.Ext.ResourceExt == nil {
+		return nil
+	}
+	return data.Ext.ResourceExt.ArchivedSorobanEntries
+}
+
+// archivedFootprintKeyLabel names the read-write footprint entry at idx,
+// falling back to the index when it is out of range or has no known label.
+func archivedFootprintKeyLabel(data *xdr.SorobanTransactionData, idx xdr.Uint32) string {
+	if data == nil {
+		return fmt.Sprintf("read-write footprint index %d", idx)
+	}
+	keys := data.Resources.Footprint.ReadWrite
+	if uint64(idx) >= uint64(len(keys)) {
+		return fmt.Sprintf("read-write footprint index %d (outside %d-key footprint)", idx, len(keys))
+	}
+	key := keys[idx]
+	if label, ok := ledgerKeySummary(key); ok && label != "" {
+		return label
+	}
+	if label := footprintKeyNote(key); label != "" {
+		return label
+	}
+	return fmt.Sprintf("read-write footprint index %d", idx)
+}
+
+// enrichSorobanTransactionData annotates a Soroban resource declaration whose
+// Protocol 23 extension auto-restores archived entries. It resolves each
+// index against the read-write footprint so the tree names the restored keys
+// and states the rent consequence.
+func enrichSorobanTransactionData(n *Node, v any) {
+	data, ok := v.(xdr.SorobanTransactionData)
+	if !ok {
+		return
+	}
+	indices := archivedFootprintIndices(&data)
+	if len(indices) == 0 {
+		return
+	}
+	n.Note = fmt.Sprintf("auto-restores %d archived footprint entry(ies); each restoration costs rent", len(indices))
+	list := n.Find("Ext.ResourceExt.ArchivedSorobanEntries")
+	if list == nil {
+		return
+	}
+	for i, child := range list.Children {
+		if i >= len(indices) {
+			break
+		}
+		child.Note = fmt.Sprintf("auto-restores %s (costs rent)", archivedFootprintKeyLabel(&data, indices[i]))
+	}
+}
+
+// enrichSorobanTransactionDataExt annotates the extension union itself, which
+// is also useful when SorobanTransactionDataExt is decoded standalone without
+// its enclosing footprint. Full key names are resolved by the parent hook.
+func enrichSorobanTransactionDataExt(n *Node, v any) {
+	ext, ok := v.(xdr.SorobanTransactionDataExt)
+	if !ok || ext.V != 1 || ext.ResourceExt == nil {
+		return
+	}
+	entries := ext.ResourceExt.ArchivedSorobanEntries
+	if len(entries) == 0 {
+		return
+	}
+	n.Note = fmt.Sprintf("auto-restores %d archived footprint entry(ies); each restoration costs rent", len(entries))
+	resourceExt := n.Child("ResourceExt")
+	if resourceExt == nil {
+		return
+	}
+	list := resourceExt.Child("ArchivedSorobanEntries")
+	if list == nil {
+		return
+	}
+	for i, child := range list.Children {
+		if i >= len(entries) {
+			break
+		}
+		child.Note = fmt.Sprintf("auto-restores read-write footprint entry [%d] (costs rent)", entries[i])
+	}
 }
 
 // enrichTtlEntry annotates a TTL record's KeyHash leaf. The hash is the

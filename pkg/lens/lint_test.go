@@ -473,3 +473,82 @@ func TestLintConsecutiveIdenticalOperations(t *testing.T) {
 		}
 	})
 }
+
+func TestLintConfigBaseFee(t *testing.T) {
+	t.Parallel()
+
+	beneficiary := lintEnvelope(150, []xdr.Operation{lintBumpOp()}, xdr.Preconditions{})
+	if issue := findLintIssue(lens.LintEnvelope(beneficiary), "fee-below-minimum"); issue != nil {
+		t.Fatalf("default base fee flagged fee 150: %v", *issue)
+	}
+	issue := findLintIssue(lens.LintEnvelopeWithConfig(beneficiary, lens.LintConfig{BaseFee: 200}), "fee-below-minimum")
+	if issue == nil {
+		t.Fatal("base fee 200 did not flag fee 150")
+	}
+	if !strings.Contains(issue.Message, "200 stroop") {
+		t.Errorf("message %q does not name the custom base fee", issue.Message)
+	}
+	if issue.Hint == "" || !strings.Contains(issue.Hint, "200") {
+		t.Errorf("hint %q does not name the custom base fee", issue.Hint)
+	}
+
+	atMinimum := lintEnvelope(200, []xdr.Operation{lintBumpOp()}, xdr.Preconditions{})
+	if got := lens.LintEnvelope(atMinimum, lens.LintConfig{BaseFee: 200}); len(got) != 0 {
+		t.Errorf("fee at custom minimum produced issues: %v", got)
+	}
+}
+
+func TestLintConfigRuleSelectionAndSeverity(t *testing.T) {
+	t.Parallel()
+
+	unsignedZeroFee := lintEnvelope(0, []xdr.Operation{lintBumpOp()}, xdr.Preconditions{})
+	unsignedZeroFee.V1.Signatures = nil
+
+	onlyMissing := lens.LintEnvelope(unsignedZeroFee, lens.LintConfig{Rules: []string{"missing-signatures"}})
+	if len(onlyMissing) != 1 || onlyMissing[0].Rule != "missing-signatures" {
+		t.Errorf("Rules selection = %v, want only missing-signatures", onlyMissing)
+	}
+
+	withoutZero := lens.LintEnvelopeWithConfig(unsignedZeroFee, lens.LintConfig{DisableRules: []string{"zero-fee-bid"}})
+	if findLintIssue(withoutZero, "zero-fee-bid") != nil {
+		t.Errorf("disabled rule still reported: %v", withoutZero)
+	}
+	if findLintIssue(withoutZero, "missing-signatures") == nil {
+		t.Errorf("remaining rule disappeared: %v", withoutZero)
+	}
+
+	overridden := lens.LintEnvelopeWithConfig(lintEnvelope(0, []xdr.Operation{lintBumpOp()}, xdr.Preconditions{}), lens.LintConfig{
+		SeverityOverrides: map[string]lens.LintSeverity{"zero-fee-bid": lens.LintWarning},
+	})
+	issue := findLintIssue(overridden, "zero-fee-bid")
+	if issue == nil || issue.Severity != lens.LintWarning {
+		t.Errorf("severity override = %v, want zero-fee-bid WARN", issue)
+	}
+}
+
+func TestLintConfigValidate(t *testing.T) {
+	t.Parallel()
+
+	valid := []lens.LintConfig{
+		{},
+		{BaseFee: 200, Rules: []string{"zero-fee-bid"}},
+		{DisableRules: []string{"missing-signatures"}},
+		{SeverityOverrides: map[string]lens.LintSeverity{"zero-fee-bid": lens.LintWarning}},
+	}
+	for _, cfg := range valid {
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate(%+v) error = %v", cfg, err)
+		}
+	}
+	invalid := []lens.LintConfig{
+		{Rules: []string{"not-a-rule"}},
+		{DisableRules: []string{"not-a-rule"}},
+		{SeverityOverrides: map[string]lens.LintSeverity{"not-a-rule": lens.LintError}},
+		{SeverityOverrides: map[string]lens.LintSeverity{"zero-fee-bid": "INFO"}},
+	}
+	for _, cfg := range invalid {
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("Validate(%+v) error = nil, want error", cfg)
+		}
+	}
+}
