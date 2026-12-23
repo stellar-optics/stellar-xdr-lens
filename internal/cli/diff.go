@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -31,6 +33,7 @@ func newDiffCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comman
 		summaryDetail     bool
 		markdownOnly      bool
 		footprintMode     bool
+		wasmMode          bool
 		includePaths      []string
 		excludePaths      []string
 		maskPaths         []string
@@ -165,6 +168,12 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 			}
 			if len(args) != 2 {
 				return fmt.Errorf("%w: diff needs two values; use --base BASE for a three-way diff", lens.ErrInvalidArgument)
+			}
+			if wasmMode {
+				if len(includePaths) > 0 || len(excludePaths) > 0 || len(maskPaths) > 0 || len(redact) > 0 || len(redactFields) > 0 || footprintMode {
+					return fmt.Errorf("%w: --wasm cannot be combined with path filters, --redact or --footprint", lens.ErrInvalidArgument)
+				}
+				return runWASMDiff(stdout, args[0], args[1], asJSON, g.quiet)
 			}
 			if footprintMode && (len(includePaths) > 0 || len(excludePaths) > 0) {
 				return fmt.Errorf("%w: --include-paths and --exclude-paths do not apply to --footprint",
@@ -394,6 +403,8 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 		"ignore scalar numeric differences below the given delta")
 	cmd.Flags().StringSliceVar(&normalizeVersions, "normalize-versions", nil,
 		"normalize compatible transaction version pairs before diffing (e.g. V0_ENVELOPE,V1_ENVELOPE)")
+	cmd.Flags().BoolVar(&wasmMode, "wasm", false,
+		"compare the exported interfaces of two contract WASM modules (raw .wasm files or ContractCode XDR); exits non-zero on breaking changes")
 	cmd.Flags().BoolVar(&exitDiff, "exit-code", false,
 		"exit with a non-zero status when the values differ")
 	cmd.Flags().StringVar(&baseXDR, "base", "",
@@ -519,6 +530,79 @@ func validateDiffModes(asJSON, statsOnly, summaryOnly, summaryDetail, jsonPatch,
 
 // runFootprintDiff decodes both operands and reports the set difference
 // between the Soroban ledger footprints they declare.
+// errBreakingWASM is returned by --wasm when the new module breaks the old one's interface.
+var errBreakingWASM = errors.New("breaking WASM interface changes found")
+
+// readWASMOperand loads WASM bytes from a raw .wasm file, or decodes base64
+// ContractCodeEntry XDR (inline or from a file) and extracts the module.
+func readWASMOperand(arg string) ([]byte, error) {
+	if b, err := os.ReadFile(arg); err == nil {
+		if bytes.HasPrefix(b, []byte{0x00, 'a', 's', 'm'}) {
+			return b, nil
+		}
+		arg = strings.TrimSpace(string(b))
+	}
+	v, err := lens.Decode(arg)
+	if err != nil {
+		return nil, fmt.Errorf("decoding operand: %w", err)
+	}
+	wasm, err := lens.ExtractWASMFromXDR(v)
+	if err != nil {
+		return nil, fmt.Errorf("operand (%s) holds no WASM: %w", v.Type, err)
+	}
+	return wasm, nil
+}
+
+// runWASMDiff reports added, removed and changed exports between two modules.
+// Breaking changes make the command fail so CI can gate an upgrade on it.
+func runWASMDiff(stdout io.Writer, oldArg, newArg string, asJSON, quietMode bool) error {
+	oldWASM, err := readWASMOperand(oldArg)
+	if err != nil {
+		return fmt.Errorf("first value: %w", err)
+	}
+	newWASM, err := readWASMOperand(newArg)
+	if err != nil {
+		return fmt.Errorf("second value: %w", err)
+	}
+	diff, err := lens.DiffWASM(oldWASM, newWASM)
+	if err != nil {
+		return err
+	}
+	switch {
+	case quietMode:
+	case asJSON:
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(diff); err != nil {
+			return fmt.Errorf("encoding WASM diff: %w", err)
+		}
+	default:
+		if len(diff.Changes) == 0 {
+			fmt.Fprintln(stdout, "No interface changes.")
+		}
+		for _, c := range diff.Changes {
+			tag := map[string]string{"added": "+", "removed": "-", "changed": "~"}[c.Kind]
+			line := fmt.Sprintf("%s %s %s", tag, c.ExportKind, c.Name)
+			switch c.Kind {
+			case "added":
+				line += " " + c.New
+			case "removed":
+				line += " " + c.Old
+			default:
+				line += fmt.Sprintf(" %s -> %s", c.Old, c.New)
+			}
+			if c.Breaking {
+				line += "   BREAKING"
+			}
+			fmt.Fprintln(stdout, line)
+		}
+	}
+	if diff.HasBreaking() {
+		return errBreakingWASM
+	}
+	return nil
+}
+
 func runFootprintDiff(stdout io.Writer, left, right string, asJSON, quietMode, exitDiff bool) error {
 	leftValue, err := lens.Decode(left)
 	if err != nil {
