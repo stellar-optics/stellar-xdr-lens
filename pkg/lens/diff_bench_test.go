@@ -1,8 +1,12 @@
 package lens_test
 
 import (
+	"encoding/binary"
 	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 )
@@ -508,6 +512,407 @@ func TestLedgerCloseBenchmarkFixturesAreSubstantial(t *testing.T) {
 			}
 			if len(payload) < 100 {
 				t.Errorf("fixture %s is only %d bytes; the benchmark would not be representative", fixture.fixture, len(payload))
+			}
+		})
+	}
+}
+
+// Large-value diff benchmarks.
+//
+// The fixtures above are single transactions. A ledger archive carries far
+// larger values: a full transaction set, and TransactionMeta with hundreds of
+// ledger entry changes. The builders below produce those shapes from real SDK
+// types and round-trip them through the encoder and DecodeAs, so the
+// benchmarks measure the same decode and diff path a user processing a ledger
+// archive hits, not a hand-assembled Node tree.
+
+// benchAccount returns a deterministic ed25519 account id for index i.
+func benchAccount(i int) xdr.AccountId {
+	var key xdr.Uint256
+	binary.BigEndian.PutUint64(key[24:], uint64(i)+1)
+	return xdr.AccountId{Type: xdr.PublicKeyTypePublicKeyTypeEd25519, Ed25519: &key}
+}
+
+// benchMuxed is benchAccount as a muxed account, for transaction sources and
+// payment destinations.
+func benchMuxed(i int) xdr.MuxedAccount {
+	key := *benchAccount(i).Ed25519
+	return xdr.MuxedAccount{Type: xdr.CryptoKeyTypeKeyTypeEd25519, Ed25519: &key}
+}
+
+// benchChanged reports whether element i is one of the changed ones when every
+// changeEvery-th element differs. changeEvery <= 0 changes nothing.
+func benchChanged(i, changeEvery int) bool {
+	return changeEvery > 0 && i%changeEvery == 0
+}
+
+// benchEnvelope builds a V1 transaction envelope whose operations are native
+// payments. first offsets the account and amount numbering so envelopes in one
+// set stay distinct, and every changeEvery-th operation pays a different
+// amount, which is how the right-hand side of a benchmark diverges.
+func benchEnvelope(first, ops, changeEvery int) xdr.TransactionEnvelope {
+	operations := make([]xdr.Operation, ops)
+	for i := range ops {
+		n := first + i
+		amount := xdr.Int64(n+1) * 10_000_000
+		if benchChanged(n, changeEvery) {
+			amount++
+		}
+		operations[i] = xdr.Operation{Body: xdr.OperationBody{
+			Type: xdr.OperationTypePayment,
+			PaymentOp: &xdr.PaymentOp{
+				Destination: benchMuxed(n + 1),
+				Asset:       xdr.Asset{Type: xdr.AssetTypeAssetTypeNative},
+				Amount:      amount,
+			},
+		}}
+	}
+	var hint xdr.SignatureHint
+	binary.BigEndian.PutUint32(hint[:], uint32(first))
+	return xdr.TransactionEnvelope{
+		Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+		V1: &xdr.TransactionV1Envelope{
+			Tx: xdr.Transaction{
+				SourceAccount: benchMuxed(first),
+				Fee:           xdr.Uint32(100 * ops),
+				SeqNum:        xdr.SequenceNumber(int64(first) + 1),
+				Cond:          xdr.Preconditions{Type: xdr.PreconditionTypePrecondNone},
+				Memo:          xdr.Memo{Type: xdr.MemoTypeMemoNone},
+				Operations:    operations,
+			},
+			Signatures: []xdr.DecoratedSignature{{Hint: hint, Signature: make(xdr.Signature, 64)}},
+		},
+	}
+}
+
+// benchTransactionSet builds a ledger's worth of operations. The protocol caps
+// a transaction at xdr.MaxOpsPerTx operations, and the decoder rejects more, so
+// a 500-operation value is necessarily a set of full envelopes, which is also
+// the shape a ledger archive carries.
+func benchTransactionSet(ops, changeEvery int) xdr.TransactionSet {
+	set := xdr.TransactionSet{}
+	for first := 0; first < ops; first += xdr.MaxOpsPerTx {
+		count := min(xdr.MaxOpsPerTx, ops-first)
+		set.Txs = append(set.Txs, benchEnvelope(first, count, changeEvery))
+	}
+	return set
+}
+
+// benchAccountEntry returns an account ledger entry for account i.
+func benchAccountEntry(i int, balance xdr.Int64) xdr.LedgerEntry {
+	return xdr.LedgerEntry{
+		LastModifiedLedgerSeq: xdr.Uint32(1000 + i),
+		Data: xdr.LedgerEntryData{
+			Type: xdr.LedgerEntryTypeAccount,
+			Account: &xdr.AccountEntry{
+				AccountId:  benchAccount(i),
+				Balance:    balance,
+				SeqNum:     xdr.SequenceNumber(int64(i) << 32),
+				Thresholds: xdr.Thresholds{1, 0, 0, 0},
+			},
+		},
+	}
+}
+
+// benchTrustLineEntry returns a trustline ledger entry for account i holding a
+// credit asset issued by account 0.
+func benchTrustLineEntry(i int, balance xdr.Int64, flags xdr.Uint32) xdr.LedgerEntry {
+	issuer := benchAccount(0)
+	return xdr.LedgerEntry{
+		LastModifiedLedgerSeq: xdr.Uint32(1000 + i),
+		Data: xdr.LedgerEntryData{
+			Type: xdr.LedgerEntryTypeTrustline,
+			TrustLine: &xdr.TrustLineEntry{
+				AccountId: benchAccount(i),
+				Asset: xdr.TrustLineAsset{
+					Type:      xdr.AssetTypeAssetTypeCreditAlphanum4,
+					AlphaNum4: &xdr.AlphaNum4{AssetCode: xdr.AssetCode4{'U', 'S', 'D', 'C'}, Issuer: issuer},
+				},
+				Balance: balance,
+				Limit:   xdr.Int64(1) << 62,
+				Flags:   flags,
+			},
+		},
+	}
+}
+
+// benchTransactionMeta builds V3 metadata with ops operations, each recording
+// a state and updated pair for an account and for a trustline: four ledger
+// entry changes per operation. Every changeEvery-th operation's updated
+// entries differ, the trustline by both balance and authorization flags, so
+// the diff walks the ledger-entry transition and trustline-flag paths.
+func benchTransactionMeta(ops, changeEvery int) xdr.TransactionMeta {
+	meta := xdr.TransactionMeta{V: 3, V3: &xdr.TransactionMetaV3{}}
+	for i := range ops {
+		balance := xdr.Int64(i+1) * 10_000_000
+		flags := xdr.Uint32(xdr.TrustLineFlagsAuthorizedFlag)
+		updated := balance - 100
+		if benchChanged(i, changeEvery) {
+			updated--
+			flags = xdr.Uint32(xdr.TrustLineFlagsAuthorizedToMaintainLiabilitiesFlag)
+		}
+		accountBefore := benchAccountEntry(i+1, balance)
+		accountAfter := benchAccountEntry(i+1, updated)
+		lineBefore := benchTrustLineEntry(i+1, balance, xdr.Uint32(xdr.TrustLineFlagsAuthorizedFlag))
+		lineAfter := benchTrustLineEntry(i+1, updated, flags)
+		meta.V3.Operations = append(meta.V3.Operations, xdr.OperationMeta{Changes: xdr.LedgerEntryChanges{
+			{Type: xdr.LedgerEntryChangeTypeLedgerEntryState, State: &accountBefore},
+			{Type: xdr.LedgerEntryChangeTypeLedgerEntryUpdated, Updated: &accountAfter},
+			{Type: xdr.LedgerEntryChangeTypeLedgerEntryState, State: &lineBefore},
+			{Type: xdr.LedgerEntryChangeTypeLedgerEntryUpdated, Updated: &lineAfter},
+		}})
+	}
+	return meta
+}
+
+// benchDecode encodes v and decodes it back as typeName through the public
+// decode path.
+func benchDecode(tb testing.TB, v any, typeName string) *lens.Value {
+	tb.Helper()
+	payload, err := xdr.MarshalBase64(v)
+	if err != nil {
+		tb.Fatalf("encoding %s: %v", typeName, err)
+	}
+	value, err := lens.DecodeAs(payload, typeName)
+	if err != nil {
+		tb.Fatalf("decoding %s: %v", typeName, err)
+	}
+	return value
+}
+
+// largeDiffCase is one left/right pair for the large-value benchmarks.
+type largeDiffCase struct {
+	name        string
+	left, right *lens.Value
+}
+
+// largeEnvelopeCases are two transaction-sized values whose operations differ
+// in 10%: a single envelope at the protocol's operation cap, and a 500
+// operation transaction set.
+func largeEnvelopeCases(tb testing.TB) []largeDiffCase {
+	tb.Helper()
+	return []largeDiffCase{
+		{
+			name:  "Envelope100Ops",
+			left:  benchDecode(tb, benchEnvelope(0, xdr.MaxOpsPerTx, 0), "TransactionEnvelope"),
+			right: benchDecode(tb, benchEnvelope(0, xdr.MaxOpsPerTx, 10), "TransactionEnvelope"),
+		},
+		{
+			name:  "TxSet500Ops",
+			left:  benchDecode(tb, benchTransactionSet(500, 0), "TransactionSet"),
+			right: benchDecode(tb, benchTransactionSet(500, 10), "TransactionSet"),
+		},
+	}
+}
+
+// largeMetaOps is the operation count for the TransactionMeta benchmarks:
+// 64 operations carry 256 ledger entry changes.
+const largeMetaOps = 64
+
+// largeMetaCases returns two TransactionMeta values with largeMetaOps
+// operations. In the "Sparse" pair every tenth operation differs; in "Dense"
+// every operation does.
+func largeMetaCases(tb testing.TB) []largeDiffCase {
+	tb.Helper()
+	left := benchDecode(tb, benchTransactionMeta(largeMetaOps, 0), "TransactionMeta")
+	return []largeDiffCase{
+		{name: "Sparse", left: left, right: benchDecode(tb, benchTransactionMeta(largeMetaOps, 10), "TransactionMeta")},
+		{name: "Dense", left: left, right: benchDecode(tb, benchTransactionMeta(largeMetaOps, 1), "TransactionMeta")},
+	}
+}
+
+// largeDiffFilters are the path filters BenchmarkDiffWithFilters applies to
+// the dense TransactionMeta diff. Filter narrows the reported changes after the
+// walk; Mask skips the masked subtrees during it.
+func largeDiffFilters(tb testing.TB) []struct {
+	name    string
+	options lens.DiffOptions
+} {
+	tb.Helper()
+	include, err := lens.NewPathFilter([]string{"**.Balance"}, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	exclude, err := lens.NewPathFilter(nil, []string{"**.TrustLine"})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	mask, err := lens.NewPathFilter([]string{"**.TrustLine"}, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return []struct {
+		name    string
+		options lens.DiffOptions
+	}{
+		{name: "IncludeBalances", options: lens.DiffOptions{Filter: include}},
+		{name: "ExcludeTrustLines", options: lens.DiffOptions{Filter: exclude}},
+		{name: "MaskTrustLines", options: lens.DiffOptions{Mask: mask}},
+	}
+}
+
+func TestLargeEnvelopeCasesDifferInTenPercent(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range largeEnvelopeCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ops := len(findAll(tc.left.Node, "PaymentOp"))
+			if ops != 100 && ops != 500 {
+				t.Fatalf("left side has %d payment operations, want 100 or 500", ops)
+			}
+			result, err := lens.Diff(tc.left, tc.right)
+			if err != nil {
+				t.Fatalf("Diff() error = %v", err)
+			}
+			if got, want := len(result.Changes), ops/10; got != want {
+				t.Fatalf("got %d changes, want %d (one amount per tenth operation): %v", got, want, result.Changes)
+			}
+			for _, c := range result.Changes {
+				if c.Op != lens.ChangeModified || !strings.HasSuffix(c.Path, ".PaymentOp.Amount") {
+					t.Errorf("unexpected change %s", c)
+				}
+			}
+		})
+	}
+}
+
+func TestLargeEnvelopeRejectsMoreThanMaxOps(t *testing.T) {
+	t.Parallel()
+
+	// The 500-operation benchmark uses a transaction set because a single
+	// envelope cannot carry that many operations; keep that reason true.
+	payload, err := xdr.MarshalBase64(benchEnvelope(0, xdr.MaxOpsPerTx+1, 0))
+	if err != nil {
+		t.Fatalf("encoding: %v", err)
+	}
+	if _, err := lens.DecodeAs(payload, "TransactionEnvelope"); err == nil {
+		t.Fatalf("DecodeAs() accepted %d operations, want the protocol cap of %d enforced", xdr.MaxOpsPerTx+1, xdr.MaxOpsPerTx)
+	}
+}
+
+func TestLargeMetaCasesCarryLedgerEntryChanges(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range largeMetaCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := len(findAll(tc.left.Node, "LedgerEntryChange")); got != 4*largeMetaOps {
+				t.Fatalf("left side has %d ledger entry changes, want %d", got, 4*largeMetaOps)
+			}
+			result, err := lens.Diff(tc.left, tc.right)
+			if err != nil {
+				t.Fatalf("Diff() error = %v", err)
+			}
+			changedOps := largeMetaOps
+			if tc.name == "Sparse" {
+				changedOps = (largeMetaOps + 9) / 10
+			}
+			// Each changed operation updates two entries: the account by
+			// balance, and the trustline by balance and flags. Every changed
+			// entry also carries the transition header and ledger key.
+			want := changedOps * (3 + 4)
+			if got := len(result.Changes); got != want {
+				t.Fatalf("got %d changes, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestLargeDiffFiltersNarrowTheResult(t *testing.T) {
+	t.Parallel()
+
+	dense := largeMetaCases(t)[1]
+	full, err := lens.Diff(dense.left, dense.right)
+	if err != nil {
+		t.Fatalf("Diff() error = %v", err)
+	}
+	for _, tc := range largeDiffFilters(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := lens.DiffWithOptions(dense.left, dense.right, tc.options)
+			if err != nil {
+				t.Fatalf("DiffWithOptions() error = %v", err)
+			}
+			if len(result.Changes) == 0 || len(result.Changes) >= len(full.Changes) {
+				t.Fatalf("got %d changes, want some but fewer than the unfiltered %d", len(result.Changes), len(full.Changes))
+			}
+		})
+	}
+}
+
+// findAll returns every node in the tree whose TypeName is typeName.
+func findAll(n *lens.Node, typeName string) []*lens.Node {
+	if n == nil {
+		return nil
+	}
+	var out []*lens.Node
+	if n.TypeName == typeName {
+		out = append(out, n)
+	}
+	for _, c := range n.Children {
+		out = append(out, findAll(c, typeName)...)
+	}
+	return out
+}
+
+// BenchmarkDiffLargeEnvelope diffs transaction-sized values whose operations
+// differ in 10%: an envelope at the 100-operation protocol cap, and a
+// 500-operation transaction set.
+func BenchmarkDiffLargeEnvelope(b *testing.B) {
+	for _, tc := range largeEnvelopeCases(b) {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				result, err := lens.Diff(tc.left, tc.right)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(result.Changes) == 0 {
+					b.Fatal("large envelopes reported no changes")
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkDiffLargeTransactionMeta diffs TransactionMeta values carrying 256
+// ledger entry changes, with a tenth and with all of the operations changed.
+func BenchmarkDiffLargeTransactionMeta(b *testing.B) {
+	for _, tc := range largeMetaCases(b) {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				result, err := lens.Diff(tc.left, tc.right)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(result.Changes) == 0 {
+					b.Fatal("large metadata reported no changes")
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkDiffWithFilters measures include and exclude filters and a mask on
+// the dense TransactionMeta diff.
+func BenchmarkDiffWithFilters(b *testing.B) {
+	dense := largeMetaCases(b)[1]
+	for _, tc := range largeDiffFilters(b) {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				result, err := lens.DiffWithOptions(dense.left, dense.right, tc.options)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(result.Changes) == 0 {
+					b.Fatal("filtered diff reported no changes")
+				}
 			}
 		})
 	}
