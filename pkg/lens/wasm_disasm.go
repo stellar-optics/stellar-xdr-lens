@@ -36,6 +36,15 @@ const (
 	ValTypeExternRef WASMValType = 0x6F
 )
 
+func validWASMValType(v WASMValType) bool {
+	switch v {
+	case ValTypeI32, ValTypeI64, ValTypeF32, ValTypeF64, ValTypeV128, ValTypeFuncRef, ValTypeExternRef:
+		return true
+	default:
+		return false
+	}
+}
+
 func (v WASMValType) String() string {
 	switch v {
 	case ValTypeI32:
@@ -183,6 +192,7 @@ func ParseWASM(data []byte) (*WASMModule, error) {
 	}
 
 	reader := bytes.NewReader(data[8:])
+	seenSections := make(map[byte]bool)
 
 	for reader.Len() > 0 {
 		secID, err := reader.ReadByte()
@@ -193,9 +203,20 @@ func ParseWASM(data []byte) (*WASMModule, error) {
 			return nil, fmt.Errorf("%w: reading section id: %w", ErrMalformedWASM, err)
 		}
 
+		if secID != 0 {
+			if seenSections[secID] {
+				return nil, fmt.Errorf("%w: duplicate section %d", ErrMalformedWASM, secID)
+			}
+			seenSections[secID] = true
+		}
+
 		secSize, err := readU32Leb128(reader)
 		if err != nil {
 			return nil, fmt.Errorf("%w: reading section %d size: %w", ErrMalformedWASM, secID, err)
+		}
+		if uint64(secSize) > uint64(reader.Len()) {
+			return nil, fmt.Errorf("%w: reading section %d payload: declared %d bytes, only %d available",
+				ErrMalformedWASM, secID, secSize, reader.Len())
 		}
 
 		secData := make([]byte, secSize)
@@ -245,34 +266,56 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: type section count: %w", ErrMalformedWASM, err)
 		}
+		if uint64(count) > uint64(r.Len()) {
+			return fmt.Errorf("%w: type section count %d exceeds remaining %d bytes", ErrMalformedWASM, count, r.Len())
+		}
 		for i := uint32(0); i < count; i++ {
 			form, err := r.ReadByte()
-			if err != nil || form != 0x60 {
+			if err != nil {
+				return fmt.Errorf("%w: type %d missing form: %w", ErrMalformedWASM, i, err)
+			}
+			if form != 0x60 {
 				return fmt.Errorf("%w: type %d invalid form 0x%02x", ErrMalformedWASM, i, form)
 			}
 			paramCount, err := readU32Leb128(r)
 			if err != nil {
-				return err
+				return fmt.Errorf("%w: type %d param count: %w", ErrMalformedWASM, i, err)
+			}
+			if uint64(paramCount) > uint64(r.Len()) {
+				return fmt.Errorf("%w: type %d param count %d exceeds remaining %d bytes",
+					ErrMalformedWASM, i, paramCount, r.Len())
 			}
 			params := make([]WASMValType, paramCount)
 			for p := uint32(0); p < paramCount; p++ {
 				b, err := r.ReadByte()
 				if err != nil {
-					return err
+					return fmt.Errorf("%w: type %d param %d: %w", ErrMalformedWASM, i, p, err)
 				}
-				params[p] = WASMValType(b)
+				vt := WASMValType(b)
+				if !validWASMValType(vt) {
+					return fmt.Errorf("%w: type %d invalid param value type 0x%02x", ErrMalformedWASM, i, b)
+				}
+				params[p] = vt
 			}
 			resCount, err := readU32Leb128(r)
 			if err != nil {
-				return err
+				return fmt.Errorf("%w: type %d result count: %w", ErrMalformedWASM, i, err)
+			}
+			if uint64(resCount) > uint64(r.Len()) {
+				return fmt.Errorf("%w: type %d result count %d exceeds remaining %d bytes",
+					ErrMalformedWASM, i, resCount, r.Len())
 			}
 			results := make([]WASMValType, resCount)
 			for p := uint32(0); p < resCount; p++ {
 				b, err := r.ReadByte()
 				if err != nil {
-					return err
+					return fmt.Errorf("%w: type %d result %d: %w", ErrMalformedWASM, i, p, err)
 				}
-				results[p] = WASMValType(b)
+				vt := WASMValType(b)
+				if !validWASMValType(vt) {
+					return fmt.Errorf("%w: type %d invalid result value type 0x%02x", ErrMalformedWASM, i, b)
+				}
+				results[p] = vt
 			}
 			mod.Types = append(mod.Types, WASMFunctionType{
 				Params:  params,
@@ -382,17 +425,25 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		for i := uint32(0); i < count; i++ {
 			bodySize, err := readU32Leb128(r)
 			if err != nil {
-				return err
+				return fmt.Errorf("%w: code section body %d size: %w", ErrMalformedWASM, i, err)
+			}
+			if uint64(bodySize) > uint64(r.Len()) {
+				return fmt.Errorf("%w: code section body %d declares %d bytes, only %d available",
+					ErrMalformedWASM, i, bodySize, r.Len())
 			}
 			bodyBytes := make([]byte, bodySize)
 			if _, err := io.ReadFull(r, bodyBytes); err != nil {
-				return err
+				return fmt.Errorf("%w: code section body %d: %w", ErrMalformedWASM, i, err)
 			}
 			body, err := disassembleFunctionBody(uint32(mod.ImportedFuncCount)+i, bodyBytes)
-			if err == nil {
-				mod.FunctionBodies = append(mod.FunctionBodies, body)
+			if err != nil {
+				return fmt.Errorf("%w: code section body %d: %w", ErrMalformedWASM, i, err)
 			}
+			mod.FunctionBodies = append(mod.FunctionBodies, body)
 		}
+
+	default:
+		return fmt.Errorf("%w: unknown section id %d", ErrMalformedWASM, secID)
 	}
 
 	return nil
@@ -421,9 +472,12 @@ func readName(r *bytes.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if uint64(lenU32) > uint64(r.Len()) {
+		return "", fmt.Errorf("%w: name length %d exceeds remaining %d bytes", ErrMalformedWASM, lenU32, r.Len())
+	}
 	buf := make([]byte, lenU32)
 	if _, err := io.ReadFull(r, buf); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: reading name: %w", ErrMalformedWASM, err)
 	}
 	return string(buf), nil
 }
@@ -431,19 +485,19 @@ func readName(r *bytes.Reader) (string, error) {
 func readU32Leb128(r io.ByteReader) (uint32, error) {
 	var result uint32
 	var shift uint
-	for {
+	for i := 0; ; i++ {
 		b, err := r.ReadByte()
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("%w: reading LEB128 integer: %w", ErrMalformedWASM, err)
+		}
+		if i == 4 && b&0xF0 != 0 {
+			return 0, fmt.Errorf("%w: LEB128 integer overflow (exceeds 5 bytes)", ErrMalformedWASM)
 		}
 		result |= uint32(b&0x7F) << shift
 		if (b & 0x80) == 0 {
 			break
 		}
 		shift += 7
-		if shift >= 35 {
-			return 0, errors.New("LEB128 integer overflow")
-		}
 	}
 	return result, nil
 }
@@ -453,18 +507,18 @@ func readI32Leb128(r io.ByteReader) (int32, error) {
 	var shift uint
 	var b byte
 	var err error
-	for {
+	for i := 0; ; i++ {
 		b, err = r.ReadByte()
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("%w: reading LEB128 integer: %w", ErrMalformedWASM, err)
+		}
+		if i == 4 && b&0x80 != 0 {
+			return 0, fmt.Errorf("%w: LEB128 integer overflow (exceeds 5 bytes)", ErrMalformedWASM)
 		}
 		result |= int32(b&0x7F) << shift
 		shift += 7
 		if (b & 0x80) == 0 {
 			break
-		}
-		if shift >= 35 {
-			return 0, errors.New("LEB128 integer overflow")
 		}
 	}
 	if shift < 32 && (b&0x40) != 0 {

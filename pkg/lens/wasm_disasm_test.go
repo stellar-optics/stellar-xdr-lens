@@ -428,3 +428,164 @@ func TestWASMComplexModuleAndInstructions(t *testing.T) {
 		t.Errorf("expected non-empty extracted WASM from nested node")
 	}
 }
+
+func TestParseWASMNegativeCases(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		wasm        []byte
+		wantErr     error
+		wantMessage string
+	}{
+		{
+			name: "truncated section payload",
+			wasm: []byte{
+				0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+				0x01, 0x05, 0x01, 0x60, 0x00, 0x00,
+			},
+			wantErr:     ErrMalformedWASM,
+			wantMessage: "reading section 1 payload: declared 5 bytes, only 4 available",
+		},
+		{
+			name:        "truncated section size",
+			wasm:        []byte{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x80},
+			wantErr:     ErrMalformedWASM,
+			wantMessage: "reading section 1 size",
+		},
+		{
+			name: "corrupt type section invalid param value type",
+			wasm: []byte{
+				0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+				0x01, 0x05,
+				0x01,
+				0x60,
+				0x01, 0x42,
+				0x00,
+			},
+			wantErr:     ErrMalformedWASM,
+			wantMessage: "type 0 invalid param value type 0x42",
+		},
+		{
+			name: "corrupt type section invalid result value type",
+			wasm: []byte{
+				0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+				0x01, 0x05,
+				0x01, 0x60, 0x00, 0x01, 0x00,
+			},
+			wantErr:     ErrMalformedWASM,
+			wantMessage: "type 0 invalid result value type 0x00",
+		},
+		{
+			name: "invalid type form",
+			wasm: []byte{
+				0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+				0x01, 0x04, 0x01, 0x61, 0x00, 0x00,
+			},
+			wantErr:     ErrMalformedWASM,
+			wantMessage: "type 0 invalid form 0x61",
+		},
+		{
+			name: "oversized LEB128 section size",
+			wasm: []byte{
+				0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+				0x01, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+			},
+			wantErr:     ErrMalformedWASM,
+			wantMessage: "reading section 1 size: malformed WASM module: LEB128 integer overflow (exceeds 5 bytes)",
+		},
+		{
+			name: "oversized LEB128 type count",
+			wasm: []byte{
+				0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+				0x01, 0x07,
+				0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00,
+			},
+			wantErr:     ErrMalformedWASM,
+			wantMessage: "type section count: malformed WASM module: LEB128 integer overflow (exceeds 5 bytes)",
+		},
+		{
+			name: "truncated code section body",
+			wasm: []byte{
+				0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+				0x0A, 0x05,
+				0x01,
+				0x03,
+				0x00,
+				0x41, 0x80,
+			},
+			wantErr:     ErrMalformedWASM,
+			wantMessage: "code section body 0",
+		},
+		{
+			name: "duplicate type section",
+			wasm: []byte{
+				0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+				0x01, 0x01, 0x00,
+				0x01, 0x01, 0x00,
+			},
+			wantErr:     ErrMalformedWASM,
+			wantMessage: "duplicate section 1",
+		},
+		{
+			name: "unknown section id",
+			wasm: []byte{
+				0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+				0x09, 0x00,
+			},
+			wantErr:     ErrMalformedWASM,
+			wantMessage: "unknown section id 9",
+		},
+		{
+			name: "missing magic header",
+			wasm: []byte{
+				0x4E, 0x6F, 0x74, 0x20, 0x57, 0x41, 0x53, 0x4D,
+				0x01, 0x00, 0x00, 0x00,
+			},
+			wantErr:     ErrInvalidWASMMagic,
+			wantMessage: "invalid WebAssembly magic header: got 4e6f7420, expected 0061736d",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mod, err := ParseWASM(tc.wasm)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ParseWASM() error = %v, want %v", err, tc.wantErr)
+			}
+			if mod != nil {
+				t.Errorf("ParseWASM() returned module %v alongside error", mod)
+			}
+			if !strings.Contains(err.Error(), tc.wantMessage) {
+				t.Errorf("ParseWASM() error = %q, want it to contain %q", err.Error(), tc.wantMessage)
+			}
+		})
+	}
+}
+
+func TestExtractWASMFromXDRRejectsNonWASMCode(t *testing.T) {
+	t.Parallel()
+
+	nonWASM := []byte("Not WASM bytecode, just arbitrary XDR bytes")
+	entry := &xdr.ContractCodeEntry{Code: nonWASM}
+	payload, err := SafeMarshalBase64(entry)
+	if err != nil {
+		t.Fatalf("SafeMarshalBase64() error = %v", err)
+	}
+
+	val, err := DecodeAs(payload, "ContractCodeEntry")
+	if err != nil {
+		t.Fatalf("DecodeAs() error = %v", err)
+	}
+	if _, err := ExtractWASMFromXDR(val); !errors.Is(err, ErrNoWASMFound) {
+		t.Errorf("ExtractWASMFromXDR() error = %v, want ErrNoWASMFound", err)
+	}
+
+	if _, err := ParseWASM(nonWASM); !errors.Is(err, ErrInvalidWASMMagic) {
+		t.Fatalf("ParseWASM() error = %v, want ErrInvalidWASMMagic", err)
+	} else if !strings.Contains(err.Error(), "invalid WebAssembly magic header: got 4e6f7420") {
+		t.Errorf("ParseWASM() error = %q, want a specific magic header error", err.Error())
+	}
+}

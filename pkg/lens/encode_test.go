@@ -391,3 +391,74 @@ func TestEncodeJSONClaimPredicateIsClassified(t *testing.T) {
 		t.Errorf("error %q does not suggest an alternative", err)
 	}
 }
+
+func TestEncodeDecodeGolden(t *testing.T) {
+	t.Parallel()
+
+	unreversible := map[string]bool{
+		"claimable balance":        true,
+		"claimable balance simple": true,
+	}
+	lossy := map[string]bool{
+		"overlay peer address v6": true,
+		"overlay peers":           true,
+	}
+
+	fixtures := roundTripFixtures()
+	if len(fixtures) == 0 {
+		t.Fatal("no golden fixtures found")
+	}
+
+	for _, tc := range fixtures {
+		t.Run(tc.Name, func(t *testing.T) {
+			t.Parallel()
+			original := strings.TrimSpace(tc.Payload)
+			if original == "" {
+				t.Fatalf("golden fixture %q is empty", tc.Name)
+			}
+
+			jsonBytes := decodeJSON(t, original, tc.Type)
+			var doc struct {
+				Type  string          `json:"type"`
+				Value json.RawMessage `json:"value"`
+			}
+			if err := json.Unmarshal(jsonBytes, &doc); err != nil {
+				t.Fatalf("decoded JSON is invalid: %v", err)
+			}
+			if doc.Type != tc.Type {
+				t.Errorf("JSON type = %q, want %q", doc.Type, tc.Type)
+			}
+			if len(doc.Value) == 0 {
+				t.Fatal("decoded JSON has no value")
+			}
+
+			reencoded, err := lens.EncodeJSON(jsonBytes)
+			switch {
+			case unreversible[tc.Name]:
+				if !errors.Is(err, lens.ErrUnsupportedType) {
+					t.Fatalf("EncodeJSON() error = %v, want ErrUnsupportedType", err)
+				}
+				return
+			case err != nil:
+				t.Fatalf("EncodeJSON() error = %v", err)
+			}
+
+			redecoded, err := lens.DecodeAs(reencoded, tc.Type)
+			if err != nil {
+				t.Fatalf("DecodeAs() on reencoded XDR error = %v", err)
+			}
+			if redecoded.Type != tc.Type {
+				t.Errorf("redecoded type = %q, want %q", redecoded.Type, tc.Type)
+			}
+			if lossy[tc.Name] {
+				if reencoded == original {
+					t.Errorf("expected documented loss for %s, but reencoded XDR was byte-identical", tc.Name)
+				}
+				return
+			}
+			if reencoded != original {
+				t.Errorf("golden roundtrip mismatch for %s:\n original = %s\nreencoded = %s", tc.Name, original, reencoded)
+			}
+		})
+	}
+}

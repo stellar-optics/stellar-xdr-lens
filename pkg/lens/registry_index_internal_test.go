@@ -154,6 +154,75 @@ func TestValidateAndRegisterTypeConcurrent(t *testing.T) {
 	}
 }
 
+func TestConcurrentRegisterAndDetect(t *testing.T) {
+	const payload = "AAAAAA=="
+	const registrations = 60
+	const detections = 120
+
+	registryMu.Lock()
+	original := make([]xdrType, len(registry))
+	copy(original, registry)
+	registryMu.Unlock()
+	defer func() {
+		registryMu.Lock()
+		registry = original
+		registryMu.Unlock()
+	}()
+
+	start := make(chan struct{})
+	errCh := make(chan error, 2)
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < registrations; i++ {
+			name := "ConcurrentDetectTestType" + strconv.Itoa(i)
+			if err := RegisterType(name, func() any { return new(xdr.Memo) }, 1); err != nil {
+				errCh <- fmt.Errorf("RegisterType(%q): %w", name, err)
+				return
+			}
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < detections; i++ {
+			cands, err := Detect(payload)
+			if err != nil {
+				errCh <- fmt.Errorf("Detect: %w", err)
+				return
+			}
+			if len(cands) == 0 || cands[0].Type != "Memo" {
+				errCh <- fmt.Errorf("Detect: best candidate = %v, want Memo", cands)
+				return
+			}
+		}
+	}()
+
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Error(err)
+	}
+
+	names := TypeNames()
+	registered := make(map[string]bool, len(names))
+	for _, name := range names {
+		registered[name] = true
+	}
+	for i := 0; i < registrations; i++ {
+		name := "ConcurrentDetectTestType" + strconv.Itoa(i)
+		if !registered[name] {
+			t.Errorf("TypeNames() is missing registered type %q", name)
+		}
+	}
+}
+
 // TestRegistryIndexMatchesRegistryPriorities pins the bridge between the two
 // data structures: the index must publish the detection priorities the
 // registry actually uses, not a copy that can drift.
