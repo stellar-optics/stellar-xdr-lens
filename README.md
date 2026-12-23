@@ -651,6 +651,21 @@ Contract ID  CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75
 the same asset has a different contract address on each network. `--json`
 emits the details with camelCase keys.
 
+### `lens fingerprint` — identify a value by content
+
+`lens fingerprint` hashes the canonical XDR of a value and prefixes the type, so
+the same value has the same fingerprint whether it arrives as base64 or hex:
+
+```console
+$ lens fingerprint --file testdata/tx_success.env.txt
+TransactionEnvelope:sha256:ca08df3f5f8d1f310d4968aa9262c09ec5f223ed850efc9e3eb73b93a5156413
+$ lens fingerprint --algorithm=blake2b --file testdata/tx_success.env.txt
+TransactionEnvelope:blake2b:0d6da02e683250c77bd388146c7e26daf02dad71f8f2b87cd294070754c997f5
+```
+
+It is not a transaction hash: it covers the signatures and ignores the network.
+`lens hash` computes the hash a ledger records.
+
 ### `lens types` — what can it decode?
 
 `lens types` lists the registered type names. `--json` adds the category, a

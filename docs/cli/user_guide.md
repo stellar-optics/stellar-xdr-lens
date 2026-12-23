@@ -16,6 +16,7 @@ This guide provides an end-to-end walkthrough of every command, practical Unix p
   - [`lens explain`](#lens-explain)
   - [`lens inspect`](#lens-inspect)
   - [`lens hash`](#lens-hash)
+  - [`lens fingerprint`](#lens-fingerprint)
   - [`lens explore` (TUI)](#lens-explore-tui)
   - [`lens types`](#lens-types)
   - [`lens lint`](#lens-lint)
@@ -226,6 +227,23 @@ $ lens hash --file testdata/ledger_header_history.txt --json
 ```
 
 Transactions require `--network` (`mainnet`, `testnet`, `futurenet` or a passphrase). For fee bumps `--json` also reports `innerHash`.
+
+---
+
+### `lens fingerprint`
+
+Print a stable, type-prefixed hash of any XDR value, for deduplication and content-addressed storage.
+
+```console
+$ lens fingerprint --file testdata/tx_success.env.txt
+TransactionEnvelope:sha256:ca08df3f5f8d1f310d4968aa9262c09ec5f223ed850efc9e3eb73b93a5156413
+$ lens fingerprint --algorithm=blake2b --file testdata/tx_success.env.txt
+TransactionEnvelope:blake2b:0d6da02e683250c77bd388146c7e26daf02dad71f8f2b87cd294070754c997f5
+```
+
+The value is re-serialized to canonical XDR before hashing, so base64 and hex spellings of one value share a fingerprint. Hex input needs `--hex` or a `0x` prefix. `blake2b` is BLAKE2b with a 256-bit digest, and `--json` emits `{type, algorithm, digest}`.
+
+Short values can match several types; pass `--type` when fingerprints are stored or compared. A fingerprint covers the signatures and is not a transaction hash; use `lens hash` for that.
 
 ---
 
