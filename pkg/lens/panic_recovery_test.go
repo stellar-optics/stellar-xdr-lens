@@ -30,9 +30,9 @@ func TestEnrichRethrowsFatalRuntimePanics(t *testing.T) {
 	}()
 
 	typ := reflect.TypeOf(panicTestValue{})
-	enricherFor[typ] = func(reflect.Value) (string, any, bool) {
+	registerEnricher(typ, func(reflect.Value) (string, any, bool) {
 		panic(fatalRuntimeError("out of memory"))
-	}
+	})
 	defer delete(enricherFor, typ)
 
 	enrich(reflect.ValueOf(panicTestValue{}))
@@ -46,9 +46,9 @@ type runtimeError = interface {
 
 func TestEnrichRecoversOrdinaryPanics(t *testing.T) {
 	typ := reflect.TypeOf(panicTestValue{})
-	enricherFor[typ] = func(reflect.Value) (string, any, bool) {
+	registerEnricher(typ, func(reflect.Value) (string, any, bool) {
 		panic("malformed union arm")
-	}
+	})
 	defer delete(enricherFor, typ)
 
 	display, raw, ok := enrich(reflect.ValueOf(panicTestValue{}))

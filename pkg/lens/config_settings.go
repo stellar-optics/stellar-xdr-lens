@@ -16,7 +16,7 @@ func init() {
 	// the bytes are a valid LedgerKey. Decoding them recovers the actual key
 	// structure (account, trustline, offer, data, contract data, etc.) which
 	// is far more useful than a 64-byte hex blob.
-	enricherFor[reflect.TypeOf(xdr.EncodedLedgerKey{})] = enrichEncodedLedgerKey
+	registerEnricher(reflect.TypeOf(xdr.EncodedLedgerKey{}), enrichEncodedLedgerKey)
 
 	// Ledger-count TTL fields in StateArchivalSettings. The protocol stores
 	// TTLs as a ledger count; at the default 5s target close time, one ledger
@@ -40,8 +40,8 @@ func init() {
 	fieldNotes["TxMaxContractEventsSizeBytes"] = contractMaxSizeBytesNote
 
 	nodeHooks[reflect.TypeOf(xdr.ConfigSettingEntry{})] = decorateConfigSettingEntry
-	enricherFor[reflect.TypeOf(xdr.ConfigSettingId(0))] = enrichConfigSettingId
-	enricherFor[reflect.TypeOf(xdr.ContractCostType(0))] = enrichContractCostType
+	registerEnricher(reflect.TypeOf(xdr.ConfigSettingId(0)), enrichConfigSettingId)
+	registerEnricher(reflect.TypeOf(xdr.ContractCostType(0)), enrichContractCostType)
 	registerDerivedNodeFields(reflect.TypeOf(xdr.ContractCostParamEntry{}), "CostType")
 }
 

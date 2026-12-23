@@ -21,7 +21,7 @@ import (
 // and as hex otherwise. Both forms are deterministic and require no network
 // access.
 func init() {
-	enricherFor[reflect.TypeOf(xdr.DataValue{})] = enrichDataValue
+	registerEnricher(reflect.TypeOf(xdr.DataValue{}), enrichDataValue)
 }
 
 // DescribeDataValue returns the display form of an account data value and
