@@ -197,6 +197,9 @@ func ParseWASM(data []byte) (*WASMModule, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: reading section %d size: %w", ErrMalformedWASM, secID, err)
 		}
+		if uint64(secSize) > uint64(reader.Len()) {
+			return nil, fmt.Errorf("%w: section %d claims %d byte(s), %d remain", ErrMalformedWASM, secID, secSize, reader.Len())
+		}
 
 		secData := make([]byte, secSize)
 		if _, err := io.ReadFull(reader, secData); err != nil {
@@ -245,6 +248,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: type section count: %w", ErrMalformedWASM, err)
 		}
+		if uint64(count) > uint64(r.Len()) {
+			return fmt.Errorf("%w: type section claims %d entries, %d byte(s) remain", ErrMalformedWASM, count, r.Len())
+		}
 		for i := uint32(0); i < count; i++ {
 			form, err := r.ReadByte()
 			if err != nil || form != 0x60 {
@@ -253,6 +259,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 			paramCount, err := readU32Leb128(r)
 			if err != nil {
 				return err
+			}
+			if uint64(paramCount) > uint64(r.Len()) {
+				return fmt.Errorf("%w: type %d claims %d params, %d byte(s) remain", ErrMalformedWASM, i, paramCount, r.Len())
 			}
 			params := make([]WASMValType, paramCount)
 			for p := uint32(0); p < paramCount; p++ {
@@ -265,6 +274,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 			resCount, err := readU32Leb128(r)
 			if err != nil {
 				return err
+			}
+			if uint64(resCount) > uint64(r.Len()) {
+				return fmt.Errorf("%w: type %d claims %d results, %d byte(s) remain", ErrMalformedWASM, i, resCount, r.Len())
 			}
 			results := make([]WASMValType, resCount)
 			for p := uint32(0); p < resCount; p++ {
@@ -284,6 +296,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		count, err := readU32Leb128(r)
 		if err != nil {
 			return fmt.Errorf("%w: import section count: %w", ErrMalformedWASM, err)
+		}
+		if uint64(count) > uint64(r.Len()) {
+			return fmt.Errorf("%w: import section claims %d entries, %d byte(s) remain", ErrMalformedWASM, count, r.Len())
 		}
 		for i := uint32(0); i < count; i++ {
 			moduleName, err := readName(r)
@@ -311,7 +326,7 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 				}
 				imp.TypeIndex = typeIdx
 				mod.ImportedFuncCount++
-				if int(typeIdx) < len(mod.Types) {
+				if uint64(typeIdx) < uint64(len(mod.Types)) {
 					imp.Signature = mod.Types[typeIdx].Signature()
 				}
 			case ExportKindTable:
@@ -341,6 +356,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: function section count: %w", ErrMalformedWASM, err)
 		}
+		if uint64(count) > uint64(r.Len()) {
+			return fmt.Errorf("%w: function section claims %d entries, %d byte(s) remain", ErrMalformedWASM, count, r.Len())
+		}
 		for i := uint32(0); i < count; i++ {
 			typeIdx, err := readU32Leb128(r)
 			if err != nil {
@@ -353,6 +371,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		count, err := readU32Leb128(r)
 		if err != nil {
 			return fmt.Errorf("%w: export section count: %w", ErrMalformedWASM, err)
+		}
+		if uint64(count) > uint64(r.Len()) {
+			return fmt.Errorf("%w: export section claims %d entries, %d byte(s) remain", ErrMalformedWASM, count, r.Len())
 		}
 		for i := uint32(0); i < count; i++ {
 			name, err := readName(r)
@@ -379,10 +400,16 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: code section count: %w", ErrMalformedWASM, err)
 		}
+		if uint64(count) > uint64(r.Len()) {
+			return fmt.Errorf("%w: code section claims %d entries, %d byte(s) remain", ErrMalformedWASM, count, r.Len())
+		}
 		for i := uint32(0); i < count; i++ {
 			bodySize, err := readU32Leb128(r)
 			if err != nil {
 				return err
+			}
+			if uint64(bodySize) > uint64(r.Len()) {
+				return fmt.Errorf("%w: code body %d claims %d byte(s), %d remain", ErrMalformedWASM, i, bodySize, r.Len())
 			}
 			bodyBytes := make([]byte, bodySize)
 			if _, err := io.ReadFull(r, bodyBytes); err != nil {
@@ -420,6 +447,9 @@ func readName(r *bytes.Reader) (string, error) {
 	lenU32, err := readU32Leb128(r)
 	if err != nil {
 		return "", err
+	}
+	if uint64(lenU32) > uint64(r.Len()) {
+		return "", fmt.Errorf("%w: name claims %d byte(s), %d remain", ErrMalformedWASM, lenU32, r.Len())
 	}
 	buf := make([]byte, lenU32)
 	if _, err := io.ReadFull(r, buf); err != nil {
@@ -474,11 +504,11 @@ func readI32Leb128(r io.ByteReader) (int32, error) {
 }
 
 func resolveFunctionSignature(mod *WASMModule, funcIdx uint32) (string, *WASMFunctionType) {
-	if int(funcIdx) < mod.ImportedFuncCount {
+	if uint64(funcIdx) < uint64(mod.ImportedFuncCount) {
 		for _, imp := range mod.Imports {
 			if imp.Kind == ExportKindFunction {
 				if funcIdx == 0 {
-					if int(imp.TypeIndex) < len(mod.Types) {
+					if uint64(imp.TypeIndex) < uint64(len(mod.Types)) {
 						ft := &mod.Types[imp.TypeIndex]
 						return ft.Signature(), ft
 					}
@@ -489,10 +519,10 @@ func resolveFunctionSignature(mod *WASMModule, funcIdx uint32) (string, *WASMFun
 		}
 	}
 
-	definedIdx := int(funcIdx) - mod.ImportedFuncCount
-	if definedIdx >= 0 && definedIdx < len(mod.Functions) {
+	definedIdx := int64(funcIdx) - int64(mod.ImportedFuncCount)
+	if definedIdx >= 0 && uint64(definedIdx) < uint64(len(mod.Functions)) {
 		typeIdx := mod.Functions[definedIdx]
-		if int(typeIdx) < len(mod.Types) {
+		if uint64(typeIdx) < uint64(len(mod.Types)) {
 			ft := &mod.Types[typeIdx]
 			return ft.Signature(), ft
 		}
@@ -500,6 +530,10 @@ func resolveFunctionSignature(mod *WASMModule, funcIdx uint32) (string, *WASMFun
 
 	return "() -> ()", nil
 }
+
+// maxWASMLocals caps expanded local declarations so hostile bytecode cannot
+// exhaust memory with a single large LEB128 count.
+const maxWASMLocals = 65536
 
 func disassembleFunctionBody(funcIdx uint32, bodyBytes []byte) (WASMFunctionBody, error) {
 	r := bytes.NewReader(bodyBytes)
@@ -511,6 +545,9 @@ func disassembleFunctionBody(funcIdx uint32, bodyBytes []byte) (WASMFunctionBody
 	if err != nil {
 		return body, err
 	}
+	if uint64(localCount) > uint64(r.Len()) {
+		return body, fmt.Errorf("%w: local decl count %d exceeds remaining %d byte(s)", ErrMalformedWASM, localCount, r.Len())
+	}
 
 	for i := uint32(0); i < localCount; i++ {
 		count, err := readU32Leb128(r)
@@ -520,6 +557,9 @@ func disassembleFunctionBody(funcIdx uint32, bodyBytes []byte) (WASMFunctionBody
 		vtByte, err := r.ReadByte()
 		if err != nil {
 			return body, err
+		}
+		if uint64(len(body.Locals))+uint64(count) > maxWASMLocals {
+			return body, fmt.Errorf("%w: local count exceeds limit %d", ErrMalformedWASM, maxWASMLocals)
 		}
 		for c := uint32(0); c < count; c++ {
 			body.Locals = append(body.Locals, WASMValType(vtByte))

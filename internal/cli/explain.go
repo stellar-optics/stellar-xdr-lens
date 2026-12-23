@@ -34,6 +34,7 @@ func newExplainCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Com
 		simulationFile string
 		envName        string
 		resultEnv      string
+		specFlags      []string
 	)
 
 	cmd := &cobra.Command{
@@ -86,7 +87,11 @@ lumen buying liabilities behind dest_full.`,
 
   # Soroban resource and fee breakdown against protocol limits
   lens explain "$ENVELOPE" --resources
-  lens explain "$ENVELOPE" --meta "$META" --resources`,
+  lens explain "$ENVELOPE" --meta "$META" --resources
+
+  # Name Soroban arguments and event fields using contract specs
+  lens explain "$ENVELOPE" --spec CXXX:contract.wasm
+  lens explain "$ENVELOPE" --result "$RESULT" --meta "$META" --spec CAAA:a.wasm --spec CBBB:b.wasm`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if simulationFile != "" {
@@ -134,6 +139,14 @@ lumen buying liabilities behind dest_full.`,
 
 			if metaVal != nil {
 				lens.AttachDiagnosticEvents(summary, lens.DiagnosticEventsFromValue(metaVal))
+			}
+
+			if len(specFlags) > 0 {
+				specSet, err := lens.LoadContractSpecSet(specFlags)
+				if err != nil {
+					return fmt.Errorf("loading contract spec: %w", err)
+				}
+				specSet.ApplyToSummary(summary, primary, metaVal)
 			}
 
 			var breakdown *lens.ResourceBreakdown
@@ -339,6 +352,8 @@ lumen buying liabilities behind dest_full.`,
 		`output format: "sarif" emits SARIF 2.1.0 for GitHub Code Scanning and GitLab Security`)
 	cmd.Flags().StringVar(&network, "network", "public",
 		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
+	cmd.Flags().StringArrayVar(&specFlags, "spec", nil,
+		"contract spec as <path> or <contract-id>:<path> (repeatable); accepts WASM, JSON spec export or ScSpecEntry files")
 
 	return cmd
 }

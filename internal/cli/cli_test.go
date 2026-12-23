@@ -1580,6 +1580,173 @@ func TestDecodeSpecFlag(t *testing.T) {
 	})
 }
 
+func TestDecodeAndExplainMultiSpecFlags(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	specAPath := filepath.Join(dir, "a.json")
+	specBPath := filepath.Join(dir, "b.json")
+	specA := `[{"udt_struct_v0":{"doc":"","lib":"","name":"OrderA","fields":[{"doc":"","name":"price","type_":"u32"},{"doc":"","name":"qty","type_":"u32"}]}},{"udt_enum_v0":{"doc":"","lib":"","name":"Side","cases":[{"doc":"","name":"Buy","value":0},{"doc":"","name":"Sell","value":1}]}},{"function_v0":{"doc":"","name":"place","inputs":[{"doc":"","name":"order","type_":{"udt":{"name":"OrderA"}}},{"doc":"","name":"side","type_":{"udt":{"name":"Side"}}}],"outputs":[]}}]`
+	specB := `[{"udt_struct_v0":{"doc":"","lib":"","name":"PointB","fields":[{"doc":"","name":"x","type_":"u32"},{"doc":"","name":"y","type_":"u32"}]}}]`
+	if err := os.WriteFile(specAPath, []byte(specA), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(specBPath, []byte(specB), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var idABytes, idBBytes xdr.ContractId
+	idABytes[0] = 0xAA
+	idBBytes[0] = 0xBB
+	idA, err := (xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &idABytes}).String()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := (xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &idBBytes}).String()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sym := func(s string) xdr.ScVal {
+		v := xdr.ScSymbol(s)
+		return xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &v}
+	}
+	u32 := func(n uint32) xdr.ScVal {
+		v := xdr.Uint32(n)
+		return xdr.ScVal{Type: xdr.ScValTypeScvU32, U32: &v}
+	}
+	scMap := func(entries ...xdr.ScMapEntry) xdr.ScVal {
+		m := xdr.ScMap(entries)
+		p := &m
+		return xdr.ScVal{Type: xdr.ScValTypeScvMap, Map: &p}
+	}
+
+	orderMap := scMap(
+		xdr.ScMapEntry{Key: sym("price"), Val: u32(42)},
+		xdr.ScMapEntry{Key: sym("qty"), Val: u32(5)},
+	)
+	pointMap := scMap(
+		xdr.ScMapEntry{Key: sym("x"), Val: u32(3)},
+		xdr.ScMapEntry{Key: sym("y"), Val: u32(4)},
+	)
+
+	opMeta := xdr.OperationMetaV2{Events: []xdr.ContractEvent{
+		{ContractId: &idABytes, Type: xdr.ContractEventTypeContract, Body: xdr.ContractEventBody{V: 0, V0: &xdr.ContractEventV0{Topics: []xdr.ScVal{sym("ev_a")}, Data: orderMap}}},
+		{ContractId: &idBBytes, Type: xdr.ContractEventTypeContract, Body: xdr.ContractEventBody{V: 0, V0: &xdr.ContractEventV0{Topics: []xdr.ScVal{sym("ev_b")}, Data: pointMap}}},
+	}}
+	metaB64, err := xdr.MarshalBase64(opMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, err := run(t, "", "decode", "--color", "never", "--type", "OperationMetaV2",
+		"--spec", idA+":"+specAPath, "--spec", idB+":"+specBPath, metaB64)
+	if err != nil {
+		t.Fatalf("decode multi-spec error = %v", err)
+	}
+	for _, want := range []string{"OrderA", "price", "qty", "PointB"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("decode output missing %q:\n%s", want, out)
+		}
+	}
+
+	source := xdr.MustMuxedAddress("GCJNHFXJEQEY54NPKU4DBMT5WOBJUHMYSFBDAQF4OMTEGJN4BQU7ZST6")
+	env := xdr.TransactionEnvelope{
+		Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+		V1: &xdr.TransactionV1Envelope{Tx: xdr.Transaction{
+			SourceAccount: source,
+			Fee:           100,
+			SeqNum:        1,
+			Operations: []xdr.Operation{{Body: xdr.OperationBody{
+				Type: xdr.OperationTypeInvokeHostFunction,
+				InvokeHostFunctionOp: &xdr.InvokeHostFunctionOp{HostFunction: xdr.HostFunction{
+					Type: xdr.HostFunctionTypeHostFunctionTypeInvokeContract,
+					InvokeContract: &xdr.InvokeContractArgs{
+						ContractAddress: xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &idABytes},
+						FunctionName:    "place",
+						Args:            []xdr.ScVal{orderMap, u32(1)},
+					},
+				}},
+			}}},
+		}},
+	}
+	envB64, err := xdr.MarshalBase64(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expOut, _, err := run(t, "", "explain", "--color", "never", "--spec", idA+":"+specAPath, envB64)
+	if err != nil {
+		t.Fatalf("explain --spec error = %v", err)
+	}
+	wantExp := "order: OrderA{price: 42, qty: 5}, side: Side::Sell"
+	if !strings.Contains(expOut, wantExp) {
+		t.Errorf("explain output missing %q:\n%s", wantExp, expOut)
+	}
+
+	// Verify multi-contract diagnostic events in explain --meta --spec.
+	res := xdr.TransactionResult{
+		FeeCharged: 100,
+		Result: xdr.TransactionResultResult{
+			Code: xdr.TransactionResultCodeTxFailed,
+			Results: &[]xdr.OperationResult{{
+				Code: xdr.OperationResultCodeOpInner,
+				Tr: &xdr.OperationResultTr{
+					Type: xdr.OperationTypeInvokeHostFunction,
+					InvokeHostFunctionResult: &xdr.InvokeHostFunctionResult{
+						Code: xdr.InvokeHostFunctionResultCodeInvokeHostFunctionTrapped,
+					},
+				},
+			}},
+		},
+	}
+	resB64, err := xdr.MarshalBase64(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := xdr.TransactionMeta{
+		V: 3,
+		V3: &xdr.TransactionMetaV3{
+			SorobanMeta: &xdr.SorobanTransactionMeta{
+				ReturnValue: xdr.ScVal{Type: xdr.ScValTypeScvVoid},
+				DiagnosticEvents: []xdr.DiagnosticEvent{
+					{
+						InSuccessfulContractCall: false,
+						Event: xdr.ContractEvent{
+							ContractId: &idABytes,
+							Type:       xdr.ContractEventTypeContract,
+							Body:       xdr.ContractEventBody{V: 0, V0: &xdr.ContractEventV0{Topics: []xdr.ScVal{sym("ev_a")}, Data: orderMap}},
+						},
+					},
+					{
+						InSuccessfulContractCall: false,
+						Event: xdr.ContractEvent{
+							ContractId: &idBBytes,
+							Type:       xdr.ContractEventTypeContract,
+							Body:       xdr.ContractEventBody{V: 0, V0: &xdr.ContractEventV0{Topics: []xdr.ScVal{sym("ev_b")}, Data: pointMap}},
+						},
+					},
+				},
+			},
+		},
+	}
+	txMetaB64, err := xdr.MarshalBase64(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expMetaOut, _, err := run(t, "", "explain", "--color", "never", "--json",
+		"--result", resB64, "--meta", txMetaB64,
+		"--spec", idA+":"+specAPath, "--spec", idB+":"+specBPath, envB64)
+	if err != nil {
+		t.Fatalf("explain --meta --spec error = %v", err)
+	}
+	for _, want := range []string{"OrderA{price: 42, qty: 5}", "PointB{x: 3, y: 4}"} {
+		if !strings.Contains(expMetaOut, want) {
+			t.Errorf("explain --meta --spec output missing %q:\n%s", want, expMetaOut)
+		}
+	}
+}
+
 func TestExplainMetaIncludesDiagnosticTrace(t *testing.T) {
 	t.Parallel()
 

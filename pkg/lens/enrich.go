@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stellar/go-stellar-sdk/amount"
+	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
@@ -745,4 +746,31 @@ func ledgerKeyKindName(key xdr.LedgerKey) string {
 		return "ledger entry type " + strconv.FormatInt(int64(key.Type), 10)
 	}
 	return strings.ReplaceAll(toSnake(name), "_", " ")
+}
+
+// contractIDFromNode returns the C... contract strkey stored on n, unwrapping
+// a single wrapper child (for pointer-backed XDR fields). It returns "" when
+// n does not carry a valid contract address.
+func contractIDFromNode(n *Node) string {
+	for n != nil {
+		if s, ok := n.Value.(string); ok && len(s) == 56 && s[0] == 'C' {
+			if _, err := strkey.Decode(strkey.VersionByteContract, s); err == nil {
+				return s
+			}
+		}
+		if len(n.Children) != 1 {
+			return ""
+		}
+		n = n.Children[0]
+	}
+	return ""
+}
+
+// EnrichWithSpecs decorates Soroban invocations, contract data entries, and
+// events in v using specs keyed by contract id.
+func EnrichWithSpecs(v *Value, specs *ContractSpecSet) {
+	if v == nil || specs == nil {
+		return
+	}
+	specs.ApplyToValue(v)
 }
