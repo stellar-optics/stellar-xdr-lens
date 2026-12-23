@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -125,6 +126,23 @@ type WASMImport struct {
 	Kind      WASMExportKind
 	TypeIndex uint32
 	Signature string
+	// HostFunction names the Soroban host function this import resolves to.
+	// It is nil for imports that are not in the documented host table.
+	HostFunction *SorobanHostFunction
+}
+
+// SorobanHostFunction is the documented identity of a host function import.
+type SorobanHostFunction struct {
+	Name     string
+	Category string
+	Doc      string
+}
+
+// LookupSorobanHostFunction resolves an import's module and field to its
+// documented host function. Unknown pairs report false and keep their raw name.
+func LookupSorobanHostFunction(module, field string) (SorobanHostFunction, bool) {
+	hf, ok := sorobanHostFunctions[[2]string{module, field}]
+	return hf, ok
 }
 
 // WASMCustomSection represents a custom section (e.g. contractspecv0).
@@ -331,6 +349,11 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 				}
 				if _, err := r.ReadByte(); err != nil {
 					return fmt.Errorf("%w: global mutability: %w", ErrMalformedWASM, err)
+				}
+			}
+			if imp.Kind == ExportKindFunction {
+				if hf, ok := LookupSorobanHostFunction(imp.Module, imp.Field); ok {
+					imp.HostFunction = &hf
 				}
 			}
 			mod.Imports = append(mod.Imports, imp)
@@ -677,8 +700,31 @@ func (mod *WASMModule) Inspect() string {
 
 	if len(mod.Imports) > 0 {
 		sb.WriteString("Imports:\n")
+		byCategory := map[string][]string{}
+		var categories []string
 		for _, imp := range mod.Imports {
-			fmt.Fprintf(&sb, "  • %s::%s [%s %s]\n", imp.Module, imp.Field, imp.Kind, imp.Signature)
+			cat := "other"
+			line := fmt.Sprintf("  • %s::%s [%s %s]", imp.Module, imp.Field, imp.Kind, imp.Signature)
+			if imp.HostFunction != nil {
+				cat = imp.HostFunction.Category
+				line = fmt.Sprintf("  • %s::%s %s [%s %s]", imp.Module, imp.Field, imp.HostFunction.Name, imp.Kind, imp.Signature)
+			}
+			if _, seen := byCategory[cat]; !seen {
+				categories = append(categories, cat)
+			}
+			byCategory[cat] = append(byCategory[cat], line)
+		}
+		sort.SliceStable(categories, func(i, j int) bool {
+			if (categories[i] == "other") != (categories[j] == "other") {
+				return categories[j] == "other"
+			}
+			return categories[i] < categories[j]
+		})
+		for _, cat := range categories {
+			fmt.Fprintf(&sb, " %s:\n", cat)
+			for _, line := range byCategory[cat] {
+				sb.WriteString(line + "\n")
+			}
 		}
 		sb.WriteString("\n")
 	}
