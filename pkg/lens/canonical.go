@@ -2,6 +2,7 @@ package lens
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -53,10 +54,11 @@ func ValidateCanonicalXDR(data []byte) error {
 		return fmt.Errorf("%w: got %d bytes", ErrMisalignedXDR, len(data))
 	}
 
+	// Only the decoded value of the top-ranked type is needed, so skip
+	// building Node trees for any of the candidates.
 	b64 := base64.StdEncoding.EncodeToString(data)
-	cands, err := Detect(b64)
-	if err == nil && len(cands) > 0 {
-		return CheckCanonicalEncoding(data, cands[0].Value.Raw)
+	if best, err := detectBest(context.Background(), b64); err == nil {
+		return CheckCanonicalEncoding(data, best.dest)
 	}
 
 	// If type is not recognized in registry, check standalone opaque/string pattern
@@ -101,9 +103,8 @@ func CanonicalizeXDR(data []byte) ([]byte, error) {
 	}
 
 	b64 := base64.StdEncoding.EncodeToString(data)
-	cands, err := Detect(b64)
-	if err == nil && len(cands) > 0 {
-		return CanonicalEncode(cands[0].Value.Raw)
+	if best, err := detectBest(context.Background(), b64); err == nil {
+		return CanonicalEncode(best.dest)
 	}
 
 	clean := make([]byte, len(data))

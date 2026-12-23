@@ -534,6 +534,28 @@ func buildNodeCancel(c *canceller, name string, rv reflect.Value, depth int) *No
 	}
 }
 
+// treeIsEmpty reports whether buildNode would return nil for rv, looking no
+// further than the root: an absent value, or a nil slice that no Enricher
+// renders. Detection uses it to drop the candidates valueFromDecoded would
+// reject without building their trees.
+func treeIsEmpty(rv reflect.Value) bool {
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return true
+		}
+		rv = rv.Elem()
+	}
+	if !rv.IsValid() {
+		return true
+	}
+	if rv.Kind() == reflect.Slice && rv.IsNil() {
+		// buildNode tries enrichers before pruning a nil slice, so build
+		// it to find out; a nil slice is a single node at most.
+		return buildNode("", rv, 0) == nil
+	}
+	return false
+}
+
 // renderByteSequence returns the hex form of a byte slice or array and its
 // printable note. Arrays are copied element by element because a value reached
 // through a struct obtained by value is not addressable. The copy and the hex
