@@ -134,6 +134,7 @@ func (f *HTMLFormatter) renderHead(b *strings.Builder, subtitle string) {
 	b.WriteString("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n")
 	b.WriteString("<meta charset=\"utf-8\">\n")
 	b.WriteString("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+	b.WriteString("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-HKOVfWNTQ4YV7TBvRW9S7a6vpWyOcPjiSCGmkbQV1X0='; object-src 'none'; base-uri 'none'; form-action 'none'\">\n")
 	fmt.Fprintf(b, "<title>%s - %s</title>\n", html.EscapeString(f.title), html.EscapeString(subtitle))
 	b.WriteString("<style>\n")
 	b.WriteString(htmlStyles)

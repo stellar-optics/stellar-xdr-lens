@@ -395,21 +395,29 @@ $ source <(lens completion zsh)
 ```
 
 #### `lens version`
-Displays the version, commit, build date, and Go version. Values not stamped at
-build time are read from the module build info, with `unknown` as the fallback.
+Displays the version, commit, build date, Go version, and the pinned SDK/XDR
+dependency versions. Values not stamped at build time are read from the module
+build info, with `unknown` as the fallback. `dirty` is `true` when the binary
+was built from a modified worktree.
 ```console
 $ lens version
 lens v0.2.0
 commit: 1a2b3c4d5e6f
 built: 2026-12-22T10:00:00Z
 go: go1.25.0
+sdk: v0.7.3
+xdr: v0.0.0-20260806060815-dc590f17552a
 
 # Machine-readable output for scripts and CI
 $ lens version --json
 {
   "version": "v0.2.0",
   "commit": "1a2b3c4d5e6f",
+  "dirty": false,
   "date": "2026-12-22T10:00:00Z",
+  "goVersion": "go1.25.0",
+  "sdkVersion": "v0.7.3",
+  "xdrVersion": "v0.0.0-20260806060815-dc590f17552a",
   "go_version": "go1.25.0"
 }
 ```

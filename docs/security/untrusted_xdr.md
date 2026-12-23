@@ -28,7 +28,25 @@ XDR structures (such as nested Soroban `ScVal` tuples, vector trees, or deeply n
 - **Streaming Input Limits:** Piped stdin and HTTP stream inputs are processed via `lens.ReadStdinPayload` and `lens.NewStdinPipe`. These use pre-sized read buffers rather than unbounded doubling growth, mitigating memory allocation spikes.
 - **Batch Processing Bounds:** When batch decoding files (`--batch`), `lens` resolves matching files deterministically and verifies file boundaries before queuing decode jobs.
 
-### 1.3 Panic Recovery Across All Enrichers
+### 1.3 WebAssembly Parser Limits
+
+`ParseWASM` in `pkg/lens/wasm_disasm.go` parses WASM bytecode embedded in `ContractCodeEntry` and `UploadContractWasm` values with hard caps on untrusted structures. Exceeding a limit returns `lens.ErrWASMTooComplex` before the oversized allocation happens:
+
+| Limit | Default | Purpose |
+| --- | ---: | --- |
+| Section count | 1024 | Caps the number of sections in a module |
+| Total functions (imported + defined) | 100000 | Caps function/type/index tables |
+| Function types / imports / exports | 100000 | Caps type, import and export vector allocations |
+| Params / results per type | 4096 | Caps signature allocations |
+| Locals per function | 100000 | Caps local declaration expansion |
+| Instructions per function | 500000 | Caps disassembly work per body |
+| Block nesting depth | 1024 | Caps structured control-flow nesting |
+| Name length | 4096 | Caps custom/import/export name allocations |
+| Custom section payload | 2 MiB | Caps metadata byte slices |
+
+Section sizes and function body sizes are also checked against the remaining input before allocation, so a claimed length larger than the encoded bytes cannot trigger a huge allocation.
+
+### 1.4 Panic Recovery Across All Enrichers
 
 Generated Go code from XDR schemas contains accessor functions (e.g., `MustWasmHash()`, `GetAddress()`) that panic if an unexpected or unpopulated union discriminant is accessed.
 - Every `Enricher`, `fieldNote`, and `nodeHook` in `stellar-xdr-lens` runs inside a deferred `recover()` block.

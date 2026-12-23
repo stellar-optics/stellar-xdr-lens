@@ -20,6 +20,7 @@ const (
 	ErrorKindMalformedAsset           ErrorKind = "malformed asset"
 	ErrorKindNotWASM                  ErrorKind = "not a version 1 WASM module"
 	ErrorKindMalformedWASM            ErrorKind = "malformed WASM module"
+	ErrorKindWASMTooComplex           ErrorKind = "WASM module exceeds parser limits"
 	ErrorKindNoContractSpecSection    ErrorKind = "contract WASM does not contain a contractspecv0 section"
 	ErrorKindInvalidWasm              ErrorKind = "invalid WebAssembly binary header"
 	ErrorKindTypeNotFound             ErrorKind = "spec type not found"
@@ -64,6 +65,9 @@ var ErrNotWASM error = ErrorKindNotWASM
 
 // ErrMalformedWASM is returned when a module's section structure or an embedded metadata stream is corrupt.
 var ErrMalformedWASM error = ErrorKindMalformedWASM
+
+// ErrWASMTooComplex is returned when a WASM module exceeds defensive parser limits.
+var ErrWASMTooComplex error = ErrorKindWASMTooComplex
 
 // ErrNoContractSpecSection is returned when a WASM binary contains no contractspecv0 section.
 var ErrNoContractSpecSection error = ErrorKindNoContractSpecSection

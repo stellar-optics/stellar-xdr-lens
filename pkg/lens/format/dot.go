@@ -283,10 +283,17 @@ func operationDestination(op xdr.Operation) string {
 }
 
 // dotEscape makes a label safe inside a double-quoted DOT string.
+// It escapes Graphviz control characters so on-chain values cannot break
+// the graph structure or inject unintended record/HTML label tokens.
 func dotEscape(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	s = strings.ReplaceAll(s, "\n", `\n`)
 	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "{", `\{`)
+	s = strings.ReplaceAll(s, "}", `\}`)
+	s = strings.ReplaceAll(s, "|", `\|`)
+	s = strings.ReplaceAll(s, "<", `\<`)
+	s = strings.ReplaceAll(s, ">", `\>`)
 	return s
 }

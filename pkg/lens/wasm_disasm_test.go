@@ -428,3 +428,100 @@ func TestWASMComplexModuleAndInstructions(t *testing.T) {
 		t.Errorf("expected non-empty extracted WASM from nested node")
 	}
 }
+
+func appendU32Leb128(buf *bytes.Buffer, v uint32) {
+	for {
+		b := byte(v & 0x7F)
+		v >>= 7
+		if v != 0 {
+			b |= 0x80
+		}
+		buf.WriteByte(b)
+		if v == 0 {
+			return
+		}
+	}
+}
+
+func wasmWithCustomSections(count int) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00})
+	for i := 0; i < count; i++ {
+		var payload bytes.Buffer
+		payload.WriteByte(0)
+		buf.WriteByte(0)
+		buf.WriteByte(byte(payload.Len()))
+		buf.Write(payload.Bytes())
+	}
+	return buf.Bytes()
+}
+
+func wasmWithTypeCount(count uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00})
+	var payload bytes.Buffer
+	appendU32Leb128(&payload, count)
+	entry := []byte{0x60, 0x00, 0x00}
+	for i := uint32(0); i < 16 && i < count; i++ {
+		payload.Write(entry)
+	}
+	buf.WriteByte(1)
+	appendU32Leb128(&buf, uint32(payload.Len()))
+	buf.Write(payload.Bytes())
+	return buf.Bytes()
+}
+
+func wasmWithBlockNesting(depth int) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00})
+	var body bytes.Buffer
+	body.WriteByte(0)
+	for i := 0; i < depth; i++ {
+		body.Write([]byte{0x02, 0x40})
+	}
+	for i := 0; i < depth; i++ {
+		body.WriteByte(0x0B)
+	}
+	var codeSec bytes.Buffer
+	codeSec.WriteByte(1)
+	appendU32Leb128(&codeSec, uint32(body.Len()))
+	codeSec.Write(body.Bytes())
+	buf.WriteByte(10)
+	appendU32Leb128(&buf, uint32(codeSec.Len()))
+	buf.Write(codeSec.Bytes())
+	return buf.Bytes()
+}
+
+func TestWASMParserLimits(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		data []byte
+	}{
+		{"too many sections", wasmWithCustomSections(maxWASMSections + 1)},
+		{"too many types", wasmWithTypeCount(maxWASMTypes + 1)},
+		{"deep block nesting", wasmWithBlockNesting(maxWASMBlockNesting + 1)},
+		{"huge section size", []byte{
+			0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+			0x01, 0xFF, 0xFF, 0xFF, 0x0F,
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ParseWASM(tc.data)
+			if !errors.Is(err, ErrWASMTooComplex) && !errors.Is(err, ErrMalformedWASM) {
+				t.Fatalf("ParseWASM(%s) error = %v, want ErrWASMTooComplex or ErrMalformedWASM", tc.name, err)
+			}
+		})
+	}
+
+	if _, err := ParseWASM(wasmWithCustomSections(maxWASMSections)); err != nil {
+		t.Errorf("ParseWASM at section limit failed: %v", err)
+	}
+	if _, err := ParseWASM(wasmWithBlockNesting(maxWASMBlockNesting)); err != nil {
+		t.Errorf("ParseWASM at block nesting limit failed: %v", err)
+	}
+}

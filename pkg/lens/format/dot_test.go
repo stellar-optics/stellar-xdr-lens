@@ -20,6 +20,36 @@ var (
 // validateDOT checks the properties that make a digraph parseable: one
 // balanced block, quoted node ids, semicolon-terminated statements, and every
 // edge endpoint declared as a node.
+func braceBalance(out string) int {
+	balance := 0
+	inString := false
+	escaped := false
+	for _, r := range out {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inString && r == '\\' {
+			escaped = true
+			continue
+		}
+		if r == '"' {
+			inString = !inString
+			continue
+		}
+		if inString {
+			continue
+		}
+		switch r {
+		case '{':
+			balance++
+		case '}':
+			balance--
+		}
+	}
+	return balance
+}
+
 func validateDOT(t *testing.T, out string) (nodes map[string]bool, edges int) {
 	t.Helper()
 
@@ -30,7 +60,7 @@ func validateDOT(t *testing.T, out string) (nodes map[string]bool, edges int) {
 	if !strings.HasSuffix(trimmed, "}") {
 		t.Fatalf("output does not close the digraph: %s", out)
 	}
-	if strings.Count(out, "{") != strings.Count(out, "}") {
+	if braceBalance(out) != 0 {
 		t.Fatalf("unbalanced braces:\n%s", out)
 	}
 
@@ -186,6 +216,7 @@ func TestDOTFormatterEscapesLabels(t *testing.T) {
 			Kind:     lens.KindStruct,
 			Children: []*lens.Node{
 				{Name: `say "hi"`, Kind: lens.KindScalar, Value: "back\\slash\nline"},
+				{Name: `rec|{a}<b>}`, Kind: lens.KindScalar, Value: `v|{x}<y>}"\`},
 			},
 		},
 	}
@@ -205,6 +236,16 @@ func TestDOTFormatterEscapesLabels(t *testing.T) {
 	}
 	if !strings.Contains(out, `back\\slash\nline`) {
 		t.Errorf("backslash and newline were not escaped:\n%s", out)
+	}
+	for _, want := range []string{`\|`, `\{`, `\}`, `\<`, `\>`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing escaped %q in output:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"[label=\"rec|", "[label=\"v|", "{a}", "<b>"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("unescaped DOT control token %q leaked into output:\n%s", bad, out)
+		}
 	}
 }
 

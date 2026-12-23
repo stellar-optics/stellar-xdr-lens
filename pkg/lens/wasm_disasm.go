@@ -20,6 +20,21 @@ var (
 	ErrNoWASMFound = errors.New("no WebAssembly bytecode payload found in XDR")
 )
 
+const (
+	maxWASMSections       = 1024
+	maxWASMFunctions      = 100000
+	maxWASMTypes          = 100000
+	maxWASMImports        = 100000
+	maxWASMExports        = 100000
+	maxWASMLocals         = 100000
+	maxWASMParams         = 4096
+	maxWASMResults        = 4096
+	maxWASMInstructions   = 500000
+	maxWASMBlockNesting   = 1024
+	maxWASMNameLen        = 4096
+	maxWASMCustomDataSize = 2 * 1024 * 1024
+)
+
 // WASM magic bytes: "\0asm"
 var wasmMagic = []byte{0x00, 0x61, 0x73, 0x6D}
 
@@ -183,6 +198,7 @@ func ParseWASM(data []byte) (*WASMModule, error) {
 	}
 
 	reader := bytes.NewReader(data[8:])
+	sectionCount := 0
 
 	for reader.Len() > 0 {
 		secID, err := reader.ReadByte()
@@ -196,6 +212,13 @@ func ParseWASM(data []byte) (*WASMModule, error) {
 		secSize, err := readU32Leb128(reader)
 		if err != nil {
 			return nil, fmt.Errorf("%w: reading section %d size: %w", ErrMalformedWASM, secID, err)
+		}
+		sectionCount++
+		if sectionCount > maxWASMSections {
+			return nil, fmt.Errorf("%w: section count exceeds limit (%d)", ErrWASMTooComplex, maxWASMSections)
+		}
+		if secSize > uint32(reader.Len()) {
+			return nil, fmt.Errorf("%w: section %d size %d exceeds remaining %d bytes", ErrMalformedWASM, secID, secSize, reader.Len())
 		}
 
 		secData := make([]byte, secSize)
@@ -231,6 +254,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: custom section name: %w", ErrMalformedWASM, err)
 		}
+		if r.Len() > maxWASMCustomDataSize {
+			return fmt.Errorf("%w: custom section %q exceeds size limit (%d bytes)", ErrWASMTooComplex, name, maxWASMCustomDataSize)
+		}
 		rem := make([]byte, r.Len())
 		if _, err := io.ReadFull(r, rem); err != nil {
 			return fmt.Errorf("%w: reading custom section payload: %w", ErrMalformedWASM, err)
@@ -245,6 +271,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: type section count: %w", ErrMalformedWASM, err)
 		}
+		if count > maxWASMTypes {
+			return fmt.Errorf("%w: type count %d exceeds limit (%d)", ErrWASMTooComplex, count, maxWASMTypes)
+		}
 		for i := uint32(0); i < count; i++ {
 			form, err := r.ReadByte()
 			if err != nil || form != 0x60 {
@@ -253,6 +282,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 			paramCount, err := readU32Leb128(r)
 			if err != nil {
 				return err
+			}
+			if paramCount > maxWASMParams {
+				return fmt.Errorf("%w: type %d param count %d exceeds limit (%d)", ErrWASMTooComplex, i, paramCount, maxWASMParams)
 			}
 			params := make([]WASMValType, paramCount)
 			for p := uint32(0); p < paramCount; p++ {
@@ -265,6 +297,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 			resCount, err := readU32Leb128(r)
 			if err != nil {
 				return err
+			}
+			if resCount > maxWASMResults {
+				return fmt.Errorf("%w: type %d result count %d exceeds limit (%d)", ErrWASMTooComplex, i, resCount, maxWASMResults)
 			}
 			results := make([]WASMValType, resCount)
 			for p := uint32(0); p < resCount; p++ {
@@ -284,6 +319,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		count, err := readU32Leb128(r)
 		if err != nil {
 			return fmt.Errorf("%w: import section count: %w", ErrMalformedWASM, err)
+		}
+		if count > maxWASMImports {
+			return fmt.Errorf("%w: import count %d exceeds limit (%d)", ErrWASMTooComplex, count, maxWASMImports)
 		}
 		for i := uint32(0); i < count; i++ {
 			moduleName, err := readName(r)
@@ -311,6 +349,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 				}
 				imp.TypeIndex = typeIdx
 				mod.ImportedFuncCount++
+				if mod.ImportedFuncCount > maxWASMFunctions {
+					return fmt.Errorf("%w: imported function count exceeds limit (%d)", ErrWASMTooComplex, maxWASMFunctions)
+				}
 				if int(typeIdx) < len(mod.Types) {
 					imp.Signature = mod.Types[typeIdx].Signature()
 				}
@@ -341,6 +382,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: function section count: %w", ErrMalformedWASM, err)
 		}
+		if count > maxWASMFunctions-uint32(mod.ImportedFuncCount) {
+			return fmt.Errorf("%w: function count %d exceeds limit (%d total)", ErrWASMTooComplex, count, maxWASMFunctions)
+		}
 		for i := uint32(0); i < count; i++ {
 			typeIdx, err := readU32Leb128(r)
 			if err != nil {
@@ -353,6 +397,9 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		count, err := readU32Leb128(r)
 		if err != nil {
 			return fmt.Errorf("%w: export section count: %w", ErrMalformedWASM, err)
+		}
+		if count > maxWASMExports {
+			return fmt.Errorf("%w: export count %d exceeds limit (%d)", ErrWASMTooComplex, count, maxWASMExports)
 		}
 		for i := uint32(0); i < count; i++ {
 			name, err := readName(r)
@@ -379,16 +426,25 @@ func parseSection(mod *WASMModule, secID byte, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: code section count: %w", ErrMalformedWASM, err)
 		}
+		if count > maxWASMFunctions-uint32(mod.ImportedFuncCount) {
+			return fmt.Errorf("%w: code section function count %d exceeds limit (%d total)", ErrWASMTooComplex, count, maxWASMFunctions)
+		}
 		for i := uint32(0); i < count; i++ {
 			bodySize, err := readU32Leb128(r)
 			if err != nil {
 				return err
+			}
+			if bodySize > uint32(r.Len()) {
+				return fmt.Errorf("%w: function body %d size %d exceeds remaining section bytes", ErrMalformedWASM, i, bodySize)
 			}
 			bodyBytes := make([]byte, bodySize)
 			if _, err := io.ReadFull(r, bodyBytes); err != nil {
 				return err
 			}
 			body, err := disassembleFunctionBody(uint32(mod.ImportedFuncCount)+i, bodyBytes)
+			if errors.Is(err, ErrWASMTooComplex) {
+				return err
+			}
 			if err == nil {
 				mod.FunctionBodies = append(mod.FunctionBodies, body)
 			}
@@ -420,6 +476,9 @@ func readName(r *bytes.Reader) (string, error) {
 	lenU32, err := readU32Leb128(r)
 	if err != nil {
 		return "", err
+	}
+	if lenU32 > maxWASMNameLen {
+		return "", fmt.Errorf("%w: name length %d exceeds limit (%d)", ErrWASMTooComplex, lenU32, maxWASMNameLen)
 	}
 	buf := make([]byte, lenU32)
 	if _, err := io.ReadFull(r, buf); err != nil {
@@ -511,7 +570,11 @@ func disassembleFunctionBody(funcIdx uint32, bodyBytes []byte) (WASMFunctionBody
 	if err != nil {
 		return body, err
 	}
+	if localCount > maxWASMLocals {
+		return body, fmt.Errorf("%w: local decl count %d exceeds limit (%d)", ErrWASMTooComplex, localCount, maxWASMLocals)
+	}
 
+	totalLocals := 0
 	for i := uint32(0); i < localCount; i++ {
 		count, err := readU32Leb128(r)
 		if err != nil {
@@ -521,13 +584,21 @@ func disassembleFunctionBody(funcIdx uint32, bodyBytes []byte) (WASMFunctionBody
 		if err != nil {
 			return body, err
 		}
+		totalLocals += int(count)
+		if totalLocals > maxWASMLocals {
+			return body, fmt.Errorf("%w: local count %d exceeds limit (%d)", ErrWASMTooComplex, totalLocals, maxWASMLocals)
+		}
 		for c := uint32(0); c < count; c++ {
 			body.Locals = append(body.Locals, WASMValType(vtByte))
 		}
 	}
 
 	offset := len(bodyBytes) - r.Len()
+	blockDepth := 0
 	for r.Len() > 0 {
+		if len(body.Instructions) >= maxWASMInstructions {
+			return body, fmt.Errorf("%w: instruction count exceeds limit (%d)", ErrWASMTooComplex, maxWASMInstructions)
+		}
 		currOffset := offset + (len(bodyBytes) - r.Len())
 		op, err := r.ReadByte()
 		if err != nil {
@@ -546,11 +617,19 @@ func disassembleFunctionBody(funcIdx uint32, bodyBytes []byte) (WASMFunctionBody
 		// Read immediate operands for common opcodes
 		switch op {
 		case 0x02, 0x03, 0x04: // block, loop, if (blocktype)
+			blockDepth++
+			if blockDepth > maxWASMBlockNesting {
+				return body, fmt.Errorf("%w: block nesting depth %d exceeds limit (%d)", ErrWASMTooComplex, blockDepth, maxWASMBlockNesting)
+			}
 			bt, err := r.ReadByte()
 			if err != nil {
 				return body, err
 			}
 			inst.Operand = fmt.Sprintf("blocktype:0x%02x", bt)
+		case 0x0B: // end
+			if blockDepth > 0 {
+				blockDepth--
+			}
 		case 0x0C, 0x0D: // br, br_if
 			target, err := readU32Leb128(r)
 			if err != nil {

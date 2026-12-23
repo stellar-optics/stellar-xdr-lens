@@ -211,5 +211,7 @@ jobs:
             (.version | length > 0) and
             (.commit | length > 0) and
             (.date | length > 0) and
-            (.go_version | startswith("go"))
+            (.goVersion | startswith("go")) and
+            (.sdkVersion | length > 0) and
+            (.xdrVersion | length > 0)
           '
