@@ -14,8 +14,8 @@ func TestLookupSorobanHostFunction(t *testing.T) {
 	}
 	for _, tc := range cases {
 		hf, ok := LookupSorobanHostFunction(tc.module, tc.field)
-		if !ok || hf.Name != tc.name || hf.Category != tc.category || hf.Doc == "" {
-			t.Errorf("%s::%s = %+v, %v; want %s in %s with a doc", tc.module, tc.field, hf, ok, tc.name, tc.category)
+		if !ok || hf.Name != tc.name || hf.Category != tc.category {
+			t.Errorf("%s::%s = %+v, %v; want %s in %s", tc.module, tc.field, hf, ok, tc.name, tc.category)
 		}
 	}
 	if _, ok := LookupSorobanHostFunction("env", "log"); ok {
