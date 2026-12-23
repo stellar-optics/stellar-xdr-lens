@@ -301,8 +301,12 @@ func wasmExportsListNode(code []byte) *Node {
 		if sig == "" {
 			sig = "() -> ()"
 		}
+		name := fmt.Sprintf("%s::%s", imp.Module, imp.Field)
+		if imp.HostFunction != nil {
+			name = fmt.Sprintf("%s (%s) [%s]", name, imp.HostFunction.Name, imp.HostFunction.Category)
+		}
 		hostImports = append(hostImports, &Node{
-			Name:  fmt.Sprintf("%s::%s", imp.Module, imp.Field),
+			Name:  name,
 			Kind:  KindScalar,
 			Value: sig,
 		})
