@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // Kind classifies a Node in the neutral tree.
@@ -171,15 +172,13 @@ func findChildNode(n *Node, name string) *Node {
 	needle := strings.ToLower(name)
 
 	// Direct match (case-insensitive).
-	for _, c := range n.Children {
-		if strings.ToLower(c.Name) == needle {
-			return c
-		}
+	if c := n.childLower(needle); c != nil {
+		return c
 	}
 	// Unambiguous prefix match (case-insensitive): "payment" -> "PaymentOp".
 	var only *Node
 	for _, c := range n.Children {
-		if !strings.HasPrefix(strings.ToLower(c.Name), needle) {
+		if !hasLowerPrefix(c.Name, needle) {
 			continue
 		}
 		if only != nil {
@@ -207,15 +206,13 @@ func findChildNodeDeep(n *Node, needle string, depth int) *Node {
 	}
 	// Exact matches win over prefix matches, at this level first and then
 	// deeper, so "Amount" resolves to Amount even when AmountBought exists.
-	for _, c := range n.Children {
-		if strings.ToLower(c.Name) == needle {
-			return c
-		}
+	if c := n.childLower(needle); c != nil {
+		return c
 	}
 	var only *Node
 	ambiguous := false
 	for _, c := range n.Children {
-		if !strings.HasPrefix(strings.ToLower(c.Name), needle) {
+		if !hasLowerPrefix(c.Name, needle) {
 			continue
 		}
 		if only == nil {
@@ -235,6 +232,56 @@ func findChildNodeDeep(n *Node, needle string, depth int) *Node {
 		return nil
 	}
 	return only
+}
+
+// childLower returns the first child of n whose lower-cased name is lower.
+func (n *Node) childLower(lower string) *Node {
+	for _, c := range n.Children {
+		if equalsLower(c.Name, lower) {
+			return c
+		}
+	}
+	return nil
+}
+
+// equalsLower reports whether strings.ToLower(name) == lower, without
+// allocating when name is ASCII, as XDR field names are.
+func equalsLower(name, lower string) bool {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= utf8.RuneSelf {
+			return strings.ToLower(name) == lower
+		}
+		if i >= len(lower) || lowerASCII(c) != lower[i] {
+			return false
+		}
+	}
+	return len(name) == len(lower)
+}
+
+// hasLowerPrefix reports whether strings.ToLower(name) starts with lower,
+// without allocating when name is ASCII.
+func hasLowerPrefix(name, lower string) bool {
+	for i := 0; i < len(lower); i++ {
+		if i >= len(name) {
+			return false
+		}
+		c := name[i]
+		if c >= utf8.RuneSelf {
+			return strings.HasPrefix(strings.ToLower(name), lower)
+		}
+		if lowerASCII(c) != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+	return c
 }
 
 // String renders the scalar payload for display. Struct and list nodes render
