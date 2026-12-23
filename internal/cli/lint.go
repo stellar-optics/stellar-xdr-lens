@@ -49,6 +49,7 @@ built incorrectly:
   duplicate-trustline-limit    a ChangeTrust repeats the same limit set earlier
   timebounds-unbounded         the transaction has no upper time bound
   timebounds-expired           the transaction's upper time bound is in the past
+  numeric-memo-text            the memo is text that parses as a uint64, which looks like a memo ID
 
 Each finding names the field path, its severity (ERROR or WARN), the affected
 line, and a remediation hint. The exit code is 0 when the envelope is clean and
