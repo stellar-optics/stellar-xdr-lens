@@ -598,16 +598,29 @@ func TestVersionJSON(t *testing.T) {
 		t.Fatalf("Execute() error = %v", err)
 	}
 	var got struct {
-		Version   string `json:"version"`
-		Commit    string `json:"commit"`
-		Date      string `json:"date"`
-		GoVersion string `json:"go_version"`
+		Version    string `json:"version"`
+		Commit     string `json:"commit"`
+		Dirty      bool   `json:"dirty"`
+		Date       string `json:"date"`
+		GoVersion  string `json:"goVersion"`
+		SDKVersion string `json:"sdkVersion"`
+		XDRVersion string `json:"xdrVersion"`
+		LegacyGo   string `json:"go_version"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 		t.Fatalf("version --json is not valid JSON: %v\n%s", err, stdout)
 	}
 	if got.Version == "" || got.Commit == "" || got.Date == "" || !strings.HasPrefix(got.GoVersion, "go") {
 		t.Errorf("version --json has incomplete build information: %+v", got)
+	}
+	if got.SDKVersion != "v0.7.3" {
+		t.Errorf("version --json sdkVersion = %q, want v0.7.3", got.SDKVersion)
+	}
+	if got.XDRVersion == "" {
+		t.Error("version --json is missing xdrVersion")
+	}
+	if got.LegacyGo != got.GoVersion {
+		t.Errorf("version --json go_version = %q, want %q", got.LegacyGo, got.GoVersion)
 	}
 }
 

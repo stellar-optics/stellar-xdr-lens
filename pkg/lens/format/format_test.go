@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stellar/go-stellar-sdk/xdr"
+
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens/format"
 )
@@ -440,6 +442,53 @@ func TestHTMLFormatterFailedTx(t *testing.T) {
 
 	if !strings.Contains(out, "TransactionResult") {
 		t.Errorf("HTML output missing TransactionResult type badge")
+	}
+}
+
+func TestHTMLFormatterEscapesXSSPayloads(t *testing.T) {
+	t.Parallel()
+
+	payload := `"><script>alert('xss')</script><img src=x onerror=alert(1)>`
+	value := &lens.Value{
+		Type: "TransactionEnvelope",
+		Raw: &xdr.TransactionEnvelope{
+			Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+			V1: &xdr.TransactionV1Envelope{
+				Tx: xdr.Transaction{
+					SourceAccount: xdr.MustMuxedAddress("GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ"),
+					Memo: xdr.Memo{
+						Type: xdr.MemoTypeMemoText,
+						Text: &payload,
+					},
+				},
+			},
+		},
+		Node: &lens.Node{
+			TypeName: "TransactionEnvelope",
+			Kind:     lens.KindStruct,
+			Children: []*lens.Node{
+				{Name: "Memo", TypeName: "Memo", Kind: lens.KindStruct, Children: []*lens.Node{
+					{Name: "Text", TypeName: "string", Kind: lens.KindScalar, Value: payload},
+				}},
+				{Name: "Data", TypeName: "DataEntry", Kind: lens.KindScalar, Value: payload, Note: payload},
+			},
+		},
+	}
+
+	var buf bytes.Buffer
+	if err := format.NewHTMLFormatter(format.WithHTMLTitle(payload)).Format(&buf, value); err != nil {
+		t.Fatalf("HTMLFormatter.Format() error = %v", err)
+	}
+	out := buf.String()
+
+	if strings.Contains(out, "<script>alert") || strings.Contains(out, "<img src=x") {
+		t.Errorf("unescaped XSS payload leaked into HTML:\n%s", out)
+	}
+	if !strings.Contains(out, "&lt;script&gt;alert") {
+		t.Errorf("payload was not HTML-escaped:\n%s", out)
+	}
+	if !strings.Contains(out, `<meta http-equiv="Content-Security-Policy"`) {
+		t.Errorf("missing Content-Security-Policy meta tag:\n%s", out)
 	}
 }
 

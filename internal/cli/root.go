@@ -33,24 +33,31 @@ var (
 
 // BuildInfo is the machine-readable description printed by `lens version --json`.
 type BuildInfo struct {
-	Version   string `json:"version"`
-	Commit    string `json:"commit"`
-	Date      string `json:"date"`
-	GoVersion string `json:"go_version"`
+	Version    string `json:"version"`
+	Commit     string `json:"commit"`
+	Dirty      bool   `json:"dirty"`
+	Date       string `json:"date"`
+	GoVersion  string `json:"goVersion"`
+	SDKVersion string `json:"sdkVersion"`
+	XDRVersion string `json:"xdrVersion"`
+
+	GoVersionLegacy string `json:"go_version"`
 }
 
-// currentBuildInfo returns the ldflags values, filling any gaps from the
-// module build info recorded by the Go toolchain. Reading the build info keeps
+// buildInfoFrom derives build information from ldflags values and the module
+// build info recorded by the Go toolchain. Reading the build info keeps
 // `go install ...@version` and plain `go build` binaries useful without
-// ldflags.
-func currentBuildInfo() BuildInfo {
+// ldflags. It is separated from currentBuildInfo so tests can inject build
+// info without relying on the running binary's embedded metadata.
+func buildInfoFrom(bi *debug.BuildInfo, version, commit, date, goVersion string) BuildInfo {
 	info := BuildInfo{
-		Version:   Version,
-		Commit:    Commit,
-		Date:      Date,
-		GoVersion: runtime.Version(),
+		Version:         version,
+		Commit:          commit,
+		Date:            date,
+		GoVersion:       goVersion,
+		GoVersionLegacy: goVersion,
 	}
-	if bi, ok := debug.ReadBuildInfo(); ok {
+	if bi != nil {
 		if info.Version == "" || info.Version == "dev" {
 			if v := bi.Main.Version; v != "" && v != "(devel)" {
 				info.Version = v
@@ -62,10 +69,20 @@ func currentBuildInfo() BuildInfo {
 				if info.Commit == "" {
 					info.Commit = setting.Value
 				}
+			case "vcs.modified":
+				info.Dirty = setting.Value == "true"
 			case "vcs.time":
 				if info.Date == "" {
 					info.Date = setting.Value
 				}
+			}
+		}
+		for _, dep := range bi.Deps {
+			switch dep.Path {
+			case "github.com/stellar/go-stellar-sdk":
+				info.SDKVersion = dep.Version
+			case "github.com/stellar/go-xdr":
+				info.XDRVersion = dep.Version
 			}
 		}
 	}
@@ -79,6 +96,11 @@ func currentBuildInfo() BuildInfo {
 		info.Date = "unknown"
 	}
 	return info
+}
+
+func currentBuildInfo() BuildInfo {
+	bi, _ := debug.ReadBuildInfo()
+	return buildInfoFrom(bi, Version, Commit, Date, runtime.Version())
 }
 
 // globalFlags holds options shared by every subcommand.
@@ -249,8 +271,8 @@ func newVersionCmd(stdout io.Writer) *cobra.Command {
 				enc.SetIndent("", "  ")
 				return enc.Encode(info)
 			}
-			_, err := fmt.Fprintf(stdout, "lens %s\ncommit: %s\nbuilt: %s\ngo: %s\n",
-				info.Version, info.Commit, info.Date, info.GoVersion)
+			_, err := fmt.Fprintf(stdout, "lens %s\ncommit: %s\nbuilt: %s\ngo: %s\nsdk: %s\nxdr: %s\n",
+				info.Version, info.Commit, info.Date, info.GoVersion, info.SDKVersion, info.XDRVersion)
 			return err
 		},
 	}
