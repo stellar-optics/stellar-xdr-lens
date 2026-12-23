@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
@@ -45,6 +46,8 @@ func newDecodeCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comm
 		rawFormat     string
 		accountFilter string
 		opTypeFilter  string
+		fieldsExpr    string
+		columnsExpr   string
 	)
 
 	cmd := &cobra.Command{
@@ -98,7 +101,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 			}
 
 			if stream {
-				return runStream(stdout, g, firstArg(args), stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, explorerBaseURL(network))
+				return runStream(stdout, g, firstArg(args), stdin, typeName, formatName, fieldsExpr, columnsExpr, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, explorerBaseURL(network))
 			}
 
 			if isMulti {
@@ -116,11 +119,15 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					r = stdin
 				}
 
-				return runMultiStream(r, stdout, g, typeName, isHex, asJSON, asYAML, compactOut, annotate, maxDepth, showTypes, explorerBaseURL(network))
+				return runMultiStream(r, stdout, g, typeName, formatName, fieldsExpr, columnsExpr, isHex, asJSON, asYAML, compactOut, annotate, maxDepth, showTypes, explorerBaseURL(network))
+			}
+
+			if formatName == "table" && batchPattern == "" && !listCands && !inspectWASM && selectPath == "" && !rawOutput && !interactive {
+				return runTableInput(stdout, firstArg(args), g.file, stdin, typeName, isHex, columnsExpr)
 			}
 
 			// Helper to check if output format is tree (default)
-			isTreeFormat := !asJSON && formatName != "json" && !asYAML && !asCSV && formatName != "csv" && !asTxRep && formatName != "txrep" && !asSummary && formatName != "summary" && formatName != "html" && formatName != "mermaid"
+			isTreeFormat := !asJSON && formatName != "json" && !asYAML && formatName != "yaml" && !asCSV && formatName != "csv" && !asTxRep && formatName != "txrep" && !asSummary && formatName != "summary" && formatName != "html" && formatName != "html-interactive" && formatName != "mermaid" && formatName != "junit" && formatName != "table"
 
 			render := func(w io.Writer, payload string) error {
 				if isHex || strings.HasPrefix(payload, "0x") || strings.HasPrefix(payload, "0X") {
@@ -236,6 +243,11 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					return err
 				}
 
+				if formatName == "yaml" {
+					f := format.NewYAMLFormatter(format.WithYAMLAnnotations(annotate))
+					return f.Format(w, value)
+				}
+
 				if asSummary || formatName == "summary" {
 					palette, err := paletteForOutput(w, g.color)
 					if err != nil {
@@ -263,8 +275,17 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					return format.NewCSVFormatter().Format(w, value)
 				}
 
+				if formatName == "table" {
+					f := format.NewTableFormatter(format.WithTableColumnsExpr(columnsExpr))
+					return f.Format(w, value)
+				}
+
 				if formatName == "html" {
 					return format.NewHTMLFormatter().Format(w, value)
+				}
+
+				if formatName == "html-interactive" {
+					return format.NewInteractiveHTMLFormatter().Format(w, value)
 				}
 
 				if formatName == "mermaid" {
@@ -283,6 +304,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					f := format.NewJSONFormatter(
 						format.WithIndent(indent),
 						format.WithAnnotations(annotate),
+						format.WithFieldExpr(fieldsExpr),
 					)
 					return f.Format(w, value)
 				}
@@ -323,7 +345,9 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().BoolVar(&asCSV, "csv", false, "emit a flat CSV row of the high-level transaction fields")
 	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "explore the decoded tree interactively")
 	cmd.Flags().StringVar(&specPath, "spec", "", "path to contract WASM or ScSpecEntry file for spec-aware decoding")
-	cmd.Flags().StringVar(&formatName, "format", "", `output format: "tree", "json", "summary", "txrep", "csv", "html", "mermaid", or "junit"`)
+	cmd.Flags().StringVar(&formatName, "format", "", `output format: "tree", "json", "yaml", "summary", "txrep", "csv", "table", "html", "html-interactive", "mermaid", or "junit"`)
+	cmd.Flags().StringVar(&fieldsExpr, "fields", "", `comma-separated field paths to select for JSON output (e.g., "Tx.Operations[*].Body.Type,Tx.Fee")`)
+	cmd.Flags().StringVar(&columnsExpr, "columns", "", `comma-separated columns for table format (e.g., "type,source,fee,ops,memo")`)
 	cmd.Flags().StringVar(&network, "network", "",
 		`network passphrase for txrep formatting, or "public"/"testnet" to link addresses to Stellar Expert`)
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
@@ -472,7 +496,7 @@ func runBatchDecode(stdout io.Writer, pattern string, render func(io.Writer, str
 	return nil
 }
 
-func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, typeName string, asJSON, compactOut, annotate bool, maxDepth int, showTypes, canonical bool, hyperlinks string) error {
+func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, typeName, formatName, fieldsExpr, columnsExpr string, asJSON, compactOut, annotate bool, maxDepth int, showTypes, canonical bool, hyperlinks string) error {
 	var r io.Reader
 	if g.file != "" {
 		f, err := os.Open(g.file)
@@ -488,10 +512,15 @@ func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, ty
 	}
 
 	parser := lens.NewStreamParser(r)
+	var tableValues []*lens.Value
 	for {
 		raw, err := parser.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if formatName == "table" {
+					f := format.NewTableFormatter(format.WithTableColumnsExpr(columnsExpr))
+					return f.FormatAll(stdout, tableValues)
+				}
 				return nil
 			}
 			return err
@@ -515,7 +544,25 @@ func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, ty
 			return fmt.Errorf("chunk [%d]: %w", parser.ChunkIndex()-1, err)
 		}
 
-		if asJSON {
+		if formatName == "table" {
+			tableValues = append(tableValues, val)
+			continue
+		}
+
+		if formatName == "yaml" {
+			if parser.ChunkIndex() > 1 {
+				if _, err := fmt.Fprintln(stdout, "---"); err != nil {
+					return err
+				}
+			}
+			f := format.NewYAMLFormatter(format.WithYAMLAnnotations(annotate))
+			if err := f.Format(stdout, val); err != nil {
+				return err
+			}
+			continue
+		}
+
+		if asJSON || formatName == "json" {
 			indent := "  "
 			if compactOut {
 				indent = ""
@@ -523,6 +570,7 @@ func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, ty
 			f := format.NewJSONFormatter(
 				format.WithIndent(indent),
 				format.WithAnnotations(annotate),
+				format.WithFieldExpr(fieldsExpr),
 			)
 			if err := f.Format(stdout, val); err != nil {
 				return err
@@ -559,7 +607,7 @@ func decodeValue(payload, typeName string) (*lens.Value, error) {
 }
 
 // runMultiStream decodes and formats multiple concatenated records.
-func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName string, isHex, asJSON, asYAML, compactOut, annotate bool, maxDepth int, showTypes bool, hyperlinks string) error {
+func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName, formatName, fieldsExpr, columnsExpr string, isHex, asJSON, asYAML, compactOut, annotate bool, maxDepth int, showTypes bool, hyperlinks string) error {
 	opts := []lens.MultiStreamOption{
 		lens.WithMultiStreamHex(isHex),
 		lens.WithMultiStreamStopOnError(true),
@@ -572,6 +620,24 @@ func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName stri
 	records, err := decoder.DecodeAll()
 	if err != nil {
 		return err
+	}
+
+	if formatName == "table" {
+		values := make([]*lens.Value, 0, len(records))
+		for _, rec := range records {
+			values = append(values, rec.Value)
+		}
+		f := format.NewTableFormatter(format.WithTableColumnsExpr(columnsExpr))
+		return f.FormatAll(stdout, values)
+	}
+
+	if formatName == "yaml" {
+		values := make([]*lens.Value, 0, len(records))
+		for _, rec := range records {
+			values = append(values, rec.Value)
+		}
+		f := format.NewYAMLFormatter(format.WithYAMLAnnotations(annotate))
+		return f.FormatAll(stdout, values)
 	}
 
 	if asYAML {
@@ -592,12 +658,16 @@ func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName stri
 		return nil
 	}
 
-	if asJSON {
-		if compactOut {
+	if asJSON || formatName == "json" {
+		if compactOut || fieldsExpr != "" {
 			// NDJSON emission
 			for _, rec := range records {
 				var buf bytes.Buffer
-				f := format.NewJSONFormatter(format.WithIndent(""), format.WithAnnotations(annotate))
+				f := format.NewJSONFormatter(
+					format.WithIndent(""),
+					format.WithAnnotations(annotate),
+					format.WithFieldExpr(fieldsExpr),
+				)
 				if err := f.Format(&buf, rec.Value); err != nil {
 					return err
 				}
@@ -648,6 +718,90 @@ func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName stri
 	}
 
 	return nil
+}
+
+// runTableInput reads one or more XDR records (plain base64/hex lines or
+// NDJSON objects containing an xdr/envelope/result/payload/data field) and
+// renders them as an aligned table with one row per decoded value.
+func runTableInput(stdout io.Writer, arg, file string, stdin io.Reader, typeName string, isHex bool, columnsExpr string) error {
+	var r io.Reader
+	if file != "" {
+		f, err := os.Open(file)
+		if err != nil {
+			return fmt.Errorf("opening %s: %w", file, err)
+		}
+		defer f.Close()
+		r = f
+	} else if arg != "" && arg != stdinMarker {
+		r = strings.NewReader(arg)
+	} else {
+		r = stdin
+	}
+
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), lens.DefaultMaxRecordBuffer)
+
+	var values []*lens.Value
+	lineNum := 0
+	for scanner.Scan() {
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+
+		payload, rowType := extractTableRecord(line, typeName)
+		if isHex || strings.HasPrefix(payload, "0x") || strings.HasPrefix(payload, "0X") {
+			if b64, err := lens.HexToBase64(payload); err == nil {
+				payload = b64
+			} else if isHex {
+				return fmt.Errorf("line %d: decoding hex input: %w", lineNum, err)
+			}
+		}
+
+		val, err := decodeValue(payload, rowType)
+		if err != nil {
+			return fmt.Errorf("line %d: %w", lineNum, err)
+		}
+		values = append(values, val)
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("reading input: %w", err)
+	}
+	if len(values) == 0 {
+		return fmt.Errorf("%w: no XDR input provided", lens.ErrInvalidArgument)
+	}
+
+	f := format.NewTableFormatter(format.WithTableColumnsExpr(columnsExpr))
+	return f.FormatAll(stdout, values)
+}
+
+// extractTableRecord extracts an XDR payload and optional type name from an
+// NDJSON line (JSON object or JSON string) or returns the raw line directly.
+func extractTableRecord(line, defaultType string) (string, string) {
+	if strings.HasPrefix(line, "{") {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(line), &obj); err == nil {
+			rowType := defaultType
+			if rowType == "" {
+				if t, ok := obj["type"].(string); ok && t != "" {
+					rowType = t
+				}
+			}
+			for _, key := range []string{"xdr", "envelope", "result", "payload", "data", "base64", "raw"} {
+				if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v), rowType
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(line, "\"") {
+		var s string
+		if err := json.Unmarshal([]byte(line), &s); err == nil && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s), defaultType
+		}
+	}
+	return line, defaultType
 }
 
 // runInspectWASM extracts and disassembles WebAssembly bytecode.

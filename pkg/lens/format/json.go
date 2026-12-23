@@ -30,6 +30,7 @@ import (
 type JSONFormatter struct {
 	indent   string
 	annotate bool
+	fields   []string
 }
 
 // JSONOption configures a JSONFormatter.
@@ -44,6 +45,23 @@ func WithIndent(indent string) JSONOption {
 // WithAnnotations includes enricher notes alongside raw values.
 func WithAnnotations(on bool) JSONOption {
 	return func(j *JSONFormatter) { j.annotate = on }
+}
+
+// WithFields configures GraphQL-style field projection paths (e.g.
+// "Tx.Operations[*].Body.Type", "Tx.Fee", "Tx.*"). When non-empty, Format
+// emits a projected JSON object containing only the selected fields.
+func WithFields(fields []string) JSONOption {
+	return func(j *JSONFormatter) {
+		j.fields = append([]string(nil), fields...)
+	}
+}
+
+// WithFieldExpr parses a comma-separated field selection expression and
+// applies it to the formatter.
+func WithFieldExpr(expr string) JSONOption {
+	return func(j *JSONFormatter) {
+		j.fields = ParseFields(expr)
+	}
 }
 
 // NewJSONFormatter returns a JSONFormatter indented with two spaces.
@@ -66,7 +84,17 @@ func (j *JSONFormatter) Format(w io.Writer, v *lens.Value) error {
 	if v == nil || v.Node == nil {
 		return fmt.Errorf("format: nil value")
 	}
-	doc := document{Type: v.Type, Value: j.convert(v.Node)}
+
+	var payload any
+	if len(j.fields) > 0 {
+		selected, err := SelectFields(v.Node, j.fields, j.annotate)
+		if err != nil {
+			return err
+		}
+		payload = selected
+	} else {
+		payload = document{Type: v.Type, Value: j.convert(v.Node)}
+	}
 
 	enc := json.NewEncoder(w)
 	if j.indent != "" {
@@ -75,7 +103,7 @@ func (j *JSONFormatter) Format(w io.Writer, v *lens.Value) error {
 	// XDR carries opaque binary rendered as hex strings; HTML escaping would
 	// corrupt nothing but makes the output noisier for no benefit.
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(doc); err != nil {
+	if err := enc.Encode(payload); err != nil {
 		return fmt.Errorf("format: encode json: %w", err)
 	}
 	return nil
