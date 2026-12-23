@@ -121,6 +121,13 @@ func (n *Node) Find(path string) *Node {
 // that appear in the underlying XDR struct field names, so shell-friendly
 // paths like "tx.seqNum" resolve to the same node as "V1.Tx.SeqNum".
 func (n *Node) QueryPath(path string) *Node {
+	return queryPath(n, path, nil)
+}
+
+// queryPath implements QueryPath. The expand function, when set, is called
+// before a node's children are read, which lets a partially built tree fill
+// them in on demand; see treeBuilder.
+func queryPath(n *Node, path string, expand func(*Node)) *Node {
 	cur := n
 	for _, seg := range splitPath(path) {
 		if cur == nil {
@@ -128,11 +135,14 @@ func (n *Node) QueryPath(path string) *Node {
 		}
 		if seg.index >= 0 {
 			if seg.name != "" {
-				child := findChildNode(cur, seg.name)
+				child := findChildNode(cur, seg.name, expand)
 				if child == nil {
 					return nil
 				}
 				cur = child
+			}
+			if expand != nil && cur != nil {
+				expand(cur)
 			}
 			if cur == nil || cur.Kind != KindList {
 				// Allow indexing into a struct's children as a fallback.
@@ -146,7 +156,7 @@ func (n *Node) QueryPath(path string) *Node {
 			cur = cur.Children[seg.index]
 			continue
 		}
-		child := findChildNode(cur, seg.name)
+		child := findChildNode(cur, seg.name, expand)
 		if child == nil {
 			return nil
 		}
@@ -165,9 +175,12 @@ func (n *Node) QueryPath(path string) *Node {
 // Amount and AmountBought both start with "Amount", so guessing between them
 // would silently return the wrong value. In that case the lookup returns nil
 // unless a deeper exact match resolves it.
-func findChildNode(n *Node, name string) *Node {
+func findChildNode(n *Node, name string, expand func(*Node)) *Node {
 	if n == nil || name == "" {
 		return nil
+	}
+	if expand != nil {
+		expand(n)
 	}
 	needle := strings.ToLower(name)
 
@@ -183,7 +196,7 @@ func findChildNode(n *Node, name string) *Node {
 		}
 		if only != nil {
 			// Two siblings share the prefix. Do not pick one arbitrarily.
-			return findChildNodeDeep(n, needle, 3)
+			return findChildNodeDeep(n, needle, 3, expand)
 		}
 		only = c
 	}
@@ -193,16 +206,19 @@ func findChildNode(n *Node, name string) *Node {
 
 	// Descend into children to skip wrappers (e.g. V1 -> Tx). Bound the
 	// search depth to avoid runaway traversal on large trees.
-	return findChildNodeDeep(n, needle, 3)
+	return findChildNodeDeep(n, needle, 3, expand)
 }
 
 // findChildNodeDeep searches n's subtree for name, preferring an exact match
 // over a prefix match at every level. It only returns a prefix match when it
 // is the single such sibling; an ambiguous prefix is never resolved to an
 // arbitrary child.
-func findChildNodeDeep(n *Node, needle string, depth int) *Node {
+func findChildNodeDeep(n *Node, needle string, depth int, expand func(*Node)) *Node {
 	if n == nil || depth <= 0 {
 		return nil
+	}
+	if expand != nil {
+		expand(n)
 	}
 	// Exact matches win over prefix matches, at this level first and then
 	// deeper, so "Amount" resolves to Amount even when AmountBought exists.
@@ -224,7 +240,7 @@ func findChildNodeDeep(n *Node, needle string, depth int) *Node {
 	}
 	// A deeper exact match beats a prefix match at this level.
 	for _, c := range n.Children {
-		if res := findChildNodeDeep(c, needle, depth-1); res != nil {
+		if res := findChildNodeDeep(c, needle, depth-1, expand); res != nil {
 			return res
 		}
 	}
@@ -427,7 +443,69 @@ func buildNode(name string, rv reflect.Value, depth int) *Node {
 // buildNodeCancel is buildNode with periodic cancellation checks. Once c has
 // stopped the partial tree is meaningless and the caller must discard it.
 func buildNodeCancel(c *canceller, name string, rv reflect.Value, depth int) *Node {
-	if c.stopped() {
+	b := treeBuilder{c: c}
+	return b.build(name, rv, depth)
+}
+
+// treeBuilder converts decoded values into Node trees.
+//
+// By default it builds whole trees. When deferred is set it stops at every
+// struct, list and map, records the value there, and leaves Children empty
+// until expand is called for that node. A path query over such a tree builds
+// only the branches it visits.
+type treeBuilder struct {
+	c        *canceller
+	deferred map[*Node]deferredChildren
+}
+
+// deferredChildren is what expand needs to fill in a node's children.
+type deferredChildren struct {
+	rv    reflect.Value
+	depth int
+}
+
+// expand fills in the children of n if they were deferred. Containers among
+// those children are deferred in turn.
+func (b *treeBuilder) expand(n *Node) {
+	if d, ok := b.deferred[n]; ok {
+		delete(b.deferred, n)
+		b.fill(n, d.rv, d.depth)
+	}
+}
+
+// complete builds everything that is still deferred at or beneath n.
+func (b *treeBuilder) complete(n *Node) {
+	if d, ok := b.deferred[n]; ok {
+		delete(b.deferred, n)
+		whole := treeBuilder{c: b.c}
+		whole.fill(n, d.rv, d.depth)
+		return
+	}
+	for _, child := range n.Children {
+		b.complete(child)
+	}
+}
+
+// container returns n with its children built, or deferred when the builder
+// defers them. A node hook may read or annotate anything beneath its node, so
+// a hooked struct is always built whole.
+func (b *treeBuilder) container(n *Node, rv reflect.Value, depth int) *Node {
+	if b.deferred == nil {
+		b.fill(n, rv, depth)
+		return n
+	}
+	if _, hooked := nodeHooks[rv.Type()]; hooked {
+		whole := treeBuilder{c: b.c}
+		whole.fill(n, rv, depth)
+		return n
+	}
+	b.deferred[n] = deferredChildren{rv: rv, depth: depth}
+	return n
+}
+
+// build returns the node for rv, or nil when rv is an absent value.
+func (b *treeBuilder) build(name string, rv reflect.Value, depth int) *Node {
+	if b.c.stopped() {
 		return nil
 	}
 	if depth > maxDepth {
@@ -462,8 +540,54 @@ func buildNodeCancel(c *canceller, name string, rv reflect.Value, depth int) *No
 	}
 
 	switch rv.Kind() {
+	case reflect.Struct, reflect.Map:
+		return b.container(&Node{Name: name, Kind: KindStruct, TypeName: typeName}, rv, depth)
+
+	case reflect.Slice, reflect.Array:
+		if rv.Kind() == reflect.Slice && rv.IsNil() {
+			return nil
+		}
+		// Byte sequences are hashes, signatures and keys. Rendering them as
+		// a list of 32 integers is useless, so they become KindBytes nodes
+		// whose Value carries the hex-encoded string. KindBytes distinguishes
+		// binary fields from arbitrary scalars so the differ can normalise
+		// cross-encoding comparisons (hex vs base64 vs raw bytes) in one place.
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			value, note := renderByteSequence(rv)
+			return &Node{
+				Name:     name,
+				Kind:     KindBytes,
+				TypeName: typeName,
+				Value:    value,
+				Note:     note,
+			}
+		}
+		return b.container(&Node{Name: name, Kind: KindList, TypeName: typeName}, rv, depth)
+
+	case reflect.Bool:
+		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: rv.Bool()}
+
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: rv.Int()}
+
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: rv.Uint()}
+
+	case reflect.Float32, reflect.Float64:
+		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: rv.Float()}
+
+	case reflect.String:
+		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: rv.String()}
+
+	default:
+		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: fmt.Sprintf("%v", rv)}
+	}
+}
+
+// fill builds the children of n, the container node for rv at depth.
+func (b *treeBuilder) fill(n *Node, rv reflect.Value, depth int) {
+	switch rv.Kind() {
 	case reflect.Struct:
-		n := &Node{Name: name, Kind: KindStruct, TypeName: typeName}
 		rt := rv.Type()
 		scratch := getChildScratch()
 		children := *scratch
@@ -472,7 +596,7 @@ func buildNodeCancel(c *canceller, name string, rv reflect.Value, depth int) *No
 			if f.PkgPath != "" { // unexported
 				continue
 			}
-			child := buildNodeCancel(c, f.Name, rv.Field(i), depth+1)
+			child := b.build(f.Name, rv.Field(i), depth+1)
 			if child == nil {
 				continue
 			}
@@ -492,48 +616,23 @@ func buildNodeCancel(c *canceller, name string, rv reflect.Value, depth int) *No
 		}
 		n.Children = releaseChildScratch(scratch, children)
 		runNodeHook(n, rv)
-		return n
 
 	case reflect.Slice, reflect.Array:
-		// Byte sequences are hashes, signatures and keys. Rendering them as
-		// a list of 32 integers is useless, so they become KindBytes nodes
-		// whose Value carries the hex-encoded string. KindBytes distinguishes
-		// binary fields from arbitrary scalars so the differ can normalise
-		// cross-encoding comparisons (hex vs base64 vs raw bytes) in one place.
-		if rv.Type().Elem().Kind() == reflect.Uint8 {
-			if rv.Kind() == reflect.Slice && rv.IsNil() {
-				return nil
-			}
-			value, note := renderByteSequence(rv)
-			return &Node{
-				Name:     name,
-				Kind:     KindBytes,
-				TypeName: typeName,
-				Value:    value,
-				Note:     note,
-			}
-		}
-		if rv.Kind() == reflect.Slice && rv.IsNil() {
-			return nil
-		}
-		n := &Node{Name: name, Kind: KindList, TypeName: typeName}
 		if rv.Len() > 0 {
 			n.Children = make([]*Node, 0, rv.Len())
 		}
 		for i := range rv.Len() {
-			if c.stopped() {
+			if b.c.stopped() {
 				break
 			}
-			child := buildNodeCancel(c, "", rv.Index(i), depth+1)
+			child := b.build("", rv.Index(i), depth+1)
 			if child == nil {
 				child = &Node{Kind: KindScalar, Value: nil}
 			}
 			n.Children = append(n.Children, child)
 		}
-		return n
 
 	case reflect.Map:
-		n := &Node{Name: name, Kind: KindStruct, TypeName: typeName}
 		keys := rv.MapKeys()
 		sort.Slice(keys, func(i, j int) bool {
 			ki := fmt.Sprintf("%v", keys[i])
@@ -547,10 +646,10 @@ func buildNodeCancel(c *canceller, name string, rv reflect.Value, depth int) *No
 			n.Children = make([]*Node, 0, len(keys))
 		}
 		for _, k := range keys {
-			if c.stopped() {
+			if b.c.stopped() {
 				break
 			}
-			child := buildNodeCancel(c, fmt.Sprintf("%v", k), rv.MapIndex(k), depth+1)
+			child := b.build(fmt.Sprintf("%v", k), rv.MapIndex(k), depth+1)
 			if child == nil {
 				continue
 			}
@@ -559,25 +658,6 @@ func buildNodeCancel(c *canceller, name string, rv reflect.Value, depth int) *No
 		if len(n.Children) == 0 {
 			n.Children = nil
 		}
-		return n
-
-	case reflect.Bool:
-		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: rv.Bool()}
-
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: rv.Int()}
-
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: rv.Uint()}
-
-	case reflect.Float32, reflect.Float64:
-		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: rv.Float()}
-
-	case reflect.String:
-		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: rv.String()}
-
-	default:
-		return &Node{Name: name, Kind: KindScalar, TypeName: typeName, Value: fmt.Sprintf("%v", rv)}
 	}
 }
 

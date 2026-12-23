@@ -218,7 +218,17 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					return "candidates", runCandidates(w, payload)
 				}
 
-				value, err := decodeValue(payload, typeName)
+				// --wasm inspects the whole value, so it ignores --select.
+				var value *lens.Value
+				var err error
+				if selectPath != "" && !inspectWASM {
+					value, err = lens.DecodeSelected(payload, typeName, selectPath)
+					if errors.Is(err, lens.ErrNodeNotFound) {
+						return "", fmt.Errorf("path %q not found in decoded tree", selectPath)
+					}
+				} else {
+					value, err = decodeValue(payload, typeName)
+				}
 				if err != nil {
 					if inspectWASM {
 						// Attempt direct WASM decode from payload
@@ -231,19 +241,10 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					return value.Type, runInspectWASM(w, value, payload, asJSON)
 				}
 
-				// Apply --select / --query path selection
+				// DecodeSelected has already applied --select / --query.
 				var selectedNode *lens.Node
 				if selectPath != "" {
-					selectedNode = value.Node.QueryPath(selectPath)
-					if selectedNode == nil {
-						return "", fmt.Errorf("path %q not found in decoded tree", selectPath)
-					}
-					// Create a new value with just the selected node
-					value = &lens.Value{
-						Type: value.Type,
-						Node: selectedNode,
-						Raw:  value.Raw,
-					}
+					selectedNode = value.Node
 				}
 
 				// Handle --raw output (must come before scalar node check)

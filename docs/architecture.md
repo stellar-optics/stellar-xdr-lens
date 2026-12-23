@@ -87,6 +87,7 @@ pkg/lens/              the library; this is the reusable surface
                        byte-offset DecodeDiagnostic failures
   registry_index.go    introspection: RegistryIndex, categories, min sizes
   node.go              the neutral Node tree — the only file using reflection
+  select.go            decoding one path without building the rest of the tree
   enrich.go            per-type human rendering (strkey, amounts, timestamps)
   contract_data.go     contract data storage: durability and special storage keys
   ledger_header.go     ledger-header field notes, LP flags and upgrade votes
