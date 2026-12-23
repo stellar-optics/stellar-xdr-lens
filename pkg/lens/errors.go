@@ -25,6 +25,7 @@ const (
 	ErrorKindTypeNotFound             ErrorKind = "spec type not found"
 	ErrorKindFunctionNotFound         ErrorKind = "function not found in contract spec"
 	ErrorKindInvalidContractSpec      ErrorKind = "invalid contract spec"
+	ErrorKindNodeNotFound             ErrorKind = "path not found in decoded tree"
 )
 
 func (kind ErrorKind) Error() string { return string(kind) }
@@ -79,3 +80,6 @@ var ErrFunctionNotFound error = ErrorKindFunctionNotFound
 
 // ErrInvalidContractSpec is returned when contract spec data cannot be parsed.
 var ErrInvalidContractSpec error = ErrorKindInvalidContractSpec
+
+// ErrNodeNotFound is returned when a selected path does not exist in the decoded value.
+var ErrNodeNotFound error = ErrorKindNodeNotFound

@@ -87,6 +87,9 @@ func staticChoices() map[string]map[string][]string {
 		"hash": {
 			"network": networkFlagValues,
 		},
+		"fingerprint": {
+			"algorithm": fingerprintAlgorithmValues(),
+		},
 		"diff": {
 			"format": {"text", "json", "json-patch", "unified", "side-by-side", "stats"},
 			"redact": redactFlagValues,
@@ -103,15 +106,25 @@ var (
 	redactFlagValues  = []string{"hashes", "signatures", "identifiers", "all"}
 )
 
+// fingerprintAlgorithmValues lists the values --algorithm accepts.
+func fingerprintAlgorithmValues() []string {
+	var names []string
+	for _, algorithm := range lens.FingerprintAlgorithms() {
+		names = append(names, string(algorithm))
+	}
+	return names
+}
+
 // typeFlaggedCommands lists the commands carrying an XDR-type flag, mapped to
 // the exact flag names, so a new command only needs one line here.
 func typeFlaggedCommands() map[string][]string {
 	return map[string][]string{
-		"decode":  {"type", "t"},
-		"explore": {"type", "t"},
-		"diff":    {"type", "t"},
-		"encode":  {"type", "t"},
-		"inspect": {"type", "t"},
+		"decode":      {"type", "t"},
+		"explore":     {"type", "t"},
+		"diff":        {"type", "t"},
+		"encode":      {"type", "t"},
+		"inspect":     {"type", "t"},
+		"fingerprint": {"type", "t"},
 	}
 }
 
