@@ -2,6 +2,7 @@ package lens
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -133,7 +134,7 @@ func parseStringScVal(s string) (xdr.ScVal, error) {
 	trimmed := strings.TrimSpace(s)
 
 	// StrKey Account ID (G...) or Contract ID (C...)
-	if (strings.HasPrefix(trimmed, "G") || strings.HasPrefix(trimmed, "C")) && len(trimmed) == 56 {
+	if looksLikeScAddress(trimmed) {
 		if addr, err := parseScAddressString(trimmed); err == nil {
 			return xdr.ScVal{Type: xdr.ScValTypeScvAddress, Address: &addr}, nil
 		}
@@ -150,8 +151,26 @@ func parseStringScVal(s string) (xdr.ScVal, error) {
 	return xdr.ScVal{Type: xdr.ScValTypeScvString, Str: &str}, nil
 }
 
+// looksLikeScAddress reports whether a bare string has the prefix and length of
+// a G, C, M, B or L strkey; whether it decodes is left to parseScAddressString.
+func looksLikeScAddress(s string) bool {
+	if s == "" {
+		return false
+	}
+	switch s[0] {
+	case 'G', 'C', 'L':
+		return len(s) == 56
+	case 'M':
+		return len(s) == 69
+	case 'B':
+		return len(s) == 58
+	}
+	return false
+}
+
 // ParseScAddress converts a strkey address or tagged address object into an xdr.ScAddress.
-// Accepted forms are "C..." contract IDs, "G..." account IDs, {"type":"contract","contract_id":"C..."},
+// Accepted forms are "C..." contract IDs, "G..." account IDs, "M..." muxed accounts,
+// "B..." claimable balances, "L..." liquidity pools, {"type":"contract","contract_id":"C..."},
 // {"type":"account","account_id":"G..."} and {"address":"G..."|"C..."}.
 func ParseScAddress(input any) (xdr.ScAddress, error) {
 	var zero xdr.ScAddress
@@ -231,7 +250,60 @@ func parseScAddressString(s string) (xdr.ScAddress, error) {
 		return xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeAccount, AccountId: &acc}, nil
 	}
 
-	return zero, fmt.Errorf("%w: address %q must be a C... contract ID or a G... account ID", ErrInvalidScVal, trimmed)
+	switch {
+	case strings.HasPrefix(trimmed, "M"):
+		raw, err := strkey.Decode(strkey.VersionByteMuxedAccount, trimmed)
+		if err != nil {
+			return zero, fmt.Errorf("%w: invalid muxed account address %q: %w", ErrInvalidScVal, trimmed, err)
+		}
+		if len(raw) != 40 {
+			return zero, fmt.Errorf("%w: muxed account address %q carries %d bytes, want 40", ErrInvalidScVal, trimmed, len(raw))
+		}
+		var key xdr.Uint256
+		copy(key[:], raw[:32])
+		return xdr.ScAddress{
+			Type: xdr.ScAddressTypeScAddressTypeMuxedAccount,
+			MuxedAccount: &xdr.MuxedEd25519Account{
+				Id:      xdr.Uint64(binary.BigEndian.Uint64(raw[32:])),
+				Ed25519: key,
+			},
+		}, nil
+	case strings.HasPrefix(trimmed, "B"):
+		raw, err := strkey.Decode(strkey.VersionByteClaimableBalance, trimmed)
+		if err != nil {
+			return zero, fmt.Errorf("%w: invalid claimable balance address %q: %w", ErrInvalidScVal, trimmed, err)
+		}
+		// The payload is the balance ID type byte followed by the 32-byte hash.
+		if len(raw) != 33 || raw[0] != byte(xdr.ClaimableBalanceIdTypeClaimableBalanceIdTypeV0) {
+			return zero, fmt.Errorf("%w: claimable balance address %q must carry a V0 balance ID (33 bytes)", ErrInvalidScVal, trimmed)
+		}
+		var h xdr.Hash
+		copy(h[:], raw[1:])
+		return xdr.ScAddress{
+			Type: xdr.ScAddressTypeScAddressTypeClaimableBalance,
+			ClaimableBalanceId: &xdr.ClaimableBalanceId{
+				Type: xdr.ClaimableBalanceIdTypeClaimableBalanceIdTypeV0,
+				V0:   &h,
+			},
+		}, nil
+	case strings.HasPrefix(trimmed, "L"):
+		raw, err := strkey.Decode(strkey.VersionByteLiquidityPool, trimmed)
+		if err != nil {
+			return zero, fmt.Errorf("%w: invalid liquidity pool address %q: %w", ErrInvalidScVal, trimmed, err)
+		}
+		if len(raw) != 32 {
+			return zero, fmt.Errorf("%w: liquidity pool address %q carries %d bytes, want 32", ErrInvalidScVal, trimmed, len(raw))
+		}
+		var h xdr.Hash
+		copy(h[:], raw)
+		pool := xdr.PoolId(h)
+		return xdr.ScAddress{
+			Type:            xdr.ScAddressTypeScAddressTypeLiquidityPool,
+			LiquidityPoolId: &pool,
+		}, nil
+	}
+
+	return zero, fmt.Errorf("%w: address %q must be a G... account, C... contract, M... muxed account, B... claimable balance or L... liquidity pool strkey", ErrInvalidScVal, trimmed)
 }
 
 // BuildSorobanCredentials constructs SorobanCredentials from a simplified map.
