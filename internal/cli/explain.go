@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens/format"
@@ -32,6 +33,9 @@ func newExplainCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Com
 		formatName     string
 		network        string
 		simulationFile string
+		typeName       string
+		previousArg    string
+		previousFile   string
 	)
 
 	cmd := &cobra.Command{
@@ -54,7 +58,13 @@ protocol-limit comparison and an explicit EXCEEDED marker.
 Paired results also deepen account_merge failures: the guidance names the
 subentry classes that still block the merge and the operations that close
 them, the ledger-sequence bound behind seqnum_too_far, and the destination's
-lumen buying liabilities behind dest_full.`,
+lumen buying liabilities behind dest_full.
+
+Use --type ConfigUpgradeSet to explain a network upgrade proposal. Each
+ConfigSettingEntry is listed with its setting type, proposed values and units.
+A proposal carries only the new values, so old-to-new changes are shown only
+when a previous ConfigUpgradeSet is supplied with --previous or
+--previous-file; otherwise the output states that no baseline is available.`,
 		Example: `  # Envelope alone: what would this transaction do?
   lens explain "$ENVELOPE"
 
@@ -81,7 +91,11 @@ lumen buying liabilities behind dest_full.`,
 
   # Soroban resource and fee breakdown against protocol limits
   lens explain "$ENVELOPE" --resources
-  lens explain "$ENVELOPE" --meta "$META" --resources`,
+  lens explain "$ENVELOPE" --meta "$META" --resources
+
+  # Network upgrade proposal, with and without a previous baseline
+  lens explain --type ConfigUpgradeSet "$UPGRADE_SET"
+  lens explain --type ConfigUpgradeSet "$UPGRADE_SET" --previous "$CURRENT_SET"`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if simulationFile != "" {
@@ -92,9 +106,21 @@ lumen buying liabilities behind dest_full.`,
 				return err
 			}
 
-			primary, err := lens.Decode(payload)
+			var primary *lens.Value
+			if typeName != "" {
+				primary, err = lens.DecodeAs(payload, typeName)
+			} else {
+				primary, err = lens.Decode(payload)
+			}
 			if err != nil {
 				return err
+			}
+
+			if primary.Type == "ConfigUpgradeSet" {
+				return runConfigUpgradeExplain(stdout, primary, previousArg, previousFile, asJSON, asMarkdown, formatName)
+			}
+			if previousArg != "" || previousFile != "" {
+				return fmt.Errorf("%w: --previous and --previous-file apply only to ConfigUpgradeSet", lens.ErrInvalidArgument)
 			}
 
 			summary, resultVal, err := buildSummary(primary, resultArg, resultFile)
@@ -318,6 +344,12 @@ lumen buying liabilities behind dest_full.`,
 		`output format: "sarif" emits SARIF 2.1.0 for GitHub Code Scanning and GitLab Security`)
 	cmd.Flags().StringVar(&network, "network", "public",
 		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
+	cmd.Flags().StringVarP(&typeName, "type", "t", "",
+		"decode the payload as this XDR type instead of auto-detecting it (see `lens types`)")
+	cmd.Flags().StringVar(&previousArg, "previous", "",
+		"base64 ConfigUpgradeSet to compare against; only valid with a ConfigUpgradeSet payload")
+	cmd.Flags().StringVar(&previousFile, "previous-file", "",
+		"read the previous ConfigUpgradeSet from a file; only valid with a ConfigUpgradeSet payload")
 
 	return cmd
 }
@@ -358,6 +390,57 @@ func runSimulationExplain(stdout io.Writer, path string, asJSON, asMarkdown bool
 
 // errTransactionFailed lives in exitcodes.go along with the strict exit-code
 // policy; --fail-on-error and the diff-found slot share exit code 2.
+
+// runConfigUpgradeExplain renders a network upgrade proposal. A proposal
+// carries only the new values, so the previous set is optional; when it is
+// absent the output says no baseline was supplied rather than inventing one.
+func runConfigUpgradeExplain(stdout io.Writer, primary *lens.Value, previousArg, previousFile string, asJSON, asMarkdown bool, formatName string) error {
+	set, ok := primary.Raw.(*xdr.ConfigUpgradeSet)
+	if !ok || set == nil {
+		return fmt.Errorf("%w: input is not a ConfigUpgradeSet", lens.ErrInvalidArgument)
+	}
+	if formatName != "" {
+		return fmt.Errorf("%w: --format is not supported for ConfigUpgradeSet", lens.ErrInvalidArgument)
+	}
+
+	previousPayload, err := readOptional(previousArg, previousFile)
+	if err != nil {
+		return err
+	}
+	var previous *xdr.ConfigUpgradeSet
+	if previousPayload != "" {
+		value, err := lens.DecodeAs(previousPayload, "ConfigUpgradeSet")
+		if err != nil {
+			return fmt.Errorf("decoding --previous: %w", err)
+		}
+		previous, ok = value.Raw.(*xdr.ConfigUpgradeSet)
+		if !ok || previous == nil {
+			return fmt.Errorf("%w: --previous is not a ConfigUpgradeSet", lens.ErrInvalidArgument)
+		}
+	}
+
+	explanation, err := lens.ExplainConfigUpgradeSet(set, previous)
+	if err != nil {
+		return err
+	}
+	switch {
+	case asJSON:
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(explanation); err != nil {
+			return fmt.Errorf("encoding config upgrade explanation: %w", err)
+		}
+	case asMarkdown:
+		if _, err := fmt.Fprintf(stdout, "## Config Upgrade Proposal\n\n```\n%s\n```\n", explanation.String()); err != nil {
+			return err
+		}
+	default:
+		if _, err := fmt.Fprintln(stdout, explanation.String()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // buildSummary decides whether to explain one value or a pair, based on what
 // the user supplied and what the primary payload turned out to be.

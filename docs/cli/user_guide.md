@@ -251,6 +251,8 @@ $ lens explain <envelope> [flags]
 | `--json` | Emit diagnostic report as structured JSON. |
 | `--verbose`, `-v` | Include protocol constants alongside explanations. |
 | `--network` | Stellar Expert network for clickable address links: `public` (default) or `testnet`; empty disables links. |
+| `--type`, `-t` | Decode the payload as a specific XDR type instead of auto-detecting it. |
+| `--previous`, `--previous-file` | Previous `ConfigUpgradeSet` used as a baseline for old-to-new changes. |
 
 #### Walkthrough Examples
 
@@ -271,6 +273,42 @@ Operation 2 failed: op_no_trust
 ```console
 $ lens explain "$ENV_XDR" --result "$RES_XDR" --markdown > failure_report.md
 ```
+
+**4. Network Upgrade Proposals (`ConfigUpgradeSet`):**
+
+`lens explain --type ConfigUpgradeSet` describes the configuration entries a
+validator vote would apply. Each entry is named by its setting type and lists
+the proposed values with their units:
+
+```console
+$ lens explain --type ConfigUpgradeSet "$UPGRADE_SET"
+Config Upgrade Proposal:
+  Entries (2 changes):
+  Comparison: no previous configuration supplied; showing proposed values only.
+
+  1. ConfigSettingIdConfigSettingContractComputeV0 (contract compute V0):
+     - CPU instructions limit: 200M CPU instructions (200000000)
+     - Transaction CPU instructions limit: 400M CPU instructions (400000000)
+     - Instruction fee rate: 7 stroops per instruction increment
+     - Memory limit: 80 MB (83886080 bytes)
+     i Note: Sets the Soroban CPU instruction and memory budgets per ledger and per transaction.
+```
+
+A proposal carries only the new values, so lens does not invent a baseline.
+Supply the current configuration as another `ConfigUpgradeSet` with
+`--previous` or `--previous-file` to see old-to-new values, absolute changes and
+percentages:
+
+```console
+$ lens explain --type ConfigUpgradeSet "$UPGRADE_SET" --previous "$CURRENT_SET"
+...
+     - CPU instructions limit: 100M CPU instructions (100000000) -> 200M CPU instructions (200000000) (+100M CPU instructions (100000000), +100.00%)
+     ! WARNING: The per-ledger CPU instruction limit increases; validators must execute up to the new ceiling.
+```
+
+Entries whose setting type lens does not recognise are still listed and marked
+`unsupported`; they are never silently dropped. `--json` emits the same
+structure for automation.
 
 ---
 

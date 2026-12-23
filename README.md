@@ -229,6 +229,40 @@ transaction metadata. Soroban XDR does not declare memory usage, so that row is
 shown as `n/a` instead of pretending it is zero. In `--json` mode, `--resources`
 adds a top-level `resources` object next to the summary fields.
 
+#### Network upgrade proposals
+
+`lens explain --type ConfigUpgradeSet` describes the configuration entries in a
+network upgrade proposal. Each `ConfigSettingEntry` is named by its setting type
+and lists the proposed values with units, for example CPU instructions, bytes,
+stroops and ledger TTLs:
+
+```console
+$ lens explain --type ConfigUpgradeSet "$UPGRADE_SET"
+Config Upgrade Proposal:
+  Entries (2 changes):
+  Comparison: no previous configuration supplied; showing proposed values only.
+
+  1. ConfigSettingIdConfigSettingContractComputeV0 (contract compute V0):
+     - CPU instructions limit: 200M CPU instructions (200000000)
+     - Memory limit: 80 MB (83886080 bytes)
+     i Note: Sets the Soroban CPU instruction and memory budgets per ledger and per transaction.
+```
+
+A `ConfigUpgradeSet` contains only the proposed values, so lens states that no
+baseline is available instead of inventing one. Pass the current configuration
+as another set with `--previous` (or `--previous-file`) to show old-to-new
+values, absolute changes and percentages, plus warnings when a change raises
+validator requirements or tightens a protocol limit:
+
+```console
+$ lens explain --type ConfigUpgradeSet "$UPGRADE_SET" --previous "$CURRENT_SET"
+     - CPU instructions limit: 100M CPU instructions (100000000) -> 200M CPU instructions (200000000) (+100M CPU instructions (100000000), +100.00%)
+     ! WARNING: The per-ledger CPU instruction limit increases; validators must execute up to the new ceiling.
+```
+
+Unsupported setting types are still listed and marked `unsupported`, and
+`--json` emits the same structure for automation.
+
 ### `lens decode` — read the structure
 
 ```console

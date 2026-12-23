@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -19,10 +18,10 @@ type outputSink struct {
 	base   io.Writer
 	flags  *globalFlags
 	writer io.Writer
-	// buffer holds output while --redact-addresses is active. Addresses can
-	// straddle two formatter writes, so redaction is applied to the complete
-	// stream in Close rather than chunk by chunk.
-	buffer *bytes.Buffer
+	// redactor streams output through address redaction when
+	// --redact-addresses is active. It holds only the current incomplete line,
+	// so memory stays bounded regardless of stream size.
+	redactor *lens.RedactingWriter
 
 	file      *os.File
 	tempPath  string
@@ -40,17 +39,21 @@ func (s *outputSink) Write(p []byte) (int, error) {
 	if s.err != nil {
 		return 0, s.err
 	}
-	if s.flags.redactAddresses {
-		if s.buffer == nil {
-			s.buffer = &bytes.Buffer{}
-		}
-		return s.buffer.Write(p)
-	}
 	if s.writer == nil {
 		if err := s.open(); err != nil {
 			s.err = err
 			return 0, err
 		}
+	}
+	if s.flags.redactAddresses {
+		if s.redactor == nil {
+			s.redactor = lens.NewRedactingWriter(s.writer)
+		}
+		n, err := s.redactor.Write(p)
+		if err != nil {
+			s.err = err
+		}
+		return n, err
 	}
 	return s.writer.Write(p)
 }
@@ -97,14 +100,13 @@ func (s *outputSink) Close(success bool) error {
 		s.discard()
 		return s.err
 	}
-	if s.buffer != nil {
-		data := []byte(lens.RedactAddresses(s.buffer.String()))
-		s.buffer = nil
-		if err := s.flushBuffered(data, success); err != nil {
+	if s.redactor != nil {
+		if err := s.redactor.Close(); err != nil {
 			s.err = err
 			s.discard()
 			return err
 		}
+		s.redactor = nil
 	}
 	if s.file == nil {
 		return nil
@@ -133,27 +135,6 @@ func (s *outputSink) Close(success bool) error {
 	}
 	s.tempPath = ""
 	return nil
-}
-
-// flushBuffered writes redacted output collected by Write. A successful
-// command writes its configured destination; a failed one still writes to
-// stdout (the unbuffered path has already emitted partial output there) but
-// discards an output file so a partial report never replaces a good one.
-func (s *outputSink) flushBuffered(data []byte, success bool) error {
-	if s.flags.quiet {
-		return nil
-	}
-	isFile := s.flags.output != "" && s.flags.output != stdinMarker
-	if isFile && !success {
-		return nil
-	}
-	if s.writer == nil {
-		if err := s.open(); err != nil {
-			return err
-		}
-	}
-	_, err := s.writer.Write(data)
-	return err
 }
 
 func (s *outputSink) discard() {
