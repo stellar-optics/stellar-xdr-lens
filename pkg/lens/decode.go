@@ -564,7 +564,7 @@ func DetectContext(ctx context.Context, payload string) ([]Candidate, error) {
 		nodes := countNodes(v.Node)
 		out = append(out, Candidate{
 			Type:     t.name,
-			Score:    scoreCandidate(t, v, len(raw)),
+			Score:    scoreCandidate(t, nodes, len(raw)),
 			Priority: t.priority,
 			Nodes:    nodes,
 			Value:    v,
@@ -593,9 +593,9 @@ func DetectContext(ctx context.Context, payload string) ([]Candidate, error) {
 // discriminant and are 36 bytes on the wire. Because the bytes cannot
 // distinguish a raw hash from an ed25519 public key, users who need another
 // interpretation supply --type explicitly.
-func scoreCandidate(t xdrType, v *Value, rawLen int) int {
+func scoreCandidate(t xdrType, nodes, rawLen int) int {
 	score := t.priority * 1000
-	score += countNodes(v.Node)
+	score += nodes
 	// Very small payloads carry little evidence; damp the structural term so
 	// priority decides, which keeps ambiguous 4-byte inputs stable.
 	if rawLen <= 8 {
@@ -624,12 +624,122 @@ func Decode(payload string) (*Value, error) {
 }
 
 // DecodeContext is Decode bounded by ctx. See DetectContext.
+//
+// It ranks the same candidates as DetectContext and returns the same winner,
+// but builds a Node tree for the winner alone. Detection usually finds several
+// types that decode a payload, and each losing tree would be built, enriched
+// and then thrown away.
 func DecodeContext(ctx context.Context, payload string) (*Value, error) {
-	cands, err := DetectContext(ctx, payload)
+	best, err := detectBest(ctx, payload)
 	if err != nil {
 		return nil, err
 	}
-	return cands[0].Value, nil
+	if best.value != nil {
+		return best.value, nil
+	}
+	v, err := valueFromDecoded(best.t, best.dest)
+	if err := interrupted(ctx, "detect"); err != nil {
+		return nil, err
+	}
+	return v, err
+}
+
+// probe is a registry type that a payload unmarshalled into. value is the
+// built tree when ranking had to build it, and nil otherwise.
+type probe struct {
+	t     xdrType
+	dest  any
+	value *Value
+}
+
+// detectBest is the probe phase of detection for callers that need only the
+// top-ranked candidate. It unmarshals the payload against every detectable
+// type, as DetectContext does, and picks the same winner, building as few
+// Node trees as the ranking allows:
+//
+//   - a type whose tree would be empty is skipped, as valueFromDecoded
+//     rejects it, and that is decided from the root alone;
+//   - when one type decodes, it wins and no tree is built;
+//   - payloads of 8 bytes or less are ranked on priority alone (see
+//     scoreCandidate), so again no tree is built;
+//   - otherwise the ranking depends on each tree's size, so every
+//     candidate's tree is built and scored as DetectContext does, and the
+//     winner's tree is returned for reuse.
+//
+// In each case the first of the highest scores wins, matching DetectContext's
+// stable sort. Most payloads decode as a single type, and the payloads that
+// decode as many (up to nine in the fixture corpus) are the short ones, so
+// the trees that are built and thrown away are rare and small.
+func detectBest(ctx context.Context, payload string) (probe, error) {
+	if err := interrupted(ctx, "detect"); err != nil {
+		return probe{}, err
+	}
+	payload = normalizeInput(payload)
+	if payload == "" {
+		return probe{}, ErrEmptyInput
+	}
+	raw, err := decodeBase64(payload)
+	if err != nil {
+		return probe{}, err
+	}
+
+	var decoded []probe
+	var closest *DecodeDiagnostic
+	for _, t := range registryEntries() {
+		if detectExcluded[t.name] {
+			continue
+		}
+		if err := interrupted(ctx, "detect"); err != nil {
+			return probe{}, err
+		}
+		dest := t.new()
+		decErr := unmarshalXDR(raw, dest, t.name)
+		if err := interrupted(ctx, "detect"); err != nil {
+			return probe{}, err
+		}
+		if decErr != nil {
+			var diag *DecodeDiagnostic
+			if errors.As(decErr, &diag) && (closest == nil || diag.Offset > closest.Offset) {
+				closest = diag
+			}
+			continue
+		}
+		if treeIsEmpty(reflect.ValueOf(dest).Elem()) {
+			continue
+		}
+		decoded = append(decoded, probe{t: t, dest: dest})
+	}
+	if len(decoded) == 0 {
+		return probe{}, &noMatchError{diagnostic: closest}
+	}
+	return pickWinner(decoded, len(raw))
+}
+
+// pickWinner ranks the non-empty candidates detectBest decoded, in registry
+// order, as DetectContext ranks them, and returns the first of the highest
+// scores. It builds trees only when the scores depend on them.
+func pickWinner(decoded []probe, rawLen int) (probe, error) {
+	if len(decoded) == 1 {
+		return decoded[0], nil
+	}
+	best, bestScore := 0, 0
+	for i := range decoded {
+		nodes := 0
+		if rawLen > 8 {
+			v, err := valueFromDecoded(decoded[i].t, decoded[i].dest)
+			if err != nil {
+				return probe{}, err // unreachable: empty trees were skipped
+			}
+			decoded[i].value = v
+			nodes = countNodes(v.Node)
+		}
+		// Strictly greater keeps the earliest of equal scores, which is
+		// where DetectContext's stable sort leaves it.
+		if score := scoreCandidate(decoded[i].t, nodes, rawLen); i == 0 || score > bestScore {
+			best, bestScore = i, score
+		}
+	}
+	return decoded[best], nil
 }
 
 // DecodeAs decodes payload as the named XDR type. The name is matched
