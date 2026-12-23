@@ -22,6 +22,7 @@ func newLintCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comman
 		disableCSV       string
 		severityCSV      string
 		authTTLThreshold uint32
+		envName          string
 	)
 	cmd := &cobra.Command{
 		Use:   "lint [base64]",
@@ -65,6 +66,7 @@ that GitHub Code Scanning and VS Code can ingest. Use --base-fee, --rules,
 		Example: `  lens lint "$ENVELOPE"
   lens lint --quiet "$ENVELOPE"   # exit code only
   lens lint --file transaction.env
+  lens lint --env TX_ENVELOPE
   lens lint --json "$ENVELOPE"
   lens lint --format sarif "$ENVELOPE" > lens.sarif
   lens lint --base-fee 200 --disable-rules zero-fee-bid "$ENVELOPE"`,
@@ -87,7 +89,11 @@ that GitHub Code Scanning and VS Code can ingest. Use --base-fee, --rules,
 				return err
 			}
 
-			payload, err := resolveInput(firstArg(args), g.file, stdin)
+			arg, err := payloadArg(cmd, args, g.file, envName)
+			if err != nil {
+				return err
+			}
+			payload, err := resolveInput(arg, g.file, stdin)
 			if err != nil {
 				return err
 			}
@@ -150,6 +156,8 @@ that GitHub Code Scanning and VS Code can ingest. Use --base-fee, --rules,
 		},
 	}
 
+	cmd.Flags().StringVar(&envName, "env", "",
+		"read the XDR payload from this environment variable")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit lint findings as a JSON array")
 	cmd.Flags().StringVar(&formatName, "format", "",
 		`output format: "text", "json" or "sarif" (SARIF 2.1.0 for GitHub Code Scanning)`)

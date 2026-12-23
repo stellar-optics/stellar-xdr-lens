@@ -736,7 +736,8 @@ visible to `registerCompletions(root)`, which is called from `newRootCmd`.
 
 ### Piping and scripting
 
-`lens` reads from an argument, a `--file`, or stdin, so it composes:
+`lens` reads from an argument, a `--file`, or stdin, so it composes. `decode`,
+`explain`, `diff` and `lint` also read from an environment variable with `--env`:
 
 ```sh
 # If you already have a Horizon response, pipe its XDR field into lens
@@ -750,6 +751,11 @@ lens decode --json "$XDR" | jq -r '.value.V1.Tx.Fee'
 # Gate a deployment on the transaction having succeeded
 # (exit 2 = the transaction failed, exit 3 = undecodable XDR)
 lens explain "$ENV" --result "$RES" --fail-on-error
+
+# Read payloads that CI or a container passes as environment variables
+lens decode --env TX_ENVELOPE
+lens explain --env TX_ENVELOPE --result-env TX_RESULT
+lens diff --env TX_BEFORE --env TX_AFTER
 
 # Hexadecimal input support
 lens decode --hex "0x00000000..."
