@@ -2,6 +2,7 @@ package lens_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -226,6 +227,77 @@ func TestFilterCanProduceEqualResult(t *testing.T) {
 	if !result.Equal() {
 		t.Errorf("excluding everything still reported %d change(s): %v",
 			len(result.Changes), changePaths(result.Changes))
+	}
+}
+
+// TestPathFilterRegexSyntax covers issue #284: /regex/ delimited pattern syntax.
+func TestPathFilterRegexSyntax(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		include []string
+		path    string
+		want    bool
+	}{
+		{"regex matches exact", []string{`/^Result\.Code$/`}, "Result.Code", true},
+		{"regex misses", []string{`/^Result\.Code$/`}, "FeeCharged", false},
+		{"regex partial match", []string{`/Code/`}, "Result.Code", true},
+		{"regex partial match other", []string{`/Code/`}, "Result.InnerCode", true},
+		{"regex not match", []string{`/^Operations/`}, "Result.Code", false},
+		{"regex wildcard index", []string{`/Operations\[\d+\]\.Body/`}, "Operations[3].Body", true},
+		{"regex wildcard index miss", []string{`/Operations\[\d+\]\.Body/`}, "Operations[3].Source", false},
+		{"regex anchored prefix", []string{`/^V1\./`}, "V1.Tx.SeqNum", true},
+		{"regex anchored prefix miss", []string{`/^V1\./`}, "FeeBump.Tx.SeqNum", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			filter, err := lens.NewPathFilter(tc.include, nil)
+			if err != nil {
+				t.Fatalf("NewPathFilter() error = %v", err)
+			}
+			if got := filter.Matches(tc.path); got != tc.want {
+				t.Errorf("Matches(%q) = %v, want %v", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPathFilterRegexRejectsMalformed(t *testing.T) {
+	t.Parallel()
+
+	_, err := lens.NewPathFilter([]string{`/[invalid/`}, nil)
+	if err == nil {
+		t.Fatal("NewPathFilter() error = nil, want an error for a malformed regex")
+	}
+	if !errors.Is(err, lens.ErrInvalidArgument) {
+		t.Errorf("error = %v, want it to wrap ErrInvalidArgument", err)
+	}
+}
+
+// BenchmarkPathFilterMatchesRegex measures a regex-heavy filter over a 10,000
+// change diff. Patterns are compiled once in NewPathFilter, so the cost per
+// change is the match itself and not a regexp.Compile call.
+func BenchmarkPathFilterMatchesRegex(b *testing.B) {
+	changes := make([]lens.Change, 10000)
+	for i := range changes {
+		changes[i] = lens.Change{Path: fmt.Sprintf("V1.Tx.Operations[%d].Body.Amount", i)}
+	}
+	filter, err := lens.NewPathFilter(
+		[]string{`/^V1\.Tx\.Operations\[\d+\]\.Body\.Amount$/`, `FeeCharged`},
+		[]string{`/Signature/`, `Hint`},
+	)
+	if err != nil {
+		b.Fatalf("NewPathFilter() error = %v", err)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for j := range changes {
+			filter.Matches(changes[j].Path)
+		}
 	}
 }
 

@@ -1,9 +1,12 @@
 package lens_test
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 )
@@ -198,5 +201,53 @@ func TestDiagnoseResourceExhaustion(t *testing.T) {
 	}
 	if !strings.Contains(both.Detail, "CPU") || !strings.Contains(both.Detail, "memory") {
 		t.Errorf("Detail = %q, want both resources", both.Detail)
+	}
+}
+
+func TestSimulationResponseRealRPCJSON(t *testing.T) {
+	t.Parallel()
+
+	data := xdr.SorobanTransactionData{
+		Ext: xdr.SorobanTransactionDataExt{V: 0},
+		Resources: xdr.SorobanResources{
+			Instructions:  123456,
+			DiskReadBytes: 5000,
+			WriteBytes:    2000,
+		},
+		ResourceFee: 999,
+	}
+	payload := lens.TestMarshalBase64(data)
+	body := `{
+		"error": "",
+		"minResourceFee": "511771",
+		"transactionData": "` + payload + `",
+		"restorePreamble": {"transactionData": "` + payload + `", "minResourceFee": "75000"},
+		"latestLedger": 42
+	}`
+	var resp lens.SimulationResponse
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if resp.MinResourceFee != 511771 {
+		t.Errorf("MinResourceFee = %d, want 511771", resp.MinResourceFee)
+	}
+	exp, err := lens.SummarizeSimulationResponse(&resp)
+	if err != nil {
+		t.Fatalf("SummarizeSimulationResponse() error = %v", err)
+	}
+	if exp.RefundableFee != 511771 {
+		t.Errorf("RefundableFee = %d, want 511771", exp.RefundableFee)
+	}
+	if exp.Resources.CPUInstructions != 123456 || exp.Resources.DiskReadBytes != 5000 || exp.Resources.WriteBytes != 2000 {
+		t.Errorf("Resources = %+v, want decoded transactionData counters", exp.Resources)
+	}
+	if exp.RestorePreamble == nil || !exp.RestorePreamble.Required || exp.RestorePreamble.MinResourceFee != 75000 {
+		t.Errorf("RestorePreamble = %+v, want required with fee 75000", exp.RestorePreamble)
+	}
+	out := exp.String()
+	for _, want := range []string{"CPU instructions: 123456", "Memory bytes:", "Disk read bytes: 5000", "Write bytes: 2000", "Restore preamble: required"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("String() missing %q:\n%s", want, out)
+		}
 	}
 }

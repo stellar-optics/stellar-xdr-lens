@@ -23,10 +23,11 @@ var (
 
 // Default limits for streaming parser.
 const (
-	DefaultMaxRecordSize = 64 * 1024 * 1024 // 64 MB maximum record size
-	DefaultBufferSize    = 64 * 1024        // 64 KB read buffer
-	RFC5531LastFragMask  = 0x80000000       // Highest bit indicates final fragment
-	RFC5531LengthMask    = 0x7FFFFFFF       // Lower 31 bits encode fragment length
+	DefaultMaxRecordSize  = 64 * 1024 * 1024 // 64 MB maximum record size
+	DefaultBufferSize     = 64 * 1024        // 64 KB read buffer
+	RFC5531LastFragMask   = 0x80000000       // Highest bit indicates final fragment
+	RFC5531LengthMask     = 0x7FFFFFFF       // Lower 31 bits encode fragment length
+	maxFragmentsPerRecord = 65536            // Maximum RFC 5531 fragments per single record
 )
 
 // StreamFraming defines the framing protocol used by the stream.
@@ -261,17 +262,23 @@ func (p *StreamParser) detectFraming() (StreamFraming, error) {
 
 func (p *StreamParser) readRecordMarking() ([]byte, error) {
 	var record bytes.Buffer
-	var totalSize uint32
+	var totalSize uint64
+	fragments := 0
 
 	for {
 		var headerBuf [4]byte
 		n, err := io.ReadFull(p.reader, headerBuf[:])
 		p.totalBytes += int64(n)
 		if err != nil {
-			if errors.Is(err, io.EOF) && record.Len() == 0 {
+			if errors.Is(err, io.EOF) && record.Len() == 0 && fragments == 0 {
 				return nil, io.EOF
 			}
 			return nil, fmt.Errorf("%w: record marking fragment header: %w", ErrPrematureEOF, err)
+		}
+
+		fragments++
+		if fragments > maxFragmentsPerRecord {
+			return nil, fmt.Errorf("%w: record exceeds maximum fragment count %d", ErrInvalidFraming, maxFragmentsPerRecord)
 		}
 
 		header := binary.BigEndian.Uint32(headerBuf[:])
@@ -282,19 +289,16 @@ func (p *StreamParser) readRecordMarking() ([]byte, error) {
 			break
 		}
 
-		totalSize += fragLen
-		if totalSize > p.maxRecordSize {
+		totalSize += uint64(fragLen)
+		if totalSize > uint64(p.maxRecordSize) {
 			return nil, fmt.Errorf("%w: size %d exceeds limit %d", ErrRecordTooLarge, totalSize, p.maxRecordSize)
 		}
 
-		fragBuf := make([]byte, fragLen)
-		n, err = io.ReadFull(p.reader, fragBuf)
-		p.totalBytes += int64(n)
+		copied, err := io.CopyN(&record, p.reader, int64(fragLen))
+		p.totalBytes += copied
 		if err != nil {
 			return nil, fmt.Errorf("%w: record marking fragment data: %w", ErrPrematureEOF, err)
 		}
-
-		record.Write(fragBuf)
 
 		if isLast {
 			break
@@ -320,21 +324,47 @@ func (p *StreamParser) readLengthPrefixed() ([]byte, error) {
 		return nil, fmt.Errorf("%w: length %d exceeds limit %d", ErrRecordTooLarge, length, p.maxRecordSize)
 	}
 
-	data := make([]byte, length)
-	n, err = io.ReadFull(p.reader, data)
-	p.totalBytes += int64(n)
+	if length == 0 {
+		return []byte{}, nil
+	}
+	var data bytes.Buffer
+	copied, err := io.CopyN(&data, p.reader, int64(length))
+	p.totalBytes += copied
 	if err != nil {
 		return nil, fmt.Errorf("%w: record data: %w", ErrPrematureEOF, err)
 	}
 
-	return data, nil
+	return data.Bytes(), nil
+}
+
+// readBoundedLine reads up to and including the next newline, failing with
+// ErrRecordTooLarge once the line is longer than any record of the configured
+// maximum size could be when base64-encoded. Without the bound a stream with no
+// newline would be buffered whole.
+func (p *StreamParser) readBoundedLine() (string, error) {
+	limit := (int64(p.maxRecordSize)+2)/3*4 + 2 // encoded record plus "\r\n"
+	var line []byte
+	for {
+		chunk, err := p.reader.ReadSlice('\n')
+		line = append(line, chunk...)
+		if int64(len(line)) > limit {
+			return string(line), fmt.Errorf("%w: line longer than %d bytes", ErrRecordTooLarge, limit)
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return string(line), err
+	}
 }
 
 func (p *StreamParser) readBase64Line() ([]byte, error) {
 	for {
-		line, err := p.reader.ReadString('\n')
-		p.totalBytes += int64(len(line))
-		line = strings.TrimSpace(line)
+		rawLine, err := p.readBoundedLine()
+		p.totalBytes += int64(len(rawLine))
+		line := strings.TrimSpace(rawLine)
+		if errors.Is(err, ErrRecordTooLarge) {
+			return nil, err
+		}
 
 		if line != "" {
 			data, decErr := base64.StdEncoding.DecodeString(line)

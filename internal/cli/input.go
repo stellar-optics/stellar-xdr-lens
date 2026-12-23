@@ -45,7 +45,7 @@ func resolveInput(arg, file string, stdin io.Reader) (string, error) {
 		return strings.TrimSpace(arg), nil
 	}
 
-	if arg == stdinMarker || !isTerminal(os.Stdin) {
+	if arg == stdinMarker || stdinIsPiped(stdin) {
 		// lens.ReadStdinPayload is the buffered stdin pipe: one pre-sized
 		// pass over the stream, no second copy. Its ErrEmptyInput models
 		// "the pipeline handed us nothing", which stays errNoInput.
@@ -60,6 +60,19 @@ func resolveInput(arg, file string, stdin io.Reader) (string, error) {
 	}
 
 	return "", errNoInput
+}
+
+// stdinIsPiped reports whether the injected stdin reader should be read as a
+// pipe. A real terminal file is interactive; any other injected reader (a
+// buffer, a string reader, or a non-file pipe) is treated as piped input.
+func stdinIsPiped(stdin io.Reader) bool {
+	if stdin == nil {
+		return false
+	}
+	if f, ok := stdin.(*os.File); ok {
+		return !isTerminal(f)
+	}
+	return true
 }
 
 // isTerminal reports whether f is attached to a character device, which is

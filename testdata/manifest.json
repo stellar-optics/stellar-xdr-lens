@@ -40,8 +40,9 @@
       "result_file": "tx_soroban.res.txt"
     },
     "offer_entry": {
+      "type": "OfferEntry",
       "tx_hash": null,
-      "description": "synthetic DEX offer entry: sell 7.0000000 USDC:GAQSE…UAIOK for native XLM at 7/3 (= 2.3333333), offer id 42, passive flag",
+      "description": "synthetic DEX offer entry: sell 7.0000000 USDC:GAQSE\u2026UAIOK for native XLM at 7/3 (= 2.3333333), offer id 42, passive flag",
       "successful": true,
       "operation_count": 0,
       "fee_bump": false,
@@ -51,6 +52,7 @@
       "note": "SDK-constructed and round-tripped through xdr.MarshalBase64; no mainnet provenance"
     },
     "price": {
+      "type": "Price",
       "tx_hash": null,
       "description": "synthetic price fraction 7/3 (= 2.3333333)",
       "successful": true,
@@ -62,6 +64,7 @@
       "note": "SDK-constructed and round-tripped through xdr.MarshalBase64; no mainnet provenance"
     },
     "price_zero": {
+      "type": "Price",
       "tx_hash": null,
       "description": "synthetic malformed price 1/0 (zero denominator) used to exercise the degrading enricher path",
       "successful": true,
@@ -73,6 +76,7 @@
       "note": "SDK-constructed and round-tripped through xdr.MarshalBase64; no mainnet provenance"
     },
     "ledger_entry_offer": {
+      "type": "LedgerEntry",
       "tx_hash": null,
       "description": "synthetic ledger entry of type Offer carrying offer id 42, used to verify offers decode inside LedgerEntry.Data",
       "successful": true,
@@ -84,6 +88,7 @@
       "note": "SDK-constructed and round-tripped through xdr.MarshalBase64; no mainnet provenance"
     },
     "contract_data_persistent": {
+      "type": "ContractDataEntry",
       "tx_hash": null,
       "description": "synthetic persistent-storage contract data entry keyed by a COUNTER symbol",
       "successful": true,
@@ -95,6 +100,7 @@
       "note": "SDK-constructed and round-tripped through xdr.MarshalBase64; no mainnet provenance"
     },
     "contract_data_temporary": {
+      "type": "ContractDataEntry",
       "tx_hash": null,
       "description": "synthetic temporary-storage contract data entry keyed by a SEEN symbol",
       "successful": true,
@@ -106,6 +112,7 @@
       "note": "SDK-constructed and round-tripped through xdr.MarshalBase64; no mainnet provenance"
     },
     "contract_data_instance": {
+      "type": "ContractDataEntry",
       "tx_hash": null,
       "description": "synthetic instance-storage contract data entry whose key is the special ledger key contract instance ScVal",
       "successful": true,
@@ -117,6 +124,7 @@
       "note": "SDK-constructed and round-tripped through xdr.MarshalBase64; no mainnet provenance"
     },
     "ledger_entry_contract_data": {
+      "type": "LedgerEntry",
       "tx_hash": null,
       "description": "synthetic ledger entry of type ContractData carrying the persistent entry, used to verify contract data decodes inside LedgerEntry.Data",
       "successful": true,
@@ -158,7 +166,11 @@
       },
       "hot_archive_bucket_entry": {
         "type": "HotArchiveBucketEntry",
-        "description": "ARCHIVED arm of the hot archive bucket; byte-identical to BucketEntry on the wire — decode with an explicit --type."
+        "description": "ARCHIVED arm of the hot archive bucket; byte-identical to BucketEntry on the wire \u2014 decode with an explicit --type."
+      },
+      "operation_result_tr_payment": {
+        "type": "OperationResultTr",
+        "description": "Bare OperationResultTr from a path payment; decode it with an explicit --type."
       },
       "scp_envelope": {
         "type": "ScpEnvelope",
@@ -398,7 +410,15 @@
       },
       "liquidity_pool_entry": {
         "type": "LiquidityPoolEntry",
-        "description": "Constant-product pool with the deterministic 'AAAA…' id, 0.3% fee, reserves 100000 XLM / 500000 USDC and 150 trustline holders."
+        "description": "Constant-product pool with the deterministic 'AAAA\u2026' id, 0.3% fee, reserves 100000 XLM / 500000 USDC and 150 trustline holders."
+      },
+      "tx_path_receive_failed.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed PathPaymentStrictReceive sending XLM to USDC through EURC, paired with tx_path_receive_failed.res."
+      },
+      "tx_path_receive_failed.res": {
+        "type": "TransactionResult",
+        "description": "Constructed failed result for tx_path_receive_failed.env: path_payment_strict_receive_no_issuer naming the EURC hop."
       },
       "stellar_value_votes": {
         "type": "StellarValue",
@@ -415,6 +435,110 @@
       "trustline_entry_v2": {
         "type": "TrustLineEntry",
         "description": "Pool-share trustline whose v1 ext nests a v2: liquidity pool use count 5."
+      },
+      "ledger_close_meta_v1_evictions": {
+        "type": "LedgerCloseMeta",
+        "description": "LedgerCloseMeta V1 with two evicted keys: one persistent contract data key and one contract code key."
+      },
+      "config_setting_id": {
+        "type": "ConfigSettingId",
+        "description": "ConfigSettingContractMaxSizeBytes (value 0)."
+      },
+      "operation_body": {
+        "type": "OperationBody",
+        "description": "Payment OperationBody: 100 XLM to a fixed account."
+      },
+      "claim_offer_atom": {
+        "type": "ClaimOfferAtom",
+        "description": "USDC/XLM DEX trade fixture."
+      },
+      "claim_offer_atom_v0": {
+        "type": "ClaimOfferAtomV0",
+        "description": "Legacy v0 trade record."
+      },
+      "ledger_entry_change_created": {
+        "type": "LedgerEntryChange",
+        "description": "Created change wrapping an AccountEntry."
+      },
+      "ledger_entry_change_updated": {
+        "type": "LedgerEntryChange",
+        "description": "Updated change wrapping an AccountEntry."
+      },
+      "tx_allow_trust.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for allow trust."
+      },
+      "tx_create_passive_sell_offer.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for create passive sell offer."
+      },
+      "tx_inflation.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for inflation."
+      },
+      "tx_path_payment_strict_receive.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for path payment strict receive."
+      },
+      "tx_path_payment_strict_send.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for path payment strict send."
+      },
+      "tx_claim_claimable_balance.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for claim claimable balance."
+      },
+      "tx_begin_sponsoring_future_reserves.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for begin sponsoring future reserves."
+      },
+      "tx_end_sponsoring_future_reserves.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for end sponsoring future reserves."
+      },
+      "tx_revoke_sponsorship.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for revoke sponsorship."
+      },
+      "tx_clawback.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for clawback."
+      },
+      "tx_clawback_claimable_balance.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for clawback claimable balance."
+      },
+      "tx_set_trust_line_flags.env": {
+        "type": "TransactionEnvelope",
+        "description": "Constructed SDK fixture for set trust line flags."
+      },
+      "transaction_meta_v4": {
+        "type": "TransactionMetaV4",
+        "description": "Constructed SDK fixture for transaction meta v4."
+      },
+      "operation_meta_v2": {
+        "type": "OperationMetaV2",
+        "description": "Constructed SDK fixture for operation meta v2."
+      },
+      "soroban_transaction_meta_v2": {
+        "type": "SorobanTransactionMetaV2",
+        "description": "Constructed SDK fixture for soroban transaction meta v2."
+      },
+      "transaction_event": {
+        "type": "TransactionEvent",
+        "description": "Constructed SDK fixture for transaction event."
+      },
+      "parallel_txs_component": {
+        "type": "ParallelTxsComponent",
+        "description": "Constructed SDK fixture for parallel txs component."
+      },
+      "tx_lint_issues.env": {
+        "type": "TransactionEnvelope",
+        "description": "Zero-fee, unsigned envelope used by lint --json and --format sarif smoke tests."
+      },
+      "soroban_auto_restore.env": {
+        "type": "TransactionEnvelope",
+        "description": "Soroban envelope whose Protocol 23 ArchivedSorobanEntries lists two read-write footprint indices."
       }
     }
   }

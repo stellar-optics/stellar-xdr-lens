@@ -2,6 +2,7 @@ package lens_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -305,5 +306,215 @@ func TestDiffTransactionMetaBalancesCanonicalEntryFixture(t *testing.T) {
 	}
 	if len(got.Changes) != 1 || got.Changes[0].Before != int64(before.Data.Account.Balance) || got.Changes[0].After != int64(account.Balance) || got.Changes[0].Delta != 12345 {
 		t.Errorf("canonical fixture delta = %+v", got.Changes)
+	}
+}
+
+// --- Issue #283: CalculateNetBalanceDeltas multi-account ---
+
+func TestCalculateNetBalanceDeltasMultiAccount(t *testing.T) {
+	t.Parallel()
+
+	// Use the same accountLedgerEntryWithID helper used by the rest of this file.
+	// ID byte 0x01 and 0x02 produce distinct key hashes → two separate accounts.
+	before1 := accountLedgerEntryWithID(1_000_000_000, 0x01)
+	after1 := accountLedgerEntryWithID(999_900_000, 0x01)
+	before2 := accountLedgerEntryWithID(500_000_000, 0x02)
+	after2 := accountLedgerEntryWithID(500_100_000, 0x02)
+
+	meta := xdr.TransactionMeta{V: 2, V2: &xdr.TransactionMetaV2{
+		TxChangesBefore: xdr.LedgerEntryChanges{
+			ledgerChange(xdr.LedgerEntryChangeTypeLedgerEntryState, before1),
+			ledgerChange(xdr.LedgerEntryChangeTypeLedgerEntryState, before2),
+		},
+		TxChangesAfter: xdr.LedgerEntryChanges{
+			ledgerChange(xdr.LedgerEntryChangeTypeLedgerEntryUpdated, after1),
+			ledgerChange(xdr.LedgerEntryChangeTypeLedgerEntryUpdated, after2),
+		},
+	}}
+
+	deltas, err := lens.CalculateNetBalanceDeltas(&meta)
+	if err != nil {
+		t.Fatalf("CalculateNetBalanceDeltas() error = %v", err)
+	}
+	if len(deltas) != 2 {
+		t.Fatalf("expected 2 deltas, got %d: %+v", len(deltas), deltas)
+	}
+	// Accumulate deltas; the two accounts should have opposite signs.
+	var totalDelta int64
+	for _, d := range deltas {
+		totalDelta += d.Delta
+	}
+	// Net should cancel out: −100 000 + 100 000 = 0.
+	if totalDelta != 0 {
+		t.Errorf("net delta across two accounts = %d; want 0", totalDelta)
+	}
+	// Individual deltas must be non-zero and opposite.
+	if deltas[0].Delta == 0 || deltas[1].Delta == 0 {
+		t.Errorf("unexpected zero delta: %+v", deltas)
+	}
+	if deltas[0].Delta+deltas[1].Delta != 0 {
+		t.Errorf("deltas should be equal and opposite: %d, %d", deltas[0].Delta, deltas[1].Delta)
+	}
+}
+
+func TestCalculateNetBalanceDeltasNilMeta(t *testing.T) {
+	t.Parallel()
+	_, err := lens.CalculateNetBalanceDeltas(nil)
+	if err == nil {
+		t.Fatal("expected error for nil meta")
+	}
+	if !errors.Is(err, lens.ErrInvalidArgument) {
+		t.Errorf("error = %v; want ErrInvalidArgument", err)
+	}
+}
+
+// --- Issue #287: DiffLedgerBatch aggregate stats ---
+
+func makeBatch(startSeq, endSeq uint32) *xdr.LedgerCloseMetaBatch {
+	var metas []xdr.LedgerCloseMeta
+	for seq := startSeq; seq <= endSeq; seq++ {
+		header := xdr.LedgerHeader{LedgerSeq: xdr.Uint32(seq)}
+		metas = append(metas, xdr.LedgerCloseMeta{
+			V: 0,
+			V0: &xdr.LedgerCloseMetaV0{
+				LedgerHeader: xdr.LedgerHeaderHistoryEntry{Header: header},
+			},
+		})
+	}
+	return &xdr.LedgerCloseMetaBatch{
+		StartSequence:    xdr.Uint32(startSeq),
+		EndSequence:      xdr.Uint32(endSeq),
+		LedgerCloseMetas: metas,
+	}
+}
+
+func TestDiffLedgerBatchLedgerCount(t *testing.T) {
+	t.Parallel()
+
+	left := makeBatch(100, 109)  // 10 ledgers
+	right := makeBatch(200, 214) // 15 ledgers
+
+	summary := lens.DiffLedgerBatch(left, right)
+	if summary == nil {
+		t.Fatal("DiffLedgerBatch returned nil")
+	}
+	if summary.LeftLedgerCount != 10 {
+		t.Errorf("LeftLedgerCount = %d; want 10", summary.LeftLedgerCount)
+	}
+	if summary.RightLedgerCount != 15 {
+		t.Errorf("RightLedgerCount = %d; want 15", summary.RightLedgerCount)
+	}
+	if summary.LedgerCountDelta != 5 {
+		t.Errorf("LedgerCountDelta = %d; want 5", summary.LedgerCountDelta)
+	}
+	if summary.LeftStartSequence != 100 {
+		t.Errorf("LeftStartSequence = %d; want 100", summary.LeftStartSequence)
+	}
+	if summary.RightEndSequence != 214 {
+		t.Errorf("RightEndSequence = %d; want 214", summary.RightEndSequence)
+	}
+}
+
+// makeResultBatch builds a one-ledger batch whose transactions carry the
+// supplied result codes and fees.
+func makeResultBatch(version int32, results ...xdr.TransactionResult) *xdr.LedgerCloseMetaBatch {
+	var meta xdr.LedgerCloseMeta
+	meta.V = version
+	switch version {
+	case 0:
+		v0 := &xdr.LedgerCloseMetaV0{}
+		for _, res := range results {
+			v0.TxProcessing = append(v0.TxProcessing, xdr.TransactionResultMeta{
+				Result: xdr.TransactionResultPair{Result: res},
+			})
+		}
+		meta.V0 = v0
+	case 1:
+		v1 := &xdr.LedgerCloseMetaV1{}
+		for _, res := range results {
+			v1.TxProcessing = append(v1.TxProcessing, xdr.TransactionResultMeta{
+				Result: xdr.TransactionResultPair{Result: res},
+			})
+		}
+		meta.V1 = v1
+	case 2:
+		v2 := &xdr.LedgerCloseMetaV2{}
+		for _, res := range results {
+			v2.TxProcessing = append(v2.TxProcessing, xdr.TransactionResultMetaV1{
+				Result: xdr.TransactionResultPair{Result: res},
+			})
+		}
+		meta.V2 = v2
+	}
+	return &xdr.LedgerCloseMetaBatch{
+		StartSequence:    xdr.Uint32(1),
+		EndSequence:      xdr.Uint32(1),
+		LedgerCloseMetas: []xdr.LedgerCloseMeta{meta},
+	}
+}
+
+func txResult(code xdr.TransactionResultCode, fee int64) xdr.TransactionResult {
+	return xdr.TransactionResult{
+		FeeCharged: xdr.Int64(fee),
+		Result:     xdr.TransactionResultResult{Code: code},
+	}
+}
+
+func TestDiffLedgerBatchCountsFeeBumpSuccessAsSuccess(t *testing.T) {
+	t.Parallel()
+
+	for _, version := range []int32{0, 1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			t.Parallel()
+
+			feeBumpSuccess := makeResultBatch(version, txResult(xdr.TransactionResultCodeTxFeeBumpInnerSuccess, 500))
+			classicSuccess := makeResultBatch(version, txResult(xdr.TransactionResultCodeTxSuccess, 100))
+
+			summary := lens.DiffLedgerBatch(feeBumpSuccess, classicSuccess)
+			if summary.LeftTxCount != 1 || summary.RightTxCount != 1 {
+				t.Fatalf("tx counts = %d/%d, want 1/1", summary.LeftTxCount, summary.RightTxCount)
+			}
+			if summary.LeftFailedTxCount != 0 {
+				t.Errorf("LeftFailedTxCount = %d, want 0 for a successful fee-bump", summary.LeftFailedTxCount)
+			}
+			if summary.RightFailedTxCount != 0 {
+				t.Errorf("RightFailedTxCount = %d, want 0", summary.RightFailedTxCount)
+			}
+			if summary.LeftFeeCharged != 500 || summary.RightFeeCharged != 100 {
+				t.Errorf("fee charged = %d/%d, want 500/100", summary.LeftFeeCharged, summary.RightFeeCharged)
+			}
+		})
+	}
+}
+
+func TestDiffLedgerBatchCountsFailedTransactions(t *testing.T) {
+	t.Parallel()
+
+	failed := makeResultBatch(1,
+		txResult(xdr.TransactionResultCodeTxFailed, 200),
+		txResult(xdr.TransactionResultCodeTxBadSeq, 100),
+		txResult(xdr.TransactionResultCodeTxSuccess, 100),
+		txResult(xdr.TransactionResultCodeTxFeeBumpInnerSuccess, 300),
+	)
+	summary := lens.DiffLedgerBatch(failed, nil)
+	if summary.LeftTxCount != 4 {
+		t.Errorf("LeftTxCount = %d, want 4", summary.LeftTxCount)
+	}
+	if summary.LeftFailedTxCount != 2 {
+		t.Errorf("LeftFailedTxCount = %d, want 2", summary.LeftFailedTxCount)
+	}
+	if summary.LeftFeeCharged != 700 {
+		t.Errorf("LeftFeeCharged = %d, want 700", summary.LeftFeeCharged)
+	}
+}
+
+func TestDiffLedgerBatchNilBatches(t *testing.T) {
+	t.Parallel()
+	summary := lens.DiffLedgerBatch(nil, nil)
+	if summary == nil {
+		t.Fatal("DiffLedgerBatch(nil,nil) returned nil")
+	}
+	if summary.LeftLedgerCount != 0 || summary.RightLedgerCount != 0 {
+		t.Errorf("unexpected non-zero counts for nil batches: %+v", summary)
 	}
 }

@@ -1,0 +1,8 @@
+{
+  "source_account": "GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW",
+  "fee": 100,
+  "sequence": 1,
+  "operations": [
+    {"type": "set_trust_line_flags", "trustor": "GCJNHFXJEQEY54NPKU4DBMT5WOBJUHMYSFBDAQF4OMTEGJN4BQU7ZST6", "asset": "USD:GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW", "clear_flags": "trustline_clawback_enabled", "set_flags": ["authorized"]}
+  ]
+}

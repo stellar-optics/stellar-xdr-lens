@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -43,17 +45,63 @@ var enricherFor = map[reflect.Type]Enricher{
 	reflect.TypeOf(xdr.Signature{}):        enrichSignature,
 }
 
+// enricherKinds has bit k set when at least one type in enricherFor has
+// reflect.Kind k. enrich runs for every value the node walker visits, and most
+// of those values (every uint32, int64, bool and string field) are of a kind
+// no Enricher is registered for. Testing the bit answers them without hashing
+// the type into enricherFor; values of a covered kind still take the map
+// lookup, so the result is unchanged.
+//
+// registerEnricher keeps it in step with the map, which is why enrichers must
+// be added through it rather than by writing to enricherFor directly.
+var enricherKinds = kindMask(enricherFor)
+
+// kindMask returns the set of reflect kinds among the types in m.
+func kindMask(m map[reflect.Type]Enricher) uint32 {
+	var mask uint32
+	for t := range m {
+		mask |= 1 << t.Kind()
+	}
+	return mask
+}
+
+// registerEnricher adds fn as the Enricher for t. Feature files call it from
+// their init functions.
 func registerEnricher(t reflect.Type, fn Enricher) {
 	enricherFor[t] = fn
+	enricherKinds |= 1 << t.Kind()
 }
 
 func init() {
 	nodeHooks[reflect.TypeOf(xdr.LedgerFootprint{})] = decorateLedgerFootprint
 	nodeHooks[reflect.TypeOf(xdr.ConfigSettingEntry{})] = decorateConfigSettingEntry
+	nodeHooks[reflect.TypeOf(xdr.SorobanAuthorizationEntry{})] = decorateAuthorizationEntry
+	registerDerivedNodeFields(reflect.TypeOf(xdr.SorobanAuthorizationEntry{}), "InvocationTree")
 	registerDerivedNodeFields(reflect.TypeOf(xdr.LedgerFootprint{}), "Persistent", "Temporary", "Instance", "Other")
 	registerDerivedNodeFields(reflect.TypeOf(xdr.CreateContractArgs{}), "ContractID")
 	registerDerivedNodeFields(reflect.TypeOf(xdr.CreateContractArgsV2{}), "ContractID")
 	registerDerivedNodeFields(reflect.TypeOf(xdr.ContractIdPreimage{}), "ContractID")
+	registerDerivedNodeFields(reflect.TypeOf(xdr.LedgerCloseMetaV1{}), "EvictionSummary")
+	registerDerivedNodeFields(reflect.TypeOf(xdr.LedgerCloseMetaV2{}), "EvictionSummary")
+}
+
+// isFatalRuntimePanic reports whether a recovered panic is a runtime resource
+// exhaustion error that must propagate rather than be treated as a malformed
+// value. Swallowing out-of-memory or stack-overflow hides genuine exhaustion.
+func isFatalRuntimePanic(r any) bool {
+	if _, ok := r.(runtime.Error); !ok {
+		return false
+	}
+	msg := strings.ToLower(fmt.Sprint(r))
+	return strings.Contains(msg, "out of memory") || strings.Contains(msg, "stack overflow")
+}
+
+// rethrowFatalRuntimePanic re-panics a fatal runtime error and is a no-op for
+// ordinary enricher panics caused by malformed values.
+func rethrowFatalRuntimePanic(r any) {
+	if isFatalRuntimePanic(r) {
+		panic(r)
+	}
 }
 
 // enrich looks up and applies the Enricher registered for rv's type.
@@ -64,12 +112,16 @@ func init() {
 // runs behind a recover: a value we cannot prettify falls back to the generic
 // rendering instead of taking the process down.
 func enrich(rv reflect.Value) (display string, raw any, ok bool) {
+	if enricherKinds&(1<<rv.Kind()) == 0 {
+		return "", nil, false
+	}
 	fn, found := enricherFor[rv.Type()]
 	if !found {
 		return "", nil, false
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			rethrowFatalRuntimePanic(r)
 			display, raw, ok = "", nil, false
 		}
 	}()
@@ -200,6 +252,8 @@ var amountFields = map[string]bool{
 	"Selling":                         true,
 	"NewBaseFee":                      true,
 	"NewBaseReserve":                  true,
+	"AmountSold":                      true,
+	"AmountBought":                    true,
 }
 
 // enrichAmountField applies stroop formatting when a field is known to carry
@@ -254,6 +308,7 @@ func enrichField(fieldName string, rv reflect.Value) (note string, ok bool) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			rethrowFatalRuntimePanic(r)
 			note, ok = "", false
 		}
 	}()
@@ -649,6 +704,7 @@ func footprintContractID(key xdr.LedgerKey) (id string) {
 	// than failing the decode.
 	defer func() {
 		if r := recover(); r != nil {
+			rethrowFatalRuntimePanic(r)
 			id = ""
 		}
 	}()
@@ -666,6 +722,11 @@ func footprintContractID(key xdr.LedgerKey) (id string) {
 func footprintKeyNote(key xdr.LedgerKey) string {
 	kind := ledgerKeyKindName(key)
 	if id := footprintContractID(key); id != "" {
+		if key.ContractData != nil {
+			if sac, ok := ParseSACStorageKey(key.ContractData.Key); ok {
+				return kind + " for " + id + ": " + sac.Description()
+			}
+		}
 		return kind + " for " + id
 	}
 	if key.Type == xdr.LedgerEntryTypeContractCode && key.ContractCode != nil {

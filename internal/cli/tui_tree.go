@@ -2,9 +2,16 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"runtime"
 	"strings"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/term"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens/format"
@@ -21,7 +28,20 @@ type treeRow struct {
 	expanded    bool
 }
 
+// tuiTab is one independent view of a bundled payload. Each tab keeps its own
+// expansion, cursor and scroll state so switching views never loses place.
+type tuiTab struct {
+	label         string
+	root          *lens.Node
+	expandedState map[*lens.Node]bool
+	cursor        int
+	scrollOffset  int
+}
+
 // TUITree is an interactive expandable terminal tree explorer for XDR structures.
+//
+// It supports keyboard navigation, expansion and an incremental search bar that
+// filters the tree to matching nodes and their ancestors.
 type TUITree struct {
 	valueType        string
 	root             *lens.Node
@@ -32,7 +52,18 @@ type TUITree struct {
 	height           int
 	width            int
 	filter           string
+	matches          []*lens.Node
+	matchSet         map[*lens.Node]bool
+	visible          map[*lens.Node]bool
+	matchIdx         int
 	searchMode       bool
+	savedExpanded    map[*lens.Node]bool
+	savedCursor      *lens.Node
+	palette          format.Palette
+	in               io.Reader
+	out              io.Writer
+	quit             bool
+	statusMsg        string
 	searchBuffer     string
 	searchQuery      string
 	searchMatches    []int
@@ -41,11 +72,8 @@ type TUITree struct {
 	helpVisible      bool
 	showInspector    bool
 	inspectorVisible bool
-	palette          format.Palette
-	in               io.Reader
-	out              io.Writer
-	quit             bool
-	statusMsg        string
+	tabs             []*tuiTab
+	activeTab        int
 }
 
 // NewTUITree initializes an interactive tree explorer for value.
@@ -59,21 +87,141 @@ func NewTUITree(v *lens.Value, in io.Reader, out io.Writer, p format.Palette) *T
 		palette:       p,
 		in:            in,
 		out:           out,
+		activeTab:     -1,
 	}
 
 	// Expand root and immediate children by default for initial context
 	if t.root != nil {
 		t.expandedState[t.root] = true
-		for _, c := range t.root.Children {
-			if len(c.Children) > 0 {
-				t.expandedState[c] = true
-			}
-		}
+		expandImmediateChildren(t.expandedState, t.root)
 	}
 
 	t.rebuildRows()
+	t.initTabs()
 	return t
 }
+
+// expandImmediateChildren marks a node and its direct children as expanded.
+func expandImmediateChildren(expanded map[*lens.Node]bool, n *lens.Node) {
+	if n == nil {
+		return
+	}
+	expanded[n] = true
+	for _, c := range n.Children {
+		if len(c.Children) > 0 {
+			expanded[c] = true
+		}
+	}
+}
+
+// tabSectionAliases maps the display label to the field names that identify a
+// bundled section. TransactionResultPair, for example, calls the envelope
+// "Transaction" while a synthetic bundle may call it "Envelope".
+var tabSectionAliases = []struct {
+	label string
+	names map[string]bool
+}{
+	{"Envelope", map[string]bool{"envelope": true, "transaction": true, "tx": true, "transactionenvelope": true}},
+	{"Result", map[string]bool{"result": true, "txresult": true, "transactionresult": true}},
+	{"Meta", map[string]bool{"meta": true, "txmeta": true, "transactionmeta": true}},
+}
+
+// initTabs discovers bundled Envelope/Result/Meta sections. Fewer than two
+// sections is not a bundle, so the explorer keeps its single-tree layout.
+func (t *TUITree) initTabs() {
+	if t.root == nil {
+		return
+	}
+
+	used := make([]bool, len(tabSectionAliases))
+	var tabs []*tuiTab
+	for _, child := range t.root.Children {
+		name := normaliseSectionName(child.Name)
+		for i, alias := range tabSectionAliases {
+			if used[i] || !alias.names[name] {
+				continue
+			}
+			used[i] = true
+			expanded := make(map[*lens.Node]bool)
+			expandImmediateChildren(expanded, child)
+			tabs = append(tabs, &tuiTab{label: alias.label, root: child, expandedState: expanded})
+			break
+		}
+	}
+
+	if len(tabs) < 2 {
+		return
+	}
+	t.tabs = tabs
+	t.SwitchTab(0)
+}
+
+// normaliseSectionName lowercases a field name and drops punctuation so
+// "tx_result" and "TxResult" both match.
+func normaliseSectionName(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// SwitchTab saves the current view and loads tab i. Each tab keeps its own
+// cursor, scroll position and expansion state. An active search is cleared
+// first, since its matches belong to the tree being left.
+func (t *TUITree) SwitchTab(i int) {
+	if i < 0 || i >= len(t.tabs) {
+		return
+	}
+	if t.filter != "" || t.searchQuery != "" || t.searchMode {
+		t.ClearSearch()
+	}
+	t.saveActiveTab()
+	t.activeTab = i
+	tab := t.tabs[i]
+	t.root = tab.root
+	t.expandedState = tab.expandedState
+	t.cursor = tab.cursor
+	t.scrollOffset = tab.scrollOffset
+	t.rebuildRows()
+	if t.cursor >= len(t.rows) {
+		t.cursor = 0
+	}
+	t.ensureCursorVisible()
+	t.statusMsg = "View: " + tab.label
+}
+
+// NextTab cycles forward through the available views.
+func (t *TUITree) NextTab() {
+	if len(t.tabs) < 2 {
+		return
+	}
+	t.SwitchTab((t.activeTab + 1) % len(t.tabs))
+}
+
+// PrevTab cycles backward through the available views.
+func (t *TUITree) PrevTab() {
+	if len(t.tabs) < 2 {
+		return
+	}
+	t.SwitchTab((t.activeTab - 1 + len(t.tabs)) % len(t.tabs))
+}
+
+// saveActiveTab snapshots the mutable view state into the active tab.
+func (t *TUITree) saveActiveTab() {
+	if t.activeTab < 0 || t.activeTab >= len(t.tabs) {
+		return
+	}
+	tab := t.tabs[t.activeTab]
+	tab.expandedState = t.expandedState
+	tab.cursor = t.cursor
+	tab.scrollOffset = t.scrollOffset
+}
+
+// hasTabs reports whether the tab bar should be rendered.
+func (t *TUITree) hasTabs() bool { return len(t.tabs) > 1 }
 
 // SetDimensions sets the viewport dimensions for scrolling.
 func (t *TUITree) SetDimensions(width, height int) {
@@ -85,6 +233,7 @@ func (t *TUITree) SetDimensions(width, height int) {
 	}
 }
 
+// rebuildRows flattens visible nodes based on expansion state and the active filter.
 // HandleResize updates dimensions on terminal resize.
 func (t *TUITree) HandleResize(width, height int) {
 	t.SetDimensions(width, height)
@@ -92,44 +241,18 @@ func (t *TUITree) HandleResize(width, height int) {
 
 // rebuildRows flattens visible nodes based on expansion state and filters.
 func (t *TUITree) rebuildRows() {
-	var rows []*treeRow
 	if t.root == nil {
-		t.rows = rows
+		t.rows = nil
 		return
 	}
 
-	if t.filter != "" {
-		lowerFilter := strings.ToLower(t.filter)
-		var markAncestors func(n *lens.Node) bool
-		markAncestors = func(n *lens.Node) bool {
-			if n == nil {
-				return false
-			}
-			text := n.Name + " " + fmt.Sprintf("%v", n.Value) + " " + n.Note + " " + n.TypeName
-			selfMatch := strings.Contains(strings.ToLower(text), lowerFilter)
-			childMatch := false
-			for _, c := range n.Children {
-				if markAncestors(c) {
-					childMatch = true
-				}
-			}
-			if selfMatch || childMatch {
-				t.expandedState[n] = true
-				return true
-			}
-			return false
-		}
-		markAncestors(t.root)
-	}
-
+	var rows []*treeRow
 	t.walk(t.root, nil, "", 0, true, &rows)
 
 	if t.filter != "" {
-		lowerFilter := strings.ToLower(t.filter)
-		var filtered []*treeRow
+		filtered := rows[:0]
 		for _, r := range rows {
-			text := r.node.Name + " " + fmt.Sprintf("%v", r.node.Value) + " " + r.node.Note + " " + r.node.TypeName
-			if strings.Contains(strings.ToLower(text), lowerFilter) {
+			if t.visible[r.node] {
 				filtered = append(filtered, r)
 			}
 		}
@@ -154,6 +277,54 @@ func (t *TUITree) rebuildRows() {
 	if t.cursor < 0 {
 		t.cursor = 0
 	}
+}
+
+// applyFilter recomputes the matching nodes for the current filter, expands the
+// ancestors needed to reveal them, and records which rows stay visible.
+func (t *TUITree) applyFilter() {
+	t.matches = nil
+	t.matchSet = nil
+	t.visible = nil
+	if t.root == nil || t.filter == "" {
+		return
+	}
+
+	query := strings.ToLower(t.filter)
+	t.matchSet = make(map[*lens.Node]bool)
+	t.visible = make(map[*lens.Node]bool)
+
+	var mark func(n *lens.Node) bool
+	mark = func(n *lens.Node) bool {
+		if n == nil {
+			return false
+		}
+		selfMatch := nodeMatches(n, query)
+		if selfMatch {
+			t.matches = append(t.matches, n)
+			t.matchSet[n] = true
+		}
+		childMatch := false
+		for _, c := range n.Children {
+			if mark(c) {
+				childMatch = true
+			}
+		}
+		if !selfMatch && !childMatch {
+			return false
+		}
+		t.visible[n] = true
+		if len(n.Children) > 0 {
+			t.expandedState[n] = true
+		}
+		return true
+	}
+	mark(t.root)
+}
+
+// nodeMatches reports whether a node's label, value, note or type contains query.
+func nodeMatches(n *lens.Node, lowerQuery string) bool {
+	text := n.Name + " " + fmt.Sprintf("%v", n.Value) + " " + n.Note + " " + n.TypeName
+	return strings.Contains(strings.ToLower(text), lowerQuery)
 }
 
 func (t *TUITree) walk(n *lens.Node, parent *lens.Node, path string, depth int, isLast bool, rows *[]*treeRow) {
@@ -205,17 +376,38 @@ func (t *TUITree) MoveUp() {
 	}
 }
 
+// viewportRows is the number of tree rows that fit on screen, leaving room for
+// the header, the tab bar, the status line and the footer or search bar.
+func (t *TUITree) viewportRows() int {
+	visibleRows := t.height - 3
+	if t.hasTabs() {
+		visibleRows--
+	}
+	if visibleRows < 1 {
+		visibleRows = 1
+	}
+	return visibleRows
+}
+
+// ensureCursorVisible scrolls the viewport so the cursor row is on screen.
+func (t *TUITree) ensureCursorVisible() {
+	visibleRows := t.viewportRows()
+	if t.cursor < t.scrollOffset {
+		t.scrollOffset = t.cursor
+	}
+	if t.cursor >= t.scrollOffset+visibleRows {
+		t.scrollOffset = t.cursor - visibleRows + 1
+	}
+	if t.scrollOffset < 0 {
+		t.scrollOffset = 0
+	}
+}
+
 // MoveDown moves cursor one row down.
 func (t *TUITree) MoveDown() {
 	if t.cursor < len(t.rows)-1 {
 		t.cursor++
-		visibleRows := t.height - 3 // leave room for header & status bar
-		if visibleRows < 1 {
-			visibleRows = 1
-		}
-		if t.cursor >= t.scrollOffset+visibleRows {
-			t.scrollOffset = t.cursor - visibleRows + 1
-		}
+		t.ensureCursorVisible()
 	}
 }
 
@@ -229,15 +421,7 @@ func (t *TUITree) MoveTop() {
 func (t *TUITree) MoveBottom() {
 	if len(t.rows) > 0 {
 		t.cursor = len(t.rows) - 1
-		visibleRows := t.height - 3
-		if visibleRows < 1 {
-			visibleRows = 1
-		}
-		if t.cursor >= visibleRows {
-			t.scrollOffset = t.cursor - visibleRows + 1
-		} else {
-			t.scrollOffset = 0
-		}
+		t.ensureCursorVisible()
 	}
 }
 
@@ -318,20 +502,225 @@ func (t *TUITree) CollapseAll() {
 	t.statusMsg = "All nodes collapsed"
 }
 
-// SetFilter filters visible nodes by a search string.
+// SetFilter filters visible nodes by a search string. Matching nodes and the
+// ancestors that lead to them stay visible; non-matching branches collapse.
+// Clearing the query restores the expansion state and cursor from before the
+// search started.
 func (t *TUITree) SetFilter(q string) {
+	if q != "" && t.filter == "" {
+		t.savedExpanded = cloneExpandedState(t.expandedState)
+		t.savedCursor = t.selectedNode()
+	}
+
 	t.filter = q
+	t.matchIdx = -1
 	t.searchQuery = q
 	t.searchIndex = 0
 	t.searchMatches = nil
 	t.cursor = 0
 	t.scrollOffset = 0
-	t.rebuildRows()
-	if q != "" {
-		t.statusMsg = fmt.Sprintf("Filter: %q (%d matching)", q, len(t.rows))
-	} else {
-		t.statusMsg = "Filter cleared"
+
+	if q == "" {
+		t.matches = nil
+		t.matchSet = nil
+		t.visible = nil
+		t.restoreExpandedState()
+		t.rebuildRows()
+		if t.savedCursor != nil {
+			t.moveCursorTo(t.savedCursor)
+			t.savedCursor = nil
+		}
+		t.statusMsg = "Search cleared"
+		return
 	}
+
+	t.applyFilter()
+	t.rebuildRows()
+
+	switch len(t.matches) {
+	case 0:
+		t.statusMsg = fmt.Sprintf("Search %q: no matches", q)
+	case 1:
+		t.statusMsg = fmt.Sprintf("Search %q: 1 match — Enter: jump, Esc: clear", q)
+	default:
+		t.statusMsg = fmt.Sprintf("Search %q: %d matches — Enter: first, n/N: next/prev", q, len(t.matches))
+	}
+}
+
+// BeginSearch opens the interactive search input bar.
+func (t *TUITree) BeginSearch() {
+	t.searchMode = true
+	t.statusMsg = "Type to search; Enter: first match; Esc: clear"
+}
+
+// CommitSearch closes the search bar and jumps to the first match.
+func (t *TUITree) CommitSearch() {
+	t.searchMode = false
+	if t.filter == "" {
+		t.statusMsg = "Search cleared"
+		return
+	}
+	if len(t.matches) == 0 {
+		t.statusMsg = fmt.Sprintf("No matches for %q", t.filter)
+		return
+	}
+	t.jumpToMatch(0)
+}
+
+// NextMatch moves the cursor to the next search match, wrapping at the end.
+func (t *TUITree) NextMatch() {
+	t.stepMatch(1)
+}
+
+// PrevMatch moves the cursor to the previous search match, wrapping at the start.
+func (t *TUITree) PrevMatch() {
+	t.stepMatch(-1)
+}
+
+func (t *TUITree) stepMatch(delta int) {
+	if t.filter == "" {
+		t.statusMsg = "No active search — press / to search"
+		return
+	}
+	if len(t.matches) == 0 {
+		t.statusMsg = fmt.Sprintf("No matches for %q", t.filter)
+		return
+	}
+
+	next := 0
+	if t.matchIdx >= 0 {
+		next = (t.matchIdx + delta + len(t.matches)) % len(t.matches)
+	} else if delta < 0 {
+		next = len(t.matches) - 1
+	}
+	t.jumpToMatch(next)
+}
+
+func (t *TUITree) jumpToMatch(idx int) {
+	if idx < 0 || idx >= len(t.matches) {
+		return
+	}
+	target := t.matches[idx]
+	t.revealNode(target)
+	t.rebuildRows()
+	t.matchIdx = idx
+	if i := t.rowIndex(target); i >= 0 {
+		t.cursor = i
+		t.statusMsg = fmt.Sprintf("Match %d/%d: %s", idx+1, len(t.matches), t.rows[i].path)
+		t.ensureCursorVisible()
+	}
+}
+
+// revealNode expands every ancestor so that target is present in the rows.
+func (t *TUITree) revealNode(target *lens.Node) {
+	for _, n := range t.nodePath(target) {
+		if len(n.Children) > 0 {
+			t.expandedState[n] = true
+		}
+	}
+}
+
+// nodePath returns the chain of nodes from the root to target, inclusive.
+func (t *TUITree) nodePath(target *lens.Node) []*lens.Node {
+	var stack []*lens.Node
+	var find func(n *lens.Node) bool
+	find = func(n *lens.Node) bool {
+		if n == nil {
+			return false
+		}
+		stack = append(stack, n)
+		if n == target {
+			return true
+		}
+		for _, c := range n.Children {
+			if find(c) {
+				return true
+			}
+		}
+		stack = stack[:len(stack)-1]
+		return false
+	}
+	if !find(t.root) {
+		return nil
+	}
+	return stack
+}
+
+func (t *TUITree) rowIndex(node *lens.Node) int {
+	for i, r := range t.rows {
+		if r.node == node {
+			return i
+		}
+	}
+	return -1
+}
+
+func (t *TUITree) moveCursorTo(node *lens.Node) {
+	if i := t.rowIndex(node); i >= 0 {
+		t.cursor = i
+		t.ensureCursorVisible()
+	}
+}
+
+func (t *TUITree) selectedNode() *lens.Node {
+	if t.cursor >= 0 && t.cursor < len(t.rows) {
+		return t.rows[t.cursor].node
+	}
+	return nil
+}
+
+func cloneExpandedState(state map[*lens.Node]bool) map[*lens.Node]bool {
+	clone := make(map[*lens.Node]bool, len(state))
+	for n, expanded := range state {
+		clone[n] = expanded
+	}
+	return clone
+}
+
+func (t *TUITree) restoreExpandedState() {
+	if t.savedExpanded != nil {
+		t.expandedState = t.savedExpanded
+		t.savedExpanded = nil
+	}
+}
+
+// handleSearchKey processes input while the search bar is open.
+func (t *TUITree) handleSearchKey(key string) {
+	switch key {
+	case "enter":
+		t.CommitSearch()
+	case "esc":
+		t.searchMode = false
+		t.SetFilter("")
+	case "backspace":
+		t.searchBackspace()
+	case "space":
+		t.SetFilter(t.filter + " ")
+	case "ctrl+c":
+		t.quit = true
+	default:
+		if isPrintableKey(key) {
+			t.SetFilter(t.filter + key)
+		}
+	}
+}
+
+func (t *TUITree) searchBackspace() {
+	if t.filter == "" {
+		return
+	}
+	_, size := utf8.DecodeLastRuneInString(t.filter)
+	t.SetFilter(t.filter[:len(t.filter)-size])
+}
+
+// isPrintableKey reports whether key is a single printable character, so that
+// named keys such as "down" or "tab" are not typed into the search query.
+func isPrintableKey(key string) bool {
+	r, size := utf8.DecodeRuneInString(key)
+	if size == 0 || size != len(key) || r == utf8.RuneError {
+		return false
+	}
+	return r >= 0x20 && r != 0x7f
 }
 
 // SetSearch applies an interactive search query: it expands ancestors of
@@ -366,7 +755,6 @@ func (t *TUITree) StartSearch() {
 func (t *TUITree) EnterSearch() { t.StartSearch() }
 
 // BeginSearch is an alias for StartSearch.
-func (t *TUITree) BeginSearch() { t.StartSearch() }
 
 // CancelSearch exits interactive search input mode without changing results.
 func (t *TUITree) CancelSearch() {
@@ -388,25 +776,6 @@ func (t *TUITree) ClearSearch() {
 }
 
 // NextMatch moves the cursor to the next search match (wrapping).
-func (t *TUITree) NextMatch() {
-	if len(t.searchMatches) == 0 {
-		if t.searchQuery != "" {
-			t.rebuildRows()
-		}
-		if len(t.searchMatches) == 0 {
-			return
-		}
-	}
-	t.searchIndex++
-	if t.searchIndex >= len(t.searchMatches) {
-		t.searchIndex = 0
-	}
-	t.cursor = t.searchMatches[t.searchIndex]
-	t.visibleScrollToCursor()
-	if t.searchQuery != "" {
-		t.statusMsg = fmt.Sprintf("Search: %q (%d/%d)", t.searchQuery, t.searchIndex+1, len(t.searchMatches))
-	}
-}
 
 // NextSearchMatch is an alias for NextMatch.
 func (t *TUITree) NextSearchMatch() { t.NextMatch() }
@@ -415,25 +784,6 @@ func (t *TUITree) NextSearchMatch() { t.NextMatch() }
 func (t *TUITree) NextResult() { t.NextMatch() }
 
 // PrevMatch moves the cursor to the previous search match (wrapping).
-func (t *TUITree) PrevMatch() {
-	if len(t.searchMatches) == 0 {
-		if t.searchQuery != "" {
-			t.rebuildRows()
-		}
-		if len(t.searchMatches) == 0 {
-			return
-		}
-	}
-	t.searchIndex--
-	if t.searchIndex < 0 {
-		t.searchIndex = len(t.searchMatches) - 1
-	}
-	t.cursor = t.searchMatches[t.searchIndex]
-	t.visibleScrollToCursor()
-	if t.searchQuery != "" {
-		t.statusMsg = fmt.Sprintf("Search: %q (%d/%d)", t.searchQuery, t.searchIndex+1, len(t.searchMatches))
-	}
-}
 
 // PrevSearchMatch is an alias for PrevMatch.
 func (t *TUITree) PrevSearchMatch() { t.PrevMatch() }
@@ -530,48 +880,14 @@ func (t *TUITree) visibleScrollToCursor() {
 
 // HandleKey processes a single user key stroke.
 func (t *TUITree) HandleKey(key string) {
-	// Interactive search input mode.
+
+	t.statusMsg = ""
+
 	if t.searchMode {
-		t.statusMsg = ""
-		switch key {
-		case "enter":
-			t.SetSearch(t.searchBuffer)
-			return
-		case "esc":
-			t.CancelSearch()
-			t.ClearSearch()
-			return
-		case "backspace":
-			if len(t.searchBuffer) > 0 {
-				t.searchBuffer = t.searchBuffer[:len(t.searchBuffer)-1]
-			}
-			t.searchQuery = t.searchBuffer
-			t.filter = t.searchBuffer
-			t.searchIndex = 0
-			t.rebuildRows()
-			if len(t.searchMatches) > 0 {
-				t.jumpToFirstMatch()
-			}
-			t.statusMsg = "Search: " + t.searchBuffer
-			return
-		default:
-			if len(key) == 1 {
-				t.searchBuffer += key
-				t.searchQuery = t.searchBuffer
-				t.filter = t.searchBuffer
-				t.searchIndex = 0
-				t.rebuildRows()
-				if len(t.searchMatches) > 0 {
-					t.jumpToFirstMatch()
-				}
-				t.statusMsg = fmt.Sprintf("Search: %s (%d matches)", t.searchBuffer, len(t.searchMatches))
-				return
-			}
-		}
+		t.handleSearchKey(key)
 		return
 	}
 
-	t.statusMsg = ""
 	switch key {
 	case "up", "k":
 		t.MoveUp()
@@ -589,36 +905,45 @@ func (t *TUITree) HandleKey(key string) {
 		t.MoveTop()
 	case "G", "end":
 		t.MoveBottom()
+	case "pageup":
+		for i := 0; i < t.height; i++ {
+			t.MoveUp()
+		}
+	case "pagedown":
+		for i := 0; i < t.height; i++ {
+			t.MoveDown()
+		}
 	case "n":
 		t.NextMatch()
 	case "N":
 		t.PrevMatch()
+	case "tab":
+		t.NextTab()
+	case "shift+tab":
+		t.PrevTab()
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if idx := int(key[0] - '1'); idx < len(t.tabs) {
+			t.SwitchTab(idx)
+		}
 	case "?":
 		t.ToggleHelp()
 	case "i", "v":
 		t.ToggleInspector()
-	case "/":
-		t.StartSearch()
 	case "q", "ctrl+c":
 		t.quit = true
 	case "esc":
 		if t.filter != "" || t.searchQuery != "" {
 			t.ClearSearch()
 		}
+	case "/":
+		t.BeginSearch()
 	default:
 		if strings.HasPrefix(key, "/") {
+			t.BeginSearch()
+			t.SetFilter(strings.TrimPrefix(key, "/"))
 			t.SetSearch(strings.TrimPrefix(key, "/"))
 		}
 	}
-}
-
-func (t *TUITree) jumpToFirstMatch() {
-	if len(t.searchMatches) == 0 {
-		return
-	}
-	t.searchIndex = 0
-	t.cursor = t.searchMatches[0]
-	t.visibleScrollToCursor()
 }
 
 // Render returns the current screen display.
@@ -629,10 +954,11 @@ func (t *TUITree) Render() string {
 	// Header line
 	b.WriteString(p.Type + "=== " + t.valueType + " Explorer ===" + p.Reset + "\n")
 
-	visibleRows := t.height - 3
-	if visibleRows < 1 {
-		visibleRows = 1
+	if t.hasTabs() {
+		b.WriteString(t.renderTabs())
 	}
+
+	visibleRows := t.viewportRows()
 
 	endIdx := t.scrollOffset + visibleRows
 	if endIdx > len(t.rows) {
@@ -674,9 +1000,12 @@ func (t *TUITree) Render() string {
 		line.WriteString(indent)
 		line.WriteString(p.Dim + expandMarker + p.Reset)
 
-		if isSelected {
+		switch {
+		case isSelected:
 			line.WriteString(p.Change + label + p.Reset)
-		} else {
+		case t.matchSet[row.node]:
+			line.WriteString(p.Add + label + p.Reset)
+		default:
 			line.WriteString(p.Key + label + p.Reset)
 		}
 
@@ -713,7 +1042,26 @@ func (t *TUITree) Render() string {
 		}
 	}
 	b.WriteString(p.Dim + "--- " + status + " ---" + p.Reset + "\n")
-	b.WriteString(p.Dim + "[↑/↓/j/k: nav | Enter/Space: toggle | e: expand all | c: collapse all | /: search | n/N: matches | ?: help | i/v: inspector | q: quit]" + p.Reset + "\n")
+
+	// Search input bar or the keyboard help line, always on the last row.
+	if t.searchMode {
+		b.WriteString(p.Type + "/" + p.Reset + t.filter + p.Change + "█" + p.Reset)
+		b.WriteString(p.Dim + "  [Enter: first match | Esc: clear]" + p.Reset + "\n")
+	} else if t.filter != "" {
+		position := "-"
+		if t.matchIdx >= 0 {
+			position = fmt.Sprintf("%d", t.matchIdx+1)
+		}
+		fmt.Fprintf(&b, "%s[n/N: next/prev match (%s/%d) | Esc: clear search | ↑/↓/j/k: nav | q: quit]%s\n",
+			p.Dim, position, len(t.matches), p.Reset)
+	} else {
+		hints := "[↑/↓/j/k: nav | Enter/Space: toggle | e: expand all | c: collapse all | /: search | n/N: matches"
+		if t.hasTabs() {
+			hints += " | 1-9/Tab: switch view"
+		}
+		hints += " | ?: help | i/v: inspector | q: quit]"
+		b.WriteString(p.Dim + hints + p.Reset + "\n")
+	}
 
 	if t.showInspector {
 		b.WriteString(p.Dim + "--- Inspector ---" + p.Reset + "\n")
@@ -733,12 +1081,15 @@ func (t *TUITree) Render() string {
 	}
 
 	if t.showHelp {
-		b.WriteString(p.Dim + "--- Help Overlay ---" + p.Reset + "\n")
+		b.WriteString(p.Dim + "--- Help Overlay: Keybindings ---" + p.Reset + "\n")
 		b.WriteString("j/k or arrows: navigate\n")
 		b.WriteString("Enter/Space/Right/l: toggle node\n")
 		b.WriteString("Left/h: collapse or parent\n")
 		b.WriteString("e: expand all | c: collapse all\n")
 		b.WriteString("/: search | n/N: next/prev match\n")
+		if t.hasTabs() {
+			b.WriteString("1-9: switch to a numbered view | Tab/Shift-Tab: cycle views\n")
+		}
 		b.WriteString("?: toggle help | i/v: inspector\n")
 		b.WriteString("q/Ctrl+C: quit\n")
 	}
@@ -746,9 +1097,86 @@ func (t *TUITree) Render() string {
 	return b.String()
 }
 
+// renderTabs draws the numbered view bar, highlighting the active tab.
+func (t *TUITree) renderTabs() string {
+	p := t.palette
+	parts := make([]string, 0, len(t.tabs))
+	for i, tab := range t.tabs {
+		label := fmt.Sprintf("%d: %s", i+1, tab.label)
+		if i == t.activeTab {
+			parts = append(parts, p.Change+"["+label+"]"+p.Reset)
+		} else {
+			parts = append(parts, p.Dim+"[ "+label+" ]"+p.Reset)
+		}
+	}
+	return strings.Join(parts, "  ") + "\n"
+}
+
 // Run executes the interactive loop reading key commands from in until quit.
 func (t *TUITree) Run() error {
 	reader := bufio.NewReader(t.in)
+	var tty *os.File
+	var restoreTerminal func()
+
+	// A *os.File is the real process stdin. Tests and callers that inject a
+	// reader continue through the model-only path. In production, payload stdin
+	// may be a pipe, so keys come exclusively from the controlling terminal.
+	if _, injected := t.in.(*os.File); injected {
+		ttyName := "/dev/tty"
+		if runtime.GOOS == "windows" {
+			ttyName = "CONIN$"
+		}
+		var err error
+		tty, err = os.OpenFile(ttyName, os.O_RDWR, 0)
+		if err != nil {
+			return fmt.Errorf("lens explore requires an interactive TTY: %w", err)
+		}
+		fd := int(tty.Fd())
+		if !term.IsTerminal(fd) {
+			tty.Close()
+			return fmt.Errorf("lens explore requires an interactive TTY")
+		}
+		oldState, err := term.MakeRaw(fd)
+		if err != nil {
+			tty.Close()
+			return fmt.Errorf("putting terminal into raw mode: %w", err)
+		}
+		restoreTerminal = func() {
+			if err := term.Restore(fd, oldState); err != nil {
+				_, _ = fmt.Fprint(t.out, "\x1b[?1049l\x1b[0m")
+				return
+			}
+			_, _ = fmt.Fprint(t.out, "\x1b[?1049l\x1b[0m")
+		}
+		defer func() {
+			restoreTerminal()
+			_ = tty.Close()
+		}()
+		if _, err := fmt.Fprint(t.out, "\x1b[?1049h"); err != nil {
+			return fmt.Errorf("entering alternate screen: %w", err)
+		}
+		reader = bufio.NewReader(tty)
+
+		if width, height, err := term.GetSize(fd); err == nil {
+			t.HandleResize(width, height)
+		}
+		stopResize := make(chan struct{})
+		go func() {
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					if width, height, err := term.GetSize(fd); err == nil {
+						t.HandleResize(width, height)
+					}
+				case <-stopResize:
+					return
+				}
+			}
+		}()
+		defer close(stopResize)
+	}
 
 	for !t.quit {
 		screen := t.Render()
@@ -758,7 +1186,7 @@ func (t *TUITree) Run() error {
 
 		key, err := readKey(reader)
 		if err != nil {
-			if errorsIsEOF(err) {
+			if errors.Is(err, io.EOF) {
 				break
 			}
 			return fmt.Errorf("reading input key: %w", err)
@@ -784,6 +1212,8 @@ func readKey(r *bufio.Reader) (string, error) {
 		return "space", nil
 	case '\t':
 		return "tab", nil
+	case 8, 127: // Ctrl+H and DEL: backspace in the search bar
+		return "backspace", nil
 	case 3: // Ctrl+C
 		return "ctrl+c", nil
 	case 27: // Escape or ANSI escape sequence
@@ -812,14 +1242,28 @@ func readKey(r *bufio.Reader) (string, error) {
 				return "home", nil
 			case 'F':
 				return "end", nil
+			case '1', '4', '7', '8':
+				rest, err := r.ReadByte()
+				if err == nil && rest == '~' {
+					if code == '1' || code == '7' {
+						return "home", nil
+					}
+					return "end", nil
+				}
+			case '5', '6':
+				rest, err := r.ReadByte()
+				if err == nil && rest == '~' {
+					if code == '5' {
+						return "pageup", nil
+					}
+					return "pagedown", nil
+				}
+			case 'Z':
+				return "shift+tab", nil
 			}
 		}
 		return "esc", nil
 	default:
 		return string(b), nil
 	}
-}
-
-func errorsIsEOF(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "EOF"))
 }

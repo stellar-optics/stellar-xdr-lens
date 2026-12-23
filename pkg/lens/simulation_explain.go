@@ -1,8 +1,12 @@
 package lens
 
 import (
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+
+	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
 // SimulationKind names the root-cause category of a simulateTransaction
@@ -51,8 +55,120 @@ type SimulationResponse struct {
 	MemoryBytesUsed uint64 `json:"memoryBytesUsed,omitempty"`
 	// MemoryBytesLimit is the declared memory budget, when known.
 	MemoryBytesLimit uint64 `json:"memoryBytesLimit,omitempty"`
-	// MinResourceFee is the minimum refundable fee simulation recommends, in stroops.
+	// MinResourceFee is the minimum refundable fee simulation recommends, in
+	// stroops. The RPC sends it as a JSON string; UnmarshalJSON accepts both
+	// string and numeric forms.
 	MinResourceFee int64 `json:"minResourceFee,omitempty"`
+	// TransactionData is the base64 SorobanTransactionData the RPC recommends
+	// for the transaction (the real simulateTransaction field name).
+	TransactionData string `json:"transactionData,omitempty"`
+	// RestorePreamble is set when a restore-footprint operation must run first.
+	RestorePreamble *SimulationRestorePreamble `json:"restorePreamble,omitempty"`
+	// LatestLedger is the ledger the RPC simulated against.
+	LatestLedger uint32 `json:"latestLedger,omitempty"`
+}
+
+// SimulationRestorePreamble is the restore-footprint preamble returned by
+// simulateTransaction when archived entries must be restored before execution.
+type SimulationRestorePreamble struct {
+	TransactionData string `json:"transactionData,omitempty"`
+	MinResourceFee  int64  `json:"minResourceFee,omitempty"`
+}
+
+// UnmarshalJSON accepts minResourceFee as either a JSON string or a number.
+func (r *SimulationRestorePreamble) UnmarshalJSON(data []byte) error {
+	var aux struct {
+		TransactionData string          `json:"transactionData"`
+		MinResourceFee  json.RawMessage `json:"minResourceFee"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	r.TransactionData = aux.TransactionData
+	r.MinResourceFee = parseFlexibleInt64(aux.MinResourceFee)
+	return nil
+}
+
+// UnmarshalJSON accepts the real simulateTransaction response schema,
+// including string-encoded minResourceFee and legacy cost counters, while
+// keeping the lens-specific structured fields usable.
+func (r *SimulationResponse) UnmarshalJSON(data []byte) error {
+	var aux struct {
+		Error                string                     `json:"error"`
+		MissingKeys          []string                   `json:"missingKeys"`
+		CPUInstructionsUsed  uint64                     `json:"cpuInstructionsUsed"`
+		CPUInstructionsLimit uint64                     `json:"cpuInstructionsLimit"`
+		MemoryBytesUsed      uint64                     `json:"memoryBytesUsed"`
+		MemoryBytesLimit     uint64                     `json:"memoryBytesLimit"`
+		MinResourceFee       json.RawMessage            `json:"minResourceFee"`
+		TransactionData      string                     `json:"transactionData"`
+		RestorePreamble      *SimulationRestorePreamble `json:"restorePreamble"`
+		LatestLedger         uint32                     `json:"latestLedger"`
+		Cost                 *struct {
+			CPUInsns json.RawMessage `json:"cpuInsns"`
+			MemBytes json.RawMessage `json:"memBytes"`
+		} `json:"cost"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	r.Error = aux.Error
+	r.MissingKeys = aux.MissingKeys
+	r.CPUInstructionsUsed = aux.CPUInstructionsUsed
+	r.CPUInstructionsLimit = aux.CPUInstructionsLimit
+	r.MemoryBytesUsed = aux.MemoryBytesUsed
+	r.MemoryBytesLimit = aux.MemoryBytesLimit
+	r.MinResourceFee = parseFlexibleInt64(aux.MinResourceFee)
+	r.TransactionData = aux.TransactionData
+	r.RestorePreamble = aux.RestorePreamble
+	r.LatestLedger = aux.LatestLedger
+	if aux.Cost != nil {
+		if r.CPUInstructionsUsed == 0 {
+			r.CPUInstructionsUsed = parseFlexibleUint64(aux.Cost.CPUInsns)
+		}
+		if r.MemoryBytesUsed == 0 {
+			r.MemoryBytesUsed = parseFlexibleUint64(aux.Cost.MemBytes)
+		}
+	}
+	return nil
+}
+
+func parseFlexibleInt64(raw json.RawMessage) int64 {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return 0
+		}
+		return v
+	}
+	var v int64
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return 0
+	}
+	return v
+}
+
+func parseFlexibleUint64(raw json.RawMessage) uint64 {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		v, err := strconv.ParseUint(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return 0
+		}
+		return v
+	}
+	var v uint64
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return 0
+	}
+	return v
 }
 
 // SimulationDiagnosis explains a simulateTransaction failure in plain English.
@@ -69,6 +185,123 @@ type SimulationDiagnosis struct {
 	MissingKeys []string `json:"missingKeys,omitempty"`
 	// Detail carries the raw error text for log correlation.
 	Detail string `json:"detail,omitempty"`
+}
+
+// SimulationResourceUsage summarises the resource costs reported by a
+// simulation response. Counters come from transactionData when it decodes.
+type SimulationResourceUsage struct {
+	CPUInstructions int64 `json:"cpuInstructions"`
+	MemoryBytes     int64 `json:"memoryBytes"`
+	DiskReadBytes   int64 `json:"diskReadBytes"`
+	WriteBytes      int64 `json:"writeBytes"`
+}
+
+// SimulationRestoreSummary describes the restore preamble when present.
+type SimulationRestoreSummary struct {
+	Required        bool   `json:"required"`
+	MinResourceFee  int64  `json:"minResourceFee,omitempty"`
+	TransactionData string `json:"transactionData,omitempty"`
+}
+
+// SimulationExplanation is the offline explanation of a simulateTransaction
+// JSON response: outcome, refundable fee, resource usage and restore preamble.
+type SimulationExplanation struct {
+	Success         bool                      `json:"success"`
+	Kind            SimulationKind            `json:"kind"`
+	Summary         string                    `json:"summary"`
+	Hint            string                    `json:"hint,omitempty"`
+	Detail          string                    `json:"detail,omitempty"`
+	RefundableFee   int64                     `json:"refundableFee,omitempty"`
+	Resources       SimulationResourceUsage   `json:"resources"`
+	RestorePreamble *SimulationRestoreSummary `json:"restorePreamble,omitempty"`
+}
+
+// SummarizeSimulationResponse explains a parsed simulateTransaction response.
+func SummarizeSimulationResponse(resp *SimulationResponse) (*SimulationExplanation, error) {
+	diag, err := DiagnoseSimulationResponse(resp)
+	if err != nil {
+		return nil, err
+	}
+	exp := &SimulationExplanation{
+		Success:       diag.Success,
+		Kind:          diag.Kind,
+		Summary:       diag.Summary,
+		Hint:          diag.Hint,
+		Detail:        diag.Detail,
+		RefundableFee: resp.MinResourceFee,
+		Resources: SimulationResourceUsage{
+			CPUInstructions: int64(resp.CPUInstructionsUsed),
+			MemoryBytes:     int64(resp.MemoryBytesUsed),
+		},
+	}
+	if data, ok := decodeSimulationTransactionData(resp.TransactionData); ok {
+		if exp.RefundableFee == 0 {
+			exp.RefundableFee = int64(data.ResourceFee)
+		}
+		exp.Resources.CPUInstructions = int64(data.Resources.Instructions)
+		exp.Resources.DiskReadBytes = int64(data.Resources.DiskReadBytes)
+		exp.Resources.WriteBytes = int64(data.Resources.WriteBytes)
+	}
+	if resp.RestorePreamble != nil {
+		restore := &SimulationRestoreSummary{
+			Required:        true,
+			MinResourceFee:  resp.RestorePreamble.MinResourceFee,
+			TransactionData: resp.RestorePreamble.TransactionData,
+		}
+		if data, ok := decodeSimulationTransactionData(resp.RestorePreamble.TransactionData); ok && restore.MinResourceFee == 0 {
+			restore.MinResourceFee = int64(data.ResourceFee)
+		}
+		exp.RestorePreamble = restore
+	}
+	return exp, nil
+}
+
+// ExplainSimulationResponse is an alias for SummarizeSimulationResponse.
+func ExplainSimulationResponse(resp *SimulationResponse) (*SimulationExplanation, error) {
+	return SummarizeSimulationResponse(resp)
+}
+
+func decodeSimulationTransactionData(payload string) (xdr.SorobanTransactionData, bool) {
+	var data xdr.SorobanTransactionData
+	if strings.TrimSpace(payload) == "" {
+		return data, false
+	}
+	if err := xdr.SafeUnmarshalBase64(strings.TrimSpace(payload), &data); err != nil {
+		return xdr.SorobanTransactionData{}, false
+	}
+	return data, true
+}
+
+// String renders the explanation as a stable human-readable block.
+func (e *SimulationExplanation) String() string {
+	if e == nil {
+		return ""
+	}
+	var b strings.Builder
+	status := "succeeded"
+	if !e.Success {
+		status = "failed"
+	}
+	fmt.Fprintf(&b, "Simulation: %s (%s)\n", status, e.Kind)
+	fmt.Fprintf(&b, "Summary: %s\n", e.Summary)
+	if e.Hint != "" {
+		fmt.Fprintf(&b, "Hint: %s\n", e.Hint)
+	}
+	if e.Detail != "" {
+		fmt.Fprintf(&b, "Detail: %s\n", e.Detail)
+	}
+	fmt.Fprintf(&b, "Refundable fee: %d stroops\n", e.RefundableFee)
+	fmt.Fprintf(&b, "Resource usage:\n")
+	fmt.Fprintf(&b, "  CPU instructions: %d\n", e.Resources.CPUInstructions)
+	fmt.Fprintf(&b, "  Memory bytes: %d\n", e.Resources.MemoryBytes)
+	fmt.Fprintf(&b, "  Disk read bytes: %d\n", e.Resources.DiskReadBytes)
+	fmt.Fprintf(&b, "  Write bytes: %d\n", e.Resources.WriteBytes)
+	if e.RestorePreamble != nil && e.RestorePreamble.Required {
+		fmt.Fprintf(&b, "Restore preamble: required (min resource fee %d stroops)\n", e.RestorePreamble.MinResourceFee)
+	} else {
+		fmt.Fprintf(&b, "Restore preamble: not required\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // DiagnoseSimulationError analyses a simulateTransaction error string and

@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
 	"reflect"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -175,6 +177,13 @@ func EncodeJSONValue(typeName string, value any) (encoded string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			encoded = ""
+			// A malformed document can drive an XDR accessor to panic; that is an
+			// expected failure and is reported as ErrInvalidArgument. An unexpected
+			// panic (nil pointer dereference, assertion failure, ...) indicates a
+			// real bug in the encoder, so the panic value and stack trace are
+			// logged before the error is built, preventing the bug from being
+			// masked behind a generic "encoder panicked" message without a trace.
+			logEncoderPanic(t.name, r)
 			err = fmt.Errorf("%w: encoder panicked on %s input: %v", ErrInvalidArgument, t.name, r)
 		}
 	}()
@@ -192,6 +201,17 @@ func EncodeJSONValue(typeName string, value any) (encoded string, err error) {
 		return "", fmt.Errorf("%w: xdr encode %s: %w", ErrInvalidXDR, t.name, err)
 	}
 	return encoded, nil
+}
+
+// logEncoderPanic prints the panic value and a stack trace to stderr. The
+// encoder's recover converts every panic into ErrInvalidArgument so a malformed
+// document never crashes the process, but an unexpected panic (a real bug) is
+// still observable here instead of being silently masked. Expected panics, such
+// as those raised by XDR accessor methods on zero or malformed values, take the
+// same path and produce a normal invalid-argument error.
+func logEncoderPanic(typeName string, r any) {
+	_, _ = fmt.Fprintln(os.Stderr, "lens: encoder panicked on", typeName, "input:", r)
+	_, _ = fmt.Print(string(debug.Stack()))
 }
 
 // registryType resolves a type name case-insensitively.
@@ -677,8 +697,21 @@ func encodeSpecialJSON(rv reflect.Value, input any, path string) (bool, error) {
 		return true, nil
 
 	case reflect.TypeOf(xdr.ClaimPredicate{}):
-		return true, fmt.Errorf("%w: %s: claim predicates render as an expression and cannot be encoded from JSON; encode the decoded value instead",
-			ErrUnsupportedType, displayPath(path))
+		if _, isObject := input.(map[string]any); isObject {
+			return false, nil
+		}
+		expr, ok := input.(string)
+		if !ok {
+			return true, fmt.Errorf("%w: %s: expected a claim predicate expression string, got %T",
+				ErrInvalidArgument, displayPath(path), input)
+		}
+		value, err := ParseClaimPredicate(expr)
+		if err != nil {
+			return true, fmt.Errorf("%w: %s: ClaimPredicate enrichment produces a human-readable expression that cannot be mechanically reversed (%w); use the JSON transaction builder with an explicit predicate structure or expression syntax, or encode using the raw XDR field values",
+				ErrUnsupportedType, displayPath(path), err)
+		}
+		rv.Set(reflect.ValueOf(value))
+		return true, nil
 	}
 	return false, nil
 }
@@ -795,19 +828,40 @@ func parseNodeIDInput(input any) (xdr.NodeId, error) {
 	return xdr.NodeId(publicKey), nil
 }
 
-// parseDataValueInput recovers an account data payload. The decoder renders
-// printable values as text and everything else as hex; a value that is valid
-// hex is treated as hex (the binary case), and anything else as text.
+// dataValueHexPrefix and dataValueBase64Prefix make the intended encoding of
+// a manage_data value explicit, so a readable string that also happens to be
+// valid hex ("abcdef01") is not silently encoded as bytes.
+const (
+	dataValueHexPrefix    = "0x"
+	dataValueBase64Prefix = "base64:"
+)
+
+// parseDataValueInput recovers an account data payload.
+//
+// An unprefixed string is UTF-8 text and is encoded byte for byte. Binary
+// values must opt in with an explicit prefix: "0x" for hex or "base64:" for
+// standard base64. A JSON array of byte values is also accepted. This keeps a
+// value such as "deadbeef" as the 8-byte text it looks like; use "0xdeadbeef"
+// for the 4 bytes it spells in hex.
 func parseDataValueInput(input any) (xdr.DataValue, error) {
 	switch value := input.(type) {
 	case string:
 		if value == "" {
 			return xdr.DataValue{}, nil
 		}
-		if len(value)%2 == 0 {
-			if decoded, err := hex.DecodeString(value); err == nil {
-				return xdr.DataValue(decoded), nil
+		if strings.HasPrefix(value, dataValueHexPrefix) || strings.HasPrefix(value, "0X") {
+			decoded, err := hex.DecodeString(value[2:])
+			if err != nil {
+				return nil, fmt.Errorf("hex value %q: %w", value, err)
 			}
+			return xdr.DataValue(decoded), nil
+		}
+		if strings.HasPrefix(value, dataValueBase64Prefix) {
+			decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value[len(dataValueBase64Prefix):]))
+			if err != nil {
+				return nil, fmt.Errorf("base64 value: %w", err)
+			}
+			return xdr.DataValue(decoded), nil
 		}
 		return xdr.DataValue(value), nil
 	case []any:
@@ -817,7 +871,7 @@ func parseDataValueInput(input any) (xdr.DataValue, error) {
 		}
 		return xdr.DataValue(bytesValue), nil
 	default:
-		return nil, fmt.Errorf("expected text or hex, got %T", input)
+		return nil, fmt.Errorf("expected text, 0x-prefixed hex or base64: prefixed bytes, got %T", input)
 	}
 }
 
@@ -984,8 +1038,11 @@ func encodeEnum(rv reflect.Value, input any, path string) error {
 	}
 	value, found := enumValueForName(rv.Type(), name)
 	if !found {
-		return fmt.Errorf("%w: %s: %q is not a valid %s value",
-			ErrInvalidArgument, displayPath(path), name, rv.Type().Name())
+		// Say what was searched and how to bypass the search. Without this, a
+		// future or custom enum whose constant is outside the probed window
+		// looked like an invalid name with no way forward.
+		return fmt.Errorf("%w: %s: %q is not a %s constant in the probed range [%d, %d]; pass the numeric value instead if the constant is outside that range",
+			ErrInvalidArgument, displayPath(path), name, rv.Type().Name(), enumWideProbeMin, enumWideProbeMax)
 	}
 	rv.SetInt(value)
 	return nil
@@ -998,51 +1055,83 @@ type enumEntry struct {
 	value int64
 }
 
-var (
-	enumEntriesCache sync.Map // map[reflect.Type][]enumEntry
-	enumNamesCache   sync.Map // map[reflect.Type]map[string]int64
+const (
+	// enumProbeMin and enumProbeMax bound the fast enumeration of an enum's
+	// constants. Current protocol enums occupy [-18, 2000], so this window
+	// leaves room for newer protocols without making the common path costly.
+	enumProbeMin = int64(-64)
+	enumProbeMax = int64(4096)
+
+	// enumWideProbeMin and enumWideProbeMax bound the on-demand search used
+	// when a name is not found in the fast window. It runs once per type and
+	// only for a name that would otherwise fail, so an enum with a large
+	// discriminant still resolves by name. Constants beyond this window must
+	// be supplied as their numeric value.
+	enumWideProbeMin = int64(-1 << 20)
+	enumWideProbeMax = int64(1 << 20)
 )
 
-// enumEntriesFor enumerates the constants of a generated enum type by probing
-// valid values. Generated XDR enums carry a String method and a ValidEnum
-// method; protocol enums are small and contiguous enough that probing a
-// bounded range is both cheap and deterministic. The result is cached.
+var (
+	enumEntriesCache   sync.Map // map[reflect.Type][]enumEntry
+	enumNamesCache     sync.Map // map[reflect.Type]map[string]int64
+	enumWideNamesCache sync.Map // map[reflect.Type]map[string]int64
+)
+
+// enumNamesBetween enumerates the generated constants of type t whose
+// discriminant lies in [lo, hi]. Generated enums carry ValidEnum and String
+// methods, which is the only introspection Go exposes for constants, so a
+// range has to be probed. The reflect.Value and call arguments are reused to
+// keep a wide probe cheap.
+func enumNamesBetween(t reflect.Type, lo, hi int64) []enumEntry {
+	if hi < lo {
+		return nil
+	}
+	if lo < math.MinInt32 {
+		lo = math.MinInt32
+	}
+	if hi > math.MaxInt32 {
+		hi = math.MaxInt32
+	}
+	if !t.Implements(stringerType) {
+		return nil
+	}
+	rv := reflect.New(t).Elem()
+	validEnum, hasValidEnum := t.MethodByName("ValidEnum")
+	args := []reflect.Value{rv, reflect.ValueOf(int32(0))}
+	entries := make([]enumEntry, 0, 32)
+	for value := lo; value <= hi; value++ {
+		rv.SetInt(value)
+		if hasValidEnum {
+			args[1] = reflect.ValueOf(int32(value))
+			results := validEnum.Func.Call(args)
+			if len(results) != 1 || !results[0].Bool() {
+				continue
+			}
+		}
+		stringer, ok := rv.Interface().(fmt.Stringer)
+		if !ok {
+			continue
+		}
+		name := safeString(stringer)
+		if name == "" {
+			continue
+		}
+		entries = append(entries, enumEntry{name: name, label: normalizeEnumLabel(name), value: value})
+	}
+	return entries
+}
+
+var stringerType = reflect.TypeOf((*fmt.Stringer)(nil)).Elem()
+
+// enumEntriesFor enumerates the constants of a generated enum type in the
+// fast probe window. The result is cached.
 func enumEntriesFor(t reflect.Type) []enumEntry {
 	if cached, ok := enumEntriesCache.Load(t); ok {
 		if entries, ok := cached.([]enumEntry); ok {
 			return entries
 		}
 	}
-	entries := make([]enumEntry, 0, 32)
-	validEnum, hasValid := t.MethodByName("ValidEnum")
-	appendValue := func(value int64) {
-		if value < math.MinInt32 || value > math.MaxInt32 {
-			return
-		}
-		rv := reflect.New(t).Elem()
-		rv.SetInt(value)
-		if hasValid {
-			results := validEnum.Func.Call([]reflect.Value{rv, reflect.ValueOf(int32(value))})
-			if len(results) != 1 || !results[0].Bool() {
-				return
-			}
-		}
-		stringer, ok := rv.Interface().(fmt.Stringer)
-		if !ok {
-			return
-		}
-		name := safeString(stringer)
-		if name == "" {
-			return
-		}
-		entries = append(entries, enumEntry{name: name, label: normalizeEnumLabel(name), value: value})
-	}
-	// Current protocol enums occupy [-18, 2000]. Probe a margin around that
-	// range first, then widen once so a newer protocol with larger values
-	// still resolves without making the common path expensive.
-	for value := int64(-64); value <= 4096; value++ {
-		appendValue(value)
-	}
+	entries := enumNamesBetween(t, enumProbeMin, enumProbeMax)
 	names := make(map[string]int64, len(entries))
 	for _, entry := range entries {
 		names[entry.name] = entry.value
@@ -1050,6 +1139,26 @@ func enumEntriesFor(t reflect.Type) []enumEntry {
 	enumNamesCache.Store(t, names)
 	enumEntriesCache.Store(t, entries)
 	return entries
+}
+
+// enumValueByNameScan resolves a constant name over the wide probe window. It
+// runs once per type, and only when the fast window did not resolve the name,
+// so a miss costs one scan and a hit costs nothing on later calls.
+func enumValueByNameScan(t reflect.Type, name string) (int64, bool) {
+	if cached, ok := enumWideNamesCache.Load(t); ok {
+		if names, ok := cached.(map[string]int64); ok {
+			value, found := names[name]
+			return value, found
+		}
+	}
+	entries := enumNamesBetween(t, enumWideProbeMin, enumWideProbeMax)
+	names := make(map[string]int64, len(entries))
+	for _, entry := range entries {
+		names[entry.name] = entry.value
+	}
+	enumWideNamesCache.Store(t, names)
+	value, found := names[name]
+	return value, found
 }
 
 // enumValueForName resolves a constant name or a human label. Labels are
@@ -1091,7 +1200,9 @@ func enumValueForName(t reflect.Type, name string) (int64, bool) {
 			return entry.value, true
 		}
 	}
-	return 0, false
+	// The fast window did not resolve the name. Search the wider window before
+	// giving up so an enum with a large discriminant still encodes by name.
+	return enumValueByNameScan(t, name)
 }
 
 var enumLabelCache sync.Map // map[reflect.Type]map[string]int64

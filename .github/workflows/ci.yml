@@ -102,6 +102,23 @@ jobs:
           path: coverage.out
           if-no-files-found: error
 
+  fuzz:
+    name: Fuzz smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: FuzzStreamParser
+        run: go test ./pkg/lens -run '^$' -fuzz '^FuzzStreamParser$' -fuzztime 10s
+
+      - name: FuzzHexInput
+        run: go test ./pkg/lens -run '^$' -fuzz '^FuzzHexInput$' -fuzztime 10s
+
   cli:
     name: CLI smoke test
     runs-on: ubuntu-latest
@@ -156,5 +173,43 @@ jobs:
           ./lens asset --file testdata/asset_usdc.txt \
             | grep -q "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"
 
+      - name: hash prints a transaction hash
+        run: ./lens hash --network testnet --file testdata/tx_success.env.txt | grep -Eq '^[0-9a-f]{64}$'
+
+      - name: inspect --json emits valid NDJSON
+        run: ./lens inspect --json --file testdata/ledger_close_meta_batch.txt | jq -e '.type'
+
+      - name: no placeholder API files
+        run: |
+          if grep -rnE 'ScoreRate|StatusTag' --include='*.go' .; then
+            echo "::error::placeholder Evaluate*/ScoreRate code is not allowed"
+            exit 1
+          fi
+
+      - name: lint --json is valid JSON
+        run: |
+          ./lens lint --json --file testdata/tx_lint_issues.env.txt > lint.json || test $? -eq 2
+          jq -e 'type == "array" and length > 0 and (.[0] | has("rule") and has("severity") and has("path") and has("message") and has("hint"))' lint.json
+
+      - name: lint --format sarif is valid SARIF
+        run: |
+          ./lens lint --format sarif --file testdata/tx_lint_issues.env.txt > lint.sarif || test $? -eq 2
+          jq -e '
+            .version == "2.1.0" and
+            .runs[0].tool.driver.name == "lens" and
+            (.runs[0].tool.driver.rules | length > 0) and
+            (.runs[0].results | length > 0) and
+            (.runs[0].results[0] | has("ruleId") and has("level") and has("message") and (.locations | length > 0))
+          ' lint.sarif
+
       - name: types --json is a machine-readable index
         run: ./lens types --json | jq -e '.[] | select(.name == "Hello" and .category == "overlay")'
+
+      - name: version --json reports build information
+        run: |
+          ./lens version --json | jq -e '
+            (.version | length > 0) and
+            (.commit | length > 0) and
+            (.date | length > 0) and
+            (.go_version | startswith("go"))
+          '

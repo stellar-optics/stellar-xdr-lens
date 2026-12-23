@@ -14,8 +14,11 @@ This guide provides an end-to-end walkthrough of every command, practical Unix p
   - [`lens diff`](#lens-diff)
   - [`lens meta-diff`](#lens-meta-diff)
   - [`lens explain`](#lens-explain)
+  - [`lens inspect`](#lens-inspect)
+  - [`lens hash`](#lens-hash)
   - [`lens explore` (TUI)](#lens-explore-tui)
   - [`lens types`](#lens-types)
+  - [`lens lint`](#lens-lint)
   - [Secondary Subcommands](#secondary-subcommands)
     - [`lens encode`](#lens-encode)
     - [`lens asset`](#lens-asset)
@@ -55,7 +58,7 @@ $ lens decode [base64-payload] [flags]
 | `--json` | | Emit stable, machine-readable JSON representation. |
 | `--compact` | | Emit single-line compact JSON (with `--json`). |
 | `--yaml` | | Emit formatted YAML. |
-| `--format` | | Format name: `tree`, `json`, `summary`, `txrep`, `csv`, `html`, `mermaid`, `junit`. |
+| `--format` | | Format name: `tree`, `json`, `summary`, `txrep`, `csv`, `html`, `mermaid`, `junit`, `latex`, `dot`. |
 | `--type` | `-t` | Explicit XDR type (skips type guessing). See `lens types`. |
 | `--depth` | | Limit tree recursion depth (0 = unlimited). |
 | `--show-types` | | Annotate each node with its concrete XDR type. |
@@ -70,6 +73,7 @@ $ lens decode [base64-payload] [flags]
 | `--account` | | Filter tree nodes involving an account strkey (`G...`). |
 | `--op-type` | | Filter operations by type (e.g. `payment`, `invoke_host_function`). |
 | `--canonical` | | Enforce strict canonical XDR encoding standards. |
+| `--validate-only` | | Check syntax only: skip tree building, enrichment, and formatting. |
 
 #### Walkthrough Examples
 
@@ -103,6 +107,18 @@ $ lens decode --txrep --file tx.xdr
 $ lens decode --spec ./target/contract.wasm "$INVOKE_HOST_FUNCTION_XDR"
 ```
 
+**6. Validating Ingestion Payloads Without Building a Tree:**
+```console
+$ lens decode --validate-only "$XDR"
+valid XDR: TransactionEnvelope (1548 bytes)
+
+# Silent gate for shell pipelines and CI: no stdout, exit code only.
+$ lens decode --validate-only -q "$XDR" || exit 1
+```
+`--validate-only` skips the `Node` tree, enrichers, and formatters. Malformed
+input reports the failing stage and byte offset, for example
+`invalid XDR (TransactionEnvelope) at byte offset 40 of 40: truncated payload`.
+
 ---
 
 ### `lens diff`
@@ -123,7 +139,7 @@ Operands can be base64 strings, file paths, or `-` for `stdin`.
 | `--unified` | Unified diff format (like `diff -u`). |
 | `--side-by-side`| Two-column terminal diff. |
 | `--stats` | Numeric breakdown of changes (additions, deletions, modifications). |
-| `--summary` | Compact single-line summary of differences. |
+| `--summary` | Table of change counts by top-level field path (same as `--format summary`). |
 | `--mask-paths`, `--mask-path` | Exclude paths from diff comparison entirely (prevents false positive exits). |
 | `--exclude-paths`, `--ignore-path` | Suppress changes from output display. |
 | `--diff-threshold` | Numerical tolerance: suppress numeric differences below delta. |
@@ -185,6 +201,32 @@ $ lens meta-diff --json meta.xdr | jq '.changes[] | select(.asset == "native")'
 
 ---
 
+### `lens inspect`
+
+Print one line of metrics per record of a payload or stream (newline-separated base64 or framed binary): index, type, bytes, transaction, operation and failed counts, fee charged and Soroban instructions.
+
+```bash
+$ lens inspect --file testdata/ledger_close_meta_batch.txt
+$ lens inspect --json --total --file records.xdr | jq .
+```
+
+`--type` forces the record type, `--json` emits NDJSON, and `--total` appends an aggregate line (its `index` is the record count).
+
+---
+
+### `lens hash`
+
+Compute a transaction hash or ledger header hash offline.
+
+```bash
+$ lens hash --file testdata/tx_success.env.txt --network testnet
+$ lens hash --file testdata/ledger_header_history.txt --json
+```
+
+Transactions require `--network` (`mainnet`, `testnet`, `futurenet` or a passphrase). For fee bumps `--json` also reports `innerHash`.
+
+---
+
 ### `lens explain`
 
 Explains transactions, result codes, and execution failures in plain, actionable English.
@@ -205,6 +247,7 @@ $ lens explain <envelope> [flags]
 | `--reference-time` | Reference timestamp (RFC 3339 or Unix seconds) for expiration verification. |
 | `--fail-on-error` | Exit with code 2 if the transaction failed. |
 | `--markdown` | Emit GitHub-flavored Markdown tables. |
+| `--format sarif` | Emit SARIF 2.1.0 for GitHub Code Scanning or GitLab Security. |
 | `--json` | Emit diagnostic report as structured JSON. |
 | `--verbose`, `-v` | Include protocol constants alongside explanations. |
 | `--network` | Stellar Expert network for clickable address links: `public` (default) or `testnet`; empty disables links. |
@@ -249,7 +292,16 @@ $ lens tui <base64-or-path>
 | `Enter` / `Space` | Toggle expansion of selected node. |
 | `e` | Expand all nodes. |
 | `c` | Collapse all nodes. |
+| `1`–`9` | Switch to a numbered bundle view. |
+| `Tab` / `Shift-Tab` | Cycle forward / backward through bundle views. |
+| `?` | Toggle the keybinding help modal. |
 | `q` / `Ctrl+C` | Quit viewer. |
+
+When a payload bundles an envelope, result, and metadata (for example a
+`TransactionResultPair`), the viewer opens numbered tabs
+(`[ 1: Envelope ] [ 2: Result ] [ 3: Meta ]`). Each tab keeps its own scroll
+position, cursor, and expansion state, so switching views does not lose place.
+Payloads that are a single structure keep the plain tree layout with no tab bar.
 
 ---
 
@@ -275,6 +327,27 @@ ScVal                         Soroban          4
 
 ---
 
+### `lens lint`
+
+Runs offline transaction-envelope checks for invalid fees, signatures, bounds,
+operation ordering, and Soroban footprint mistakes.
+
+The footprint rules are:
+
+- `footprint-key-conflict` (ERROR): a canonical ledger key appears in both read-only and read-write sets.
+- `footprint-duplicate-key` (WARN): a canonical ledger key is repeated within one set.
+- `footprint-contract-instance-missing` (WARN): an `invoke_contract` target is missing its contract-instance key.
+
+```console
+$ lens lint "$ENVELOPE"
+$ cat tx.env | lens lint -
+$ lens lint --quiet "$ENVELOPE"
+```
+
+Exit code `0` means no findings, while `2` means findings were reported.
+
+---
+
 ### Secondary Subcommands
 
 #### `lens encode`
@@ -286,6 +359,20 @@ $ echo '{"type":"i32","value":42}' | lens encode --scval
 # Encode TransactionEnvelope with schema validation
 $ lens encode --tx --strict -f tx.json
 ```
+
+#### `lens convert`
+Converts payloads between base64, hex, and raw binary without unmarshalling the
+XDR, so it accepts arbitrary bytes as well as valid XDR.
+```console
+$ lens convert "$XDR"                     # base64 -> hex (default)
+$ lens convert --from hex --to base64 "$HEX"
+$ lens convert --hex "$XDR"                # shortcut for --to hex
+$ lens convert --base64 "$HEX"             # shortcut for --to base64
+$ cat payload.bin | lens convert --from raw --hex
+```
+Input comes from the arguments, `--file`, or stdin. Whitespace and a `0x`
+prefix in hex input are tolerated. Malformed base64 or hex is reported with its
+line, column, and byte offset, and exits with the invalid-XDR status code (3).
 
 #### `lens asset`
 Derives Soroban SAC (Stellar Asset Contract) contract IDs from classic asset identifiers across networks.
@@ -308,9 +395,23 @@ $ source <(lens completion zsh)
 ```
 
 #### `lens version`
-Displays semantic version and Git build metadata.
+Displays the version, commit, build date, and Go version. Values not stamped at
+build time are read from the module build info, with `unknown` as the fallback.
 ```console
 $ lens version
+lens v0.2.0
+commit: 1a2b3c4d5e6f
+built: 2026-12-22T10:00:00Z
+go: go1.25.0
+
+# Machine-readable output for scripts and CI
+$ lens version --json
+{
+  "version": "v0.2.0",
+  "commit": "1a2b3c4d5e6f",
+  "date": "2026-12-22T10:00:00Z",
+  "go_version": "go1.25.0"
+}
 ```
 
 ---

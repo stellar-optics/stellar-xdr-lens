@@ -95,6 +95,20 @@ func (f *SummaryFormatter) Format(w io.Writer, s *lens.Summary) error {
 		f.field(&b, "Precondition", pc)
 	}
 
+	// Protocol 23 automatic restoration of archived footprint entries.
+	if len(s.AutoRestoredEntries) > 0 {
+		fmt.Fprintf(&b, "\n%sAutomatic restorations (%d)%s\n", p.Key, len(s.AutoRestoredEntries), p.Reset)
+		for _, entry := range s.AutoRestoredEntries {
+			fmt.Fprintf(&b, "  %s[%d]%s %s\n", p.Dim, entry.FootprintIndex, p.Reset, entry.Key)
+			if entry.Path != "" {
+				fmt.Fprintf(&b, "      %spath: %s%s\n", p.Dim, entry.Path, p.Reset)
+			}
+		}
+		if s.AutoRestoreCostNote != "" {
+			f.field(&b, "Restore cost", s.AutoRestoreCostNote)
+		}
+	}
+
 	// Operations.
 	if len(s.Operations) > 0 {
 		fmt.Fprintf(&b, "\n%sOperations (%d)%s\n", p.Key, len(s.Operations), p.Reset)
@@ -150,6 +164,9 @@ func (f *SummaryFormatter) operation(b *strings.Builder, op lens.OpSummary) {
 	for _, warn := range op.Warnings {
 		fmt.Fprintf(b, "      %s%s%s\n", p.Note, warn, p.Reset)
 	}
+	if op.Deprecation != "" {
+		fmt.Fprintf(b, "      %s%s%s\n", p.Note, op.Deprecation, p.Reset)
+	}
 	if op.Result != nil && !op.Result.Success {
 		fmt.Fprintf(b, "      %s%s%s: %s\n", p.Remove, op.Result.Code, p.Reset, op.Result.Summary)
 		if op.Result.Context != "" {
@@ -172,6 +189,25 @@ func (f *SummaryFormatter) outcome(b *strings.Builder, o *lens.Outcome) {
 	if o.InnerReason != nil {
 		fmt.Fprintf(b, "  %sinner transaction:%s\n", p.Dim, p.Reset)
 		f.reason(b, "  ", *o.InnerReason)
+	}
+	f.diagnostics(b, o.Diagnostics)
+}
+
+// diagnostics lists the diagnostic event trace, marking the events emitted
+// inside the failed call so the error trace stands out from the calls that
+// completed.
+func (f *SummaryFormatter) diagnostics(b *strings.Builder, events []lens.DiagnosticEventSummary) {
+	if len(events) == 0 {
+		return
+	}
+	p := f.palette
+	fmt.Fprintf(b, "\n%sDiagnostic events (%d)%s\n", p.Key, len(events), p.Reset)
+	for _, e := range events {
+		marker, colour := "·", p.Dim
+		if e.Failed {
+			marker, colour = "✗", p.Remove
+		}
+		fmt.Fprintf(b, "  %s%s [%d] %s%s\n", colour, marker, e.Index, e.Text, p.Reset)
 	}
 }
 

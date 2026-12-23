@@ -72,6 +72,20 @@ func RegistryIndex() []TypeInfo {
 	return infos
 }
 
+// TypesByCategory returns all registered types in the given category, sorted by
+// name. An empty category returns an empty slice (not all types). Category
+// strings are the Category* constants defined in this file.
+func TypesByCategory(category string) []TypeInfo {
+	all := RegistryIndex()
+	out := make([]TypeInfo, 0, len(all))
+	for _, info := range all {
+		if info.Category == category {
+			out = append(out, info)
+		}
+	}
+	return out
+}
+
 // typeDoc is the curated documentation attached to a registered type.
 type typeDoc struct {
 	category    string
@@ -103,6 +117,8 @@ var typeDocs = map[string]typeDoc{
 		"A recursive boolean and time condition that controls when a claimable balance can be claimed."},
 	"ContractCodeEntry": {CategoryLedgerEntry,
 		"The WASM code of a deployed Soroban contract, with the hash it is keyed by."},
+	"ContractIdPreimage": {CategorySoroban,
+		"The preimage used to derive a Soroban contract address: either an address+salt pair or a classic asset."},
 	"ContractDataEntry": {CategoryLedgerEntry,
 		"One Soroban contract data entry: its key, value and storage durability."},
 	"ConfigSettingEntry": {CategoryLedgerEntry,
@@ -139,6 +155,8 @@ var typeDocs = map[string]typeDoc{
 		"The consensus header of a ledger: sequence, hashes, totals and protocol parameters."},
 	"LedgerHeaderHistoryEntry": {CategoryLedger,
 		"A ledger header plus the hash and metadata that link it to its predecessor."},
+	"LedgerBounds": {CategoryPrimitive,
+		"Ledger sequence bounds for a transaction precondition: min and max ledger numbers."},
 	"LedgerKey": {CategoryLedger,
 		"The key identifying a ledger entry, one variant per entry type."},
 	"LedgerKeyTtl": {CategoryStateArchival,
@@ -155,12 +173,18 @@ var typeDocs = map[string]typeDoc{
 		"A single operation with its source account and type-specific body."},
 	"OperationResult": {CategoryTransaction,
 		"The result of one operation, including its type-specific result code."},
+	"OperationResultTr": {CategoryTransaction,
+		"The inner union of OperationResult holding the operation-specific result (e.g. PaymentResult, CreateAccountResult)."},
 	"PeerAddress": {CategoryOverlay,
 		"One peer address advertised in a Peers message, with its failure count."},
 	"Price": {CategoryPrimitive,
 		"A rational price as a numerator and denominator."},
+	"ScpBallot": {CategoryConsensus,
+		"An SCP ballot: a round counter and the opaque value the validator is voting for."},
 	"ScpEnvelope": {CategoryConsensus,
 		"An SCP statement together with the signature that authenticates it."},
+	"ScpNomination": {CategoryConsensus,
+		"An SCP nomination: the quorum-set hash and the lists of voted and accepted values."},
 	"ScpQuorumSet": {CategoryConsensus,
 		"The validators and nested sets a validator trusts, with their threshold."},
 	"ScpStatement": {CategoryConsensus,
@@ -177,6 +201,8 @@ var typeDocs = map[string]typeDoc{
 		"A surveyor's signed command to start collecting time-sliced statistics."},
 	"SignedTimeSlicedSurveyStopCollectingMessage": {CategoryOverlay,
 		"A surveyor's signed command to stop collecting time-sliced statistics."},
+	"Signer": {CategoryPrimitive,
+		"An account co-signer: a key (ed25519, pre-auth or hash-x) paired with its signing weight."},
 	"SignerKey": {CategoryPrimitive,
 		"A signer: an ed25519, pre-auth transaction, hash-x or signed-payload key."},
 	"SorobanAuthorizationEntry": {CategorySoroban,
@@ -197,10 +223,22 @@ var typeDocs = map[string]typeDoc{
 		"One ledger's transaction results as stored in the history archive."},
 	"TransactionMeta": {CategoryTransaction,
 		"The ledger-entry changes produced by a transaction."},
+	"TransactionMetaV4": {CategoryTransaction,
+		"Protocol 23 transaction meta: parallel operation meta, Soroban meta and unified transaction events."},
+	"OperationMetaV2": {CategoryTransaction,
+		"Per-operation Protocol 23 metadata: ledger entry changes and contract events."},
+	"SorobanTransactionMetaV2": {CategorySoroban,
+		"Protocol 23 Soroban transaction metadata with its extension and return value."},
+	"TransactionEvent": {CategoryTransaction,
+		"A transaction-level event and the stage at which it occurred, such as fee payment."},
+	"ParallelTxsComponent": {CategoryTransaction,
+		"One component of a parallel transaction set, with its base fee and execution stages."},
 	"TransactionResult": {CategoryTransaction,
 		"The result of applying a transaction, including each operation's result."},
 	"TransactionResultPair": {CategoryTransaction,
 		"A transaction hash paired with its result, as stored in a result set."},
+	"TransactionResultMeta": {CategoryTransaction,
+		"A transaction result paired with the ledger-entry changes and metadata produced by applying it."},
 	"TransactionSet": {CategoryHistory,
 		"The legacy v0 transaction set: the previous ledger hash and a flat list of envelopes."},
 	"TransactionSetV1": {CategoryHistory,
@@ -211,8 +249,22 @@ var typeDocs = map[string]typeDoc{
 		"A trustline: an account's balance and limits for one asset."},
 	"TrustLineEntryExtensionV2": {CategoryLedgerEntry,
 		"The V2 trustline extension, including its liquidity pool use count."},
+	"TimeBounds": {CategoryPrimitive,
+		"Unix-timestamp bounds for a transaction precondition: min and max time as seconds since epoch."},
 	"TtlEntry": {CategoryStateArchival,
 		"The time-to-live record for a Soroban ledger entry."},
+	"ClaimOfferAtom": {CategoryTransaction,
+		"A DEX trade execution record: the offer filled, seller, assets exchanged, and amounts."},
+	"ClaimOfferAtomV0": {CategoryTransaction,
+		"The legacy v0 form of a DEX trade execution record, using a raw ed25519 seller key."},
+	"ConfigSettingId": {CategoryPrimitive,
+		"A Soroban network configuration parameter identifier, naming one of the protocol's tunable settings."},
+	"LedgerEntryChange": {CategoryLedger,
+		"A single ledger-state transition emitted in transaction meta: created, updated, removed or restored."},
+	"LedgerEntryExtensionV1": {CategoryLedger,
+		"The protocol-14 ledger entry extension carrying the sponsor's account ID."},
+	"OperationBody": {CategoryTransaction,
+		"The type-discriminated body of an operation, without its source account wrapper."},
 }
 
 // minWireSizeOf estimates the smallest encoded size of the type behind a

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,30 @@ import (
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 )
+
+func TestResolveInputUsesInjectedStdinReader(t *testing.T) {
+	t.Parallel()
+
+	got, err := resolveInput("", "", bytes.NewBufferString("  AAAA  \n"))
+	if err != nil {
+		t.Fatalf("resolveInput() error = %v", err)
+	}
+	if got != "AAAA" {
+		t.Errorf("resolveInput() = %q, want %q", got, "AAAA")
+	}
+}
+
+func TestResolveInputDashMarkerUsesInjectedStdinReader(t *testing.T) {
+	t.Parallel()
+
+	got, err := resolveInput(stdinMarker, "", bytes.NewBufferString("AAAA\n"))
+	if err != nil {
+		t.Fatalf("resolveInput() error = %v", err)
+	}
+	if got != "AAAA" {
+		t.Errorf("resolveInput() = %q, want %q", got, "AAAA")
+	}
+}
 
 func TestResolveBatchFilesDirectoryIsSortedAndSkipsDirectories(t *testing.T) {
 	t.Parallel()

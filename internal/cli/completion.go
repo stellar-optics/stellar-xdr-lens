@@ -80,8 +80,8 @@ func staticChoices() map[string]map[string][]string {
 		"asset": {
 			"network": networkFlagValues,
 		},
-		"explain": {
-			"network": explorerNetworkFlagValues,
+		"hash": {
+			"network": networkFlagValues,
 		},
 		"diff": {
 			"format": {"text", "json", "json-patch", "unified", "side-by-side", "stats"},
@@ -94,10 +94,9 @@ func staticChoices() map[string]map[string][]string {
 // completion list and the validator must agree, or the shell will offer
 // something the CLI rejects.
 var (
-	colorFlagValues           = []string{"auto", "always", "never"}
-	networkFlagValues         = []string{"mainnet", "testnet", "futurenet"}
-	explorerNetworkFlagValues = []string{"public", "testnet"}
-	redactFlagValues          = []string{"hashes", "signatures", "identifiers", "all"}
+	colorFlagValues   = []string{"auto", "always", "never"}
+	networkFlagValues = []string{"mainnet", "public", "pubnet", "testnet", "futurenet", "local", "standalone"}
+	redactFlagValues  = []string{"hashes", "signatures", "identifiers", "all"}
 )
 
 // typeFlaggedCommands lists the commands carrying an XDR-type flag, mapped to
@@ -108,6 +107,7 @@ func typeFlaggedCommands() map[string][]string {
 		"explore": {"type", "t"},
 		"diff":    {"type", "t"},
 		"encode":  {"type", "t"},
+		"inspect": {"type", "t"},
 	}
 }
 

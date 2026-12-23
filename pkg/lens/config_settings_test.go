@@ -247,6 +247,38 @@ func TestDecodeConfigSettingEntryFixtures(t *testing.T) {
 	}
 }
 
+// TestConfigCostParameterCostTypeNames verifies cost parameter entries are
+// labelled with their ContractCostType name, including the Protocol 23
+// BLS12-381 and BN254 crypto cost types.
+func TestConfigCostParameterCostTypeNames(t *testing.T) {
+	for _, fixtureName := range []string{"config_setting_6", "config_setting_7"} {
+		t.Run(fixtureName, func(t *testing.T) {
+			payload := loadFixture(t, fixtureName)
+			v, err := lens.DecodeAs(payload, "ConfigSettingEntry")
+			if err != nil {
+				t.Fatalf("decode failed: %v", err)
+			}
+			var sb strings.Builder
+			f := format.NewTreeFormatter()
+			if err := f.Format(&sb, v); err != nil {
+				t.Fatalf("format failed: %v", err)
+			}
+			out := sb.String()
+			for _, want := range []string{
+				"ContractCostTypeWasmInsnExec",
+				"BLS12-381 pairing",
+				"ContractCostTypeBls12381Pairing",
+				"BN254 pairing",
+				"ContractCostTypeBn254Pairing",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("output missing expected cost type %q", want)
+				}
+			}
+		})
+	}
+}
+
 // TestDetectConfigSettingEntry verifies automatic type detection works
 // for ConfigSettingEntry payloads.
 func TestDetectConfigSettingEntry(t *testing.T) {

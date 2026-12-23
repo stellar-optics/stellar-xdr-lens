@@ -1,11 +1,60 @@
 package lens
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"reflect"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
+
+// TestScoreCandidateUsesOnlyRegisteredTypeNames guards the scoring heuristic:
+// no string literal inside scoreCandidate may name a type that is absent from
+// TypeNames(). This catches a dead branch that targets an unregistered type.
+func TestScoreCandidateUsesOnlyRegisteredTypeNames(t *testing.T) {
+	t.Parallel()
+
+	registered := make(map[string]bool)
+	for _, name := range TypeNames() {
+		registered[name] = true
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "decode.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parsing decode.go: %v", err)
+	}
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "scoreCandidate" {
+			return true
+		}
+		found = true
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			value, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			if !registered[value] {
+				t.Errorf("scoreCandidate references %q, which is not in TypeNames()", value)
+			}
+			return true
+		})
+		return false
+	})
+	if !found {
+		t.Fatal("scoreCandidate was not found in decode.go")
+	}
+}
 
 // TestTypeDocsCoversRegistry keeps the curated descriptions exactly in step
 // with the decode registry: a type without docs fails, and docs for a type
@@ -14,7 +63,7 @@ func TestTypeDocsCoversRegistry(t *testing.T) {
 	t.Parallel()
 
 	registered := map[string]bool{}
-	for _, entry := range registry {
+	for _, entry := range registryEntries() {
 		registered[entry.name] = true
 		if _, ok := typeDocs[entry.name]; !ok {
 			t.Errorf("type %s is registered but has no typeDocs entry", entry.name)
@@ -27,6 +76,84 @@ func TestTypeDocsCoversRegistry(t *testing.T) {
 	}
 }
 
+// TestValidateAndRegisterTypeConcurrent exercises the registry from several
+// goroutines while new types are registered. Run with -race, this detects any
+// unlocked read of the registry backing slice. It is deliberately not
+// parallel and restores the registry afterwards so other tests see the
+// original type set.
+func TestValidateAndRegisterTypeConcurrent(t *testing.T) {
+	const payload = "AAAAAA=="
+
+	registryMu.Lock()
+	original := make([]xdrType, len(registry))
+	copy(original, registry)
+	registryMu.Unlock()
+	defer func() {
+		registryMu.Lock()
+		registry = original
+		registryMu.Unlock()
+	}()
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	stop := make(chan struct{})
+
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, err := Validate(payload, ""); err != nil {
+					select {
+					case errCh <- fmt.Errorf("Validate: %w", err):
+					default:
+					}
+					return
+				}
+				if _, err := Validate(payload, "Memo"); err != nil {
+					select {
+					case errCh <- fmt.Errorf("Validate typed: %w", err):
+					default:
+					}
+					return
+				}
+				if _, err := Detect(payload); err != nil {
+					select {
+					case errCh <- fmt.Errorf("Detect: %w", err):
+					default:
+					}
+					return
+				}
+				if _, err := DecodeAs(payload, "Memo"); err != nil {
+					select {
+					case errCh <- fmt.Errorf("DecodeAs: %w", err):
+					default:
+					}
+					return
+				}
+			}
+		}()
+	}
+
+	for i := 0; i < 40; i++ {
+		name := "ConcurrentTestType" + strconv.Itoa(i)
+		if err := RegisterType(name, func() any { return new(xdr.Price) }, 1); err != nil {
+			t.Fatalf("RegisterType(%q) error = %v", name, err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Error(err)
+	}
+}
+
 // TestRegistryIndexMatchesRegistryPriorities pins the bridge between the two
 // data structures: the index must publish the detection priorities the
 // registry actually uses, not a copy that can drift.
@@ -34,7 +161,7 @@ func TestRegistryIndexMatchesRegistryPriorities(t *testing.T) {
 	t.Parallel()
 
 	priority := map[string]int{}
-	for _, entry := range registry {
+	for _, entry := range registryEntries() {
 		priority[entry.name] = entry.priority
 	}
 	for _, info := range RegistryIndex() {

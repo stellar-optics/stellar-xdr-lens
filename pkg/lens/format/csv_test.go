@@ -836,3 +836,30 @@ func v0Envelope(t *testing.T, memoText string) *lens.Value {
 	}
 	return v
 }
+
+func TestCSVFormatterEscapesFormulaTriggers(t *testing.T) {
+	for _, memo := range []string{"=1+1", "+1", "-1", "@SUM(A1)", "\tx", "\rx"} {
+		summary := &lens.Summary{Kind: "transaction", Memo: memo, Fee: -5}
+		for _, raw := range []bool{false, true} {
+			var out bytes.Buffer
+			f := format.NewCSVFormatter(format.WithCSVRaw(raw))
+			if err := f.FormatSummary(&out, summary); err != nil {
+				t.Fatalf("FormatSummary() error = %v", err)
+			}
+			records, err := csv.NewReader(&out).ReadAll()
+			if err != nil {
+				t.Fatalf("reading csv: %v", err)
+			}
+			want := "'" + memo
+			if raw {
+				want = memo
+			}
+			if got := records[1][columnIndex(t, "memo")]; got != want {
+				t.Errorf("raw=%v memo = %q, want %q", raw, got, want)
+			}
+			if got := records[1][columnIndex(t, "fee")]; got != "-5" {
+				t.Errorf("fee = %q, want -5", got)
+			}
+		}
+	}
+}

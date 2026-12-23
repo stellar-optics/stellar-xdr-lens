@@ -100,7 +100,7 @@ func TestSummarizeDiffFromRealFixtures(t *testing.T) {
 	if stats.Total != len(diff.Changes) {
 		t.Errorf("Total = %d, want %d", stats.Total, len(diff.Changes))
 	}
-	if stats.Modified+stats.Added+stats.Removed+stats.TypeChanged != stats.Total {
+	if stats.Modified+stats.Added+stats.Removed+stats.TypeChanged+stats.Reordered != stats.Total {
 		t.Errorf("kind counts do not sum to Total: %+v", stats)
 	}
 	if stats.Equal {
@@ -148,10 +148,85 @@ func TestSummarizeStatsStringTypeMismatch(t *testing.T) {
 	}
 }
 
+func TestSummarizeChangesCountsReorderedSeparately(t *testing.T) {
+	t.Parallel()
+
+	stats := lens.SummarizeChanges("TransactionEnvelope", "TransactionEnvelope", []lens.Change{
+		{Path: "V1.Tx.Operations[0]", Op: lens.ChangeReordered, Before: 1, After: 0},
+		{Path: "V1.Tx.Operations[1]", Op: lens.ChangeReordered, Before: 0, After: 1},
+		{Path: "V1.Tx.SeqNum", Op: lens.ChangeModified},
+	})
+
+	if stats.Total != 3 {
+		t.Fatalf("Total = %d, want 3", stats.Total)
+	}
+	if stats.Reordered != 2 {
+		t.Errorf("Reordered = %d, want 2", stats.Reordered)
+	}
+	if stats.Modified != 1 {
+		t.Errorf("Modified = %d, want 1 (a reorder is not a modification)", stats.Modified)
+	}
+	if stats.Modified+stats.Added+stats.Removed+stats.TypeChanged+stats.Reordered != stats.Total {
+		t.Errorf("kind counts do not sum to Total: %+v", stats)
+	}
+
+	section, ok := stats.Section("V1")
+	if !ok || section.Reordered != 2 || section.Total != 3 {
+		t.Errorf("Section(V1) = %+v, %v, want 3 changes with 2 reordered", section, ok)
+	}
+	if !strings.Contains(stats.Summary(), "2 reordered") {
+		t.Errorf("Summary() = %q, want it to count reordered changes", stats.Summary())
+	}
+}
+
 func sectionPaths(stats lens.DiffStats) []string {
 	out := make([]string, 0, len(stats.Sections))
 	for _, s := range stats.Sections {
 		out = append(out, s.Path)
 	}
 	return out
+}
+
+func TestDiffResultDetailedSummary(t *testing.T) {
+	t.Parallel()
+
+	diff := &lens.DiffResult{Changes: []lens.Change{
+		{Path: "V1.Tx.Fee", Op: lens.ChangeModified},
+		{Path: "V1.Tx.Memo", Op: lens.ChangeModified},
+		{Path: "V1.Tx.Operations[0].Body.PaymentOp.Amount", Op: lens.ChangeModified},
+		{Path: "V1.Tx.Operations[2].Body.PaymentOp.Asset.AlphaNum4.AssetCode", Op: lens.ChangeAdded},
+		{Path: "V1.Tx.Operations[2].Body.PaymentOp.Dest", Op: lens.ChangeRemoved},
+		{Path: "V1.Tx.SeqNum", Op: lens.ChangeModified},
+	}}
+
+	got := diff.DetailedSummary()
+	if got.TotalChanges != 6 {
+		t.Errorf("TotalChanges = %d, want 6", got.TotalChanges)
+	}
+	if got.ByOp["modified"] != 4 || got.ByOp["added"] != 1 || got.ByOp["removed"] != 1 {
+		t.Errorf("ByOp = %v, want modified=4 added=1 removed=1", got.ByOp)
+	}
+	if got.ByDepth["0-1"] != 0 || got.ByDepth["2-3"] != 3 || got.ByDepth["4+"] != 3 {
+		t.Errorf("ByDepth = %v, want 2-3=3 4+=3", got.ByDepth)
+	}
+	if got.BySection["Tx.Operations"] != 3 || got.BySection["Tx.Fee"] != 1 || got.BySection["Tx.Memo"] != 1 || got.BySection["Tx.SeqNum"] != 1 {
+		t.Errorf("BySection = %v, want Tx.Operations=3 Tx.Fee=1 Tx.Memo=1 Tx.SeqNum=1", got.BySection)
+	}
+	if len(got.AffectedOperations) != 2 || got.AffectedOperations[0] != 0 || got.AffectedOperations[1] != 2 {
+		t.Errorf("AffectedOperations = %v, want [0 2]", got.AffectedOperations)
+	}
+	wantDeepest := "V1.Tx.Operations[2].Body.PaymentOp.Asset.AlphaNum4.AssetCode"
+	if got.DeepestPath != wantDeepest {
+		t.Errorf("DeepestPath = %q, want %q", got.DeepestPath, wantDeepest)
+	}
+}
+
+func TestDiffResultDetailedSummaryNil(t *testing.T) {
+	t.Parallel()
+
+	var diff *lens.DiffResult
+	got := diff.DetailedSummary()
+	if got.TotalChanges != 0 || got.DeepestPath != "" || len(got.AffectedOperations) != 0 {
+		t.Errorf("nil DetailedSummary = %+v, want empty", got)
+	}
 }
