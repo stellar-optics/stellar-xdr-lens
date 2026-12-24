@@ -3,6 +3,7 @@ package lens
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -154,64 +155,70 @@ func decodeJSONNumberValue(data []byte, dst any) error {
 
 // OperationSpec defines an individual transaction operation.
 type OperationSpec struct {
-	Type            string `json:"type"`
-	SourceAccount   string `json:"source_account,omitempty"`
-	Destination     string `json:"destination,omitempty"`
-	StartingBalance any    `json:"starting_balance,omitempty"`
-	Asset           any    `json:"asset,omitempty"`
-	Line            any    `json:"line,omitempty"`
-	Amount          any    `json:"amount,omitempty"`
-	Price           any    `json:"price,omitempty"`
-	OfferID         any    `json:"offer_id,omitempty"`
-	Selling         any    `json:"selling,omitempty"`
-	Buying          any    `json:"buying,omitempty"`
-	BuyAmount       any    `json:"buy_amount,omitempty"`
-	SendAsset       any    `json:"send_asset,omitempty"`
-	SendMax         any    `json:"send_max,omitempty"`
-	SendAmount      any    `json:"send_amount,omitempty"`
-	DestAsset       any    `json:"dest_asset,omitempty"`
-	DestMin         any    `json:"dest_min,omitempty"`
-	DestAmount      any    `json:"dest_amount,omitempty"`
-	Path            []any  `json:"path,omitempty"`
-	Name            string `json:"name,omitempty"`
-	Value           any    `json:"value,omitempty"`
-	DataName        string `json:"data_name,omitempty"`
-	DataValue       any    `json:"data_value,omitempty"`
-	BumpTo          any    `json:"bump_to,omitempty"`
-	InflationDest   string `json:"inflation_dest,omitempty"`
-	SetFlags        any    `json:"set_flags,omitempty"`
-	ClearFlags      any    `json:"clear_flags,omitempty"`
-	MasterWeight    any    `json:"master_weight,omitempty"`
-	LowThreshold    any    `json:"low_threshold,omitempty"`
-	MedThreshold    any    `json:"med_threshold,omitempty"`
-	HighThreshold   any    `json:"high_threshold,omitempty"`
-	HomeDomain      string `json:"home_domain,omitempty"`
-	Signer          any    `json:"signer,omitempty"`
-	Function        string `json:"function,omitempty"`
-	ContractID      string `json:"contract_id,omitempty"`
-	Contract        string `json:"contract,omitempty"`
-	FunctionName    string `json:"function_name,omitempty"`
-	Args            []any  `json:"args,omitempty"`
-	Wasm            any    `json:"wasm,omitempty"`
-	Limit           any    `json:"limit,omitempty"`
-	Authorize       any    `json:"authorize,omitempty"`
-	Trustor         string `json:"trustor,omitempty"`
-	Auth            []any  `json:"auth,omitempty"`
-	LedgerKey       any    `json:"ledger_key,omitempty"`
-	ExtendTo        any    `json:"extend_to,omitempty"`
-	Claimants       any    `json:"claimants,omitempty"`
-	PoolID          string `json:"pool_id,omitempty"`
-	MaxAmountA      any    `json:"max_amount_a,omitempty"`
-	MaxAmountB      any    `json:"max_amount_b,omitempty"`
-	MinPrice        any    `json:"min_price,omitempty"`
-	MaxPrice        any    `json:"max_price,omitempty"`
-	Shares          any    `json:"shares,omitempty"`
-	MinAmountA      any    `json:"min_amount_a,omitempty"`
-	MinAmountB      any    `json:"min_amount_b,omitempty"`
-	BalanceID       string `json:"balance_id,omitempty"`
-	SponsoredID     string `json:"sponsored_id,omitempty"`
-	From            string `json:"from,omitempty"`
-	AssetCode       string `json:"asset_code,omitempty"`
+	Type               string `json:"type"`
+	SourceAccount      string `json:"source_account,omitempty"`
+	Destination        string `json:"destination,omitempty"`
+	StartingBalance    any    `json:"starting_balance,omitempty"`
+	Asset              any    `json:"asset,omitempty"`
+	Line               any    `json:"line,omitempty"`
+	Amount             any    `json:"amount,omitempty"`
+	Price              any    `json:"price,omitempty"`
+	OfferID            any    `json:"offer_id,omitempty"`
+	Selling            any    `json:"selling,omitempty"`
+	Buying             any    `json:"buying,omitempty"`
+	BuyAmount          any    `json:"buy_amount,omitempty"`
+	SendAsset          any    `json:"send_asset,omitempty"`
+	SendMax            any    `json:"send_max,omitempty"`
+	SendAmount         any    `json:"send_amount,omitempty"`
+	DestAsset          any    `json:"dest_asset,omitempty"`
+	DestMin            any    `json:"dest_min,omitempty"`
+	DestAmount         any    `json:"dest_amount,omitempty"`
+	Path               []any  `json:"path,omitempty"`
+	Name               string `json:"name,omitempty"`
+	Value              any    `json:"value,omitempty"`
+	DataName           string `json:"data_name,omitempty"`
+	DataValue          any    `json:"data_value,omitempty"`
+	BumpTo             any    `json:"bump_to,omitempty"`
+	InflationDest      string `json:"inflation_dest,omitempty"`
+	SetFlags           any    `json:"set_flags,omitempty"`
+	ClearFlags         any    `json:"clear_flags,omitempty"`
+	MasterWeight       any    `json:"master_weight,omitempty"`
+	LowThreshold       any    `json:"low_threshold,omitempty"`
+	MedThreshold       any    `json:"med_threshold,omitempty"`
+	HighThreshold      any    `json:"high_threshold,omitempty"`
+	HomeDomain         string `json:"home_domain,omitempty"`
+	Signer             any    `json:"signer,omitempty"`
+	Function           string `json:"function,omitempty"`
+	ContractID         string `json:"contract_id,omitempty"`
+	Contract           string `json:"contract,omitempty"`
+	FunctionName       string `json:"function_name,omitempty"`
+	Args               []any  `json:"args,omitempty"`
+	Wasm               any    `json:"wasm,omitempty"`
+	ContractIdPreimage any    `json:"contract_id_preimage,omitempty"`
+	Executable         any    `json:"executable,omitempty"`
+	ConstructorArgs    []any  `json:"constructor_args,omitempty"`
+	Address            string `json:"address,omitempty"`
+	Salt               any    `json:"salt,omitempty"`
+	WasmHash           any    `json:"wasm_hash,omitempty"`
+	Limit              any    `json:"limit,omitempty"`
+	Authorize          any    `json:"authorize,omitempty"`
+	Trustor            string `json:"trustor,omitempty"`
+	Auth               []any  `json:"auth,omitempty"`
+	LedgerKey          any    `json:"ledger_key,omitempty"`
+	ExtendTo           any    `json:"extend_to,omitempty"`
+	Claimants          any    `json:"claimants,omitempty"`
+	PoolID             string `json:"pool_id,omitempty"`
+	MaxAmountA         any    `json:"max_amount_a,omitempty"`
+	MaxAmountB         any    `json:"max_amount_b,omitempty"`
+	MinPrice           any    `json:"min_price,omitempty"`
+	MaxPrice           any    `json:"max_price,omitempty"`
+	Shares             any    `json:"shares,omitempty"`
+	MinAmountA         any    `json:"min_amount_a,omitempty"`
+	MinAmountB         any    `json:"min_amount_b,omitempty"`
+	BalanceID          string `json:"balance_id,omitempty"`
+	SponsoredID        string `json:"sponsored_id,omitempty"`
+	From               string `json:"from,omitempty"`
+	AssetCode          string `json:"asset_code,omitempty"`
 }
 
 // BuildTransactionEnvelopeFromJSON parses JSON bytes and constructs a TransactionEnvelope.
@@ -1202,6 +1209,27 @@ func (op OperationSpec) invokeHostFunctionSpec(typ string) map[string]any {
 		spec["contract"] = firstNonEmpty(op.ContractID, op.Contract)
 		spec["function_name"] = op.FunctionName
 	}
+	if op.Wasm != nil {
+		spec["wasm"] = op.Wasm
+	}
+	if op.ContractIdPreimage != nil {
+		spec["contract_id_preimage"] = op.ContractIdPreimage
+	}
+	if op.Executable != nil {
+		spec["executable"] = op.Executable
+	}
+	if len(op.ConstructorArgs) > 0 {
+		spec["constructor_args"] = op.ConstructorArgs
+	}
+	if op.Address != "" {
+		spec["address"] = op.Address
+	}
+	if op.Salt != nil {
+		spec["salt"] = op.Salt
+	}
+	if op.WasmHash != nil {
+		spec["executable"] = map[string]any{"type": "wasm", "hash": op.WasmHash}
+	}
 	if len(op.Args) > 0 {
 		spec["args"] = op.Args
 	}
@@ -1244,8 +1272,45 @@ func buildInvokeHostFunctionOp(spec map[string]any) (*xdr.InvokeHostFunctionOp, 
 			Type:           xdr.HostFunctionTypeHostFunctionTypeInvokeContract,
 			InvokeContract: args,
 		}
+	case "upload_wasm":
+		wasm, err := decodeWasmSpec(spec["wasm"])
+		if err != nil {
+			return nil, err
+		}
+		hostFn = xdr.HostFunction{
+			Type: xdr.HostFunctionTypeHostFunctionTypeUploadContractWasm,
+			Wasm: &wasm,
+		}
+	case "create_contract", "create_contract_v2":
+		preimage, err := buildContractIdPreimage(spec)
+		if err != nil {
+			return nil, err
+		}
+		executable, err := buildContractExecutable(spec["executable"])
+		if err != nil {
+			return nil, err
+		}
+		if hostType == "create_contract" {
+			hostFn = xdr.HostFunction{
+				Type:           xdr.HostFunctionTypeHostFunctionTypeCreateContract,
+				CreateContract: &xdr.CreateContractArgs{ContractIdPreimage: preimage, Executable: executable},
+			}
+		} else {
+			args, err := buildConstructorArgs(spec["constructor_args"])
+			if err != nil {
+				return nil, err
+			}
+			hostFn = xdr.HostFunction{
+				Type: xdr.HostFunctionTypeHostFunctionTypeCreateContractV2,
+				CreateContractV2: &xdr.CreateContractArgsV2{
+					ContractIdPreimage: preimage,
+					Executable:         executable,
+					ConstructorArgs:    args,
+				},
+			}
+		}
 	default:
-		return nil, fmt.Errorf("%w: unsupported host function type %q (supported: invoke_contract)", ErrInvalidTxSpec, hostType)
+		return nil, fmt.Errorf("%w: unsupported host function type %q", ErrInvalidTxSpec, hostType)
 	}
 
 	auth, err := buildSorobanAuthEntries(spec["auth"])
@@ -1262,6 +1327,188 @@ func isHostFunctionType(s string) bool {
 		return true
 	}
 	return false
+}
+
+func decodeWasmSpec(raw any) ([]byte, error) {
+	if raw == nil {
+		return nil, fmt.Errorf("%w: upload_wasm requires 'wasm'", ErrInvalidTxSpec)
+	}
+	switch v := raw.(type) {
+	case map[string]any:
+		if b := firstPresent(v, "base64", "base64_encoded"); b != nil {
+			return decodeWasmBytes(b)
+		}
+		if b := firstPresent(v, "hex"); b != nil {
+			return decodeWasmBytes(b)
+		}
+	}
+	return decodeWasmBytes(raw)
+}
+
+func decodeWasmBytes(raw any) ([]byte, error) {
+	s, ok := raw.(string)
+	if !ok {
+		return nil, fmt.Errorf("%w: wasm must be a base64 or hex string", ErrInvalidTxSpec)
+	}
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		s = s[2:]
+		if b, err := hex.DecodeString(s); err == nil {
+			return b, nil
+		}
+	}
+	if isHexString(s) {
+		if b, err := hex.DecodeString(s); err == nil {
+			return b, nil
+		}
+	}
+	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return nil, fmt.Errorf("%w: wasm is neither valid base64 nor hex", ErrInvalidTxSpec)
+}
+
+func isHexString(s string) bool {
+	if s == "" || len(s)%2 != 0 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func buildContractIdPreimage(spec map[string]any) (xdr.ContractIdPreimage, error) {
+	raw := firstPresent(spec, "contract_id_preimage", "contractIdPreimage", "preimage")
+	if raw == nil {
+		raw = spec
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return xdr.ContractIdPreimage{}, fmt.Errorf("%w: contract_id_preimage must be an object", ErrInvalidTxSpec)
+	}
+	if assetRaw := firstPresent(m, "from_asset", "fromAsset", "asset"); assetRaw != nil {
+		asset, err := CoerceAsset(assetRaw)
+		if err != nil {
+			return xdr.ContractIdPreimage{}, fmt.Errorf("%w: contract_id_preimage asset: %v", ErrInvalidTxSpec, err)
+		}
+		return xdr.ContractIdPreimage{Type: xdr.ContractIdPreimageTypeContractIdPreimageFromAsset, FromAsset: &asset}, nil
+	}
+	fromAddress := firstPresent(m, "from_address", "fromAddress")
+	if nested, ok := fromAddress.(map[string]any); ok {
+		m = nested
+	}
+	addressRaw := firstPresent(m, "address", "account", "deployer")
+	if addressRaw == nil {
+		return xdr.ContractIdPreimage{}, fmt.Errorf("%w: contract_id_preimage requires 'address'", ErrInvalidTxSpec)
+	}
+	address, err := ParseScAddress(addressRaw)
+	if err != nil {
+		return xdr.ContractIdPreimage{}, fmt.Errorf("%w: contract_id_preimage address: %v", ErrInvalidTxSpec, err)
+	}
+	saltRaw := firstPresent(m, "salt")
+	if saltRaw == nil {
+		return xdr.ContractIdPreimage{}, fmt.Errorf("%w: contract_id_preimage requires 'salt'", ErrInvalidTxSpec)
+	}
+	saltBytes, err := decodeFixedBytes(saltRaw, 32)
+	if err != nil {
+		return xdr.ContractIdPreimage{}, fmt.Errorf("%w: contract_id_preimage salt: %v", ErrInvalidTxSpec, err)
+	}
+	var salt xdr.Uint256
+	copy(salt[:], saltBytes)
+	return xdr.ContractIdPreimage{
+		Type:        xdr.ContractIdPreimageTypeContractIdPreimageFromAddress,
+		FromAddress: &xdr.ContractIdPreimageFromAddress{Address: address, Salt: salt},
+	}, nil
+}
+
+func decodeFixedBytes(raw any, size int) ([]byte, error) {
+	s, ok := raw.(string)
+	if !ok {
+		return nil, fmt.Errorf("expected string")
+	}
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+	var b []byte
+	var err error
+	if isHexString(s) {
+		b, err = hex.DecodeString(s)
+	} else {
+		b, err = base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			b, err = base64.RawStdEncoding.DecodeString(s)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != size {
+		return nil, fmt.Errorf("got %d bytes, want %d", len(b), size)
+	}
+	return b, nil
+}
+
+func buildContractExecutable(raw any) (xdr.ContractExecutable, error) {
+	if raw == nil {
+		return xdr.ContractExecutable{}, fmt.Errorf("%w: create_contract requires 'executable'", ErrInvalidTxSpec)
+	}
+	if s, ok := raw.(string); ok {
+		exec, err := parseContractExecutableInput(s)
+		if err != nil {
+			return xdr.ContractExecutable{}, fmt.Errorf("%w: executable: %v", ErrInvalidTxSpec, err)
+		}
+		return exec, nil
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return xdr.ContractExecutable{}, fmt.Errorf("%w: executable must be a string or object", ErrInvalidTxSpec)
+	}
+	typ := strings.ToLower(strings.TrimSpace(fmt.Sprint(firstPresentValue(m, "type"))))
+	hashRaw := firstPresent(m, "hash", "wasm_hash", "wasmHash")
+	if typ == "stellar_asset" || typ == "stellar_asset_contract" {
+		return xdr.ContractExecutable{Type: xdr.ContractExecutableTypeContractExecutableStellarAsset}, nil
+	}
+	if typ == "" || typ == "wasm" {
+		if hashRaw == nil {
+			return xdr.ContractExecutable{}, fmt.Errorf("%w: wasm executable requires 'hash'", ErrInvalidTxSpec)
+		}
+		hashBytes, err := decodeFixedBytes(hashRaw, 32)
+		if err != nil {
+			return xdr.ContractExecutable{}, fmt.Errorf("%w: wasm executable hash: %v", ErrInvalidTxSpec, err)
+		}
+		var hash xdr.Hash
+		copy(hash[:], hashBytes)
+		return xdr.ContractExecutable{Type: xdr.ContractExecutableTypeContractExecutableWasm, WasmHash: &hash}, nil
+	}
+	return xdr.ContractExecutable{}, fmt.Errorf("%w: unsupported executable type %q", ErrInvalidTxSpec, typ)
+}
+
+func firstPresentValue(m map[string]any, keys ...string) any {
+	return firstPresent(m, keys...)
+}
+
+func buildConstructorArgs(raw any) ([]xdr.ScVal, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, err := coerceToSlice(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: constructor_args must be an array", ErrInvalidTxSpec)
+	}
+	args := make([]xdr.ScVal, len(items))
+	for i, item := range items {
+		arg, err := BuildScVal(item)
+		if err != nil {
+			return nil, fmt.Errorf("%w: constructor_args[%d]: %v", ErrInvalidTxSpec, i, err)
+		}
+		args[i] = arg
+	}
+	return args, nil
 }
 
 func buildInvokeContractArgs(spec map[string]any) (*xdr.InvokeContractArgs, error) {

@@ -250,6 +250,16 @@ var lintRules = []LintRule{
 		Check:       lintDuplicateTrustlineLimit,
 	},
 	{
+		Name:        "empty-path-cross-asset",
+		Description: "a path payment with an empty intermediary path sends and receives different assets",
+		Check:       lintEmptyPathCrossAsset,
+	},
+	{
+		Name:        "duplicate-source-hint",
+		Description: "multiple operations have the same explicit source account override",
+		Check:       lintDuplicateSourceHint,
+	},
+	{
 		Name:        "timebounds-unbounded",
 		Description: "the transaction has no upper time bound and remains valid indefinitely",
 		Check:       lintTimeBoundsUnbounded,
@@ -1153,6 +1163,69 @@ func lintDuplicateTrustlineLimit(env *xdr.TransactionEnvelope) []LintIssue {
 			})
 		}
 		seen[key] = ct.Limit
+	}
+	return issues
+}
+
+func lintEmptyPathCrossAsset(env *xdr.TransactionEnvelope) []LintIssue {
+	var issues []LintIssue
+	for i, op := range envelopeOperations(env) {
+		var sendAsset, destAsset xdr.Asset
+		var path []xdr.Asset
+		switch op.Body.Type {
+		case xdr.OperationTypePathPaymentStrictReceive:
+			if op.Body.PathPaymentStrictReceiveOp == nil {
+				continue
+			}
+			sendAsset = op.Body.PathPaymentStrictReceiveOp.SendAsset
+			destAsset = op.Body.PathPaymentStrictReceiveOp.DestAsset
+			path = op.Body.PathPaymentStrictReceiveOp.Path
+		case xdr.OperationTypePathPaymentStrictSend:
+			if op.Body.PathPaymentStrictSendOp == nil {
+				continue
+			}
+			sendAsset = op.Body.PathPaymentStrictSendOp.SendAsset
+			destAsset = op.Body.PathPaymentStrictSendOp.DestAsset
+			path = op.Body.PathPaymentStrictSendOp.Path
+		default:
+			continue
+		}
+		if len(path) != 0 || sendAsset.Equals(destAsset) {
+			continue
+		}
+		issues = append(issues, LintIssue{
+			Rule:     "empty-path-cross-asset",
+			Severity: LintWarning,
+			Path:     fmt.Sprintf("Operations[%d]", i),
+			Line:     i + 1,
+			Message:  fmt.Sprintf("path payment from %s to %s has an empty intermediary path; this requires a direct orderbook pair", sendAsset.StringCanonical(), destAsset.StringCanonical()),
+			Hint:     "Add intermediary assets to the path, or use the pathfinder API to discover routes",
+		})
+	}
+	return issues
+}
+
+func lintDuplicateSourceHint(env *xdr.TransactionEnvelope) []LintIssue {
+	ops := envelopeOperations(env)
+	first := make(map[string]int)
+	var issues []LintIssue
+	for i, op := range ops {
+		if op.SourceAccount == nil {
+			continue
+		}
+		source := op.SourceAccount.Address()
+		if previous, ok := first[source]; ok {
+			issues = append(issues, LintIssue{
+				Rule:     "duplicate-source-hint",
+				Severity: LintWarning,
+				Path:     fmt.Sprintf("Operations[%d]", i),
+				Line:     i + 1,
+				Message:  fmt.Sprintf("operations %d and %d both override source to %s; verify this is intentional", previous+1, i+1, source),
+				Hint:     "confirm these operations are intentionally assigned to the same explicit source account",
+			})
+			continue
+		}
+		first[source] = i
 	}
 	return issues
 }
