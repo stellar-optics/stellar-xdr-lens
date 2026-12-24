@@ -136,23 +136,20 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 			}
 
 			if stream {
-				return runStream(stdout, g, arg, stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, dirSink)
+				r, release, err := openRecordSource(g, arg, stdin)
+				if err != nil {
+					return err
+				}
+				defer release()
+				return runStream(stdout, g, r, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, dirSink)
 			}
 
 			if isMulti && outputDir == "" {
-				var r io.Reader
-				if g.file != "" {
-					f, err := os.Open(g.file)
-					if err != nil {
-						return fmt.Errorf("opening %s: %w", g.file, err)
-					}
-					defer f.Close()
-					r = f
-				} else if arg != "" && arg != stdinMarker {
-					r = strings.NewReader(arg)
-				} else {
-					r = stdin
+				r, release, err := openRecordSource(g, arg, stdin)
+				if err != nil {
+					return err
 				}
+				defer release()
 
 				return runMultiStream(r, stdout, g, typeName, isHex, asJSON, asYAML, compactOut, annotate, maxDepth, showTypes, dirSink)
 			}
@@ -386,6 +383,55 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				return value.Type, f.Format(w, value)
 			}
 
+			// A --file that holds raw binary XDR is not base64 text. Hand it
+			// to the framing detector, which understands the length-prefixed
+			// record streams stellar-core writes, and fall back to a single
+			// unframed value when the bytes are one XDR record, not a stream.
+			var fileData []byte
+			fileIsBinary := false
+			if g.file != "" && batchPattern == "" && !isMulti && !stream {
+				data, readErr := readFilePayload(g.file)
+				if readErr != nil {
+					return readErr
+				}
+				fileData = data
+				if looksLikeRawXDR(data) {
+					fileIsBinary = true
+					streamErr := probeFramedStream(data, typeName)
+					if streamErr == nil {
+						conflicts := singleValueFlags{
+							interactive:   interactive,
+							selectPath:    selectPath,
+							rawOutput:     rawOutput,
+							listCands:     listCands,
+							detectAll:     detectAll,
+							validateOnly:  validateOnly,
+							inspectWASM:   inspectWASM,
+							specPath:      specPath,
+							accountFilter: accountFilter,
+							opTypeFilter:  opTypeFilter,
+						}
+						if err := conflicts.rejectStreamConflicts(g.file); err != nil {
+							return err
+						}
+						return runStream(stdout, g, bytes.NewReader(data), typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, dirSink)
+					}
+					if isFramingError(streamErr) {
+						return fmt.Errorf("%s: %w", g.file, streamErr)
+					}
+				}
+			}
+			resolve := func() (string, error) {
+				switch {
+				case fileData == nil:
+					return resolveInput(arg, g.file, stdin)
+				case fileIsBinary:
+					return base64.StdEncoding.EncodeToString(fileData), nil
+				default:
+					return textPayload(g.file, fileData)
+				}
+			}
+
 			if outputDir != "" {
 				sink := NewDirectoryOutputSink(outputDir,
 					outputExtension(asJSON, asYAML, asCSV, asTxRep, asSummary, formatName))
@@ -416,7 +462,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					isHex = false
 					return runStreamToDir(g, arg, stdin, emit)
 				default:
-					payload, err := resolveInput(arg, g.file, stdin)
+					payload, err := resolve()
 					if err != nil {
 						return err
 					}
@@ -428,7 +474,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				return runBatchDecode(stdout, batchPattern, dirSink, render)
 			}
 
-			payload, err := resolveInput(arg, g.file, stdin)
+			payload, err := resolve()
 			if err != nil {
 				return err
 			}
@@ -567,15 +613,12 @@ Use arrow keys or j/k to navigate, Enter or Space to toggle node expansion,
 }
 
 // openRecordSource picks the reader for --multi and --stream: --file, then the
-// positional payload, then stdin. The returned function releases the source.
+// positional payload, then stdin. A gzipped --file is decompressed on the fly.
+// The returned function releases the source.
 func openRecordSource(g *globalFlags, arg string, stdin io.Reader) (io.Reader, func(), error) {
 	switch {
 	case g.file != "":
-		f, err := os.Open(g.file)
-		if err != nil {
-			return nil, nil, fmt.Errorf("opening %s: %w", g.file, err)
-		}
-		return f, func() { _ = f.Close() }, nil
+		return openPayloadFile(g.file)
 	case arg != "" && arg != stdinMarker:
 		return strings.NewReader(arg), func() {}, nil
 	default:
@@ -730,21 +773,7 @@ func runBatchDecode(stdout io.Writer, pattern string, dirSink *DirectoryOutputSi
 	return nil
 }
 
-func runStream(stdout io.Writer, g *globalFlags, arg string, stdin io.Reader, typeName string, asJSON, compactOut, annotate bool, maxDepth int, showTypes, canonical bool, dirSink *DirectoryOutputSink) error {
-	var r io.Reader
-	if g.file != "" {
-		f, err := os.Open(g.file)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		r = f
-	} else if arg != "" && arg != stdinMarker {
-		r = strings.NewReader(arg)
-	} else {
-		r = stdin
-	}
-
+func runStream(stdout io.Writer, g *globalFlags, r io.Reader, typeName string, asJSON, compactOut, annotate bool, maxDepth int, showTypes, canonical bool, dirSink *DirectoryOutputSink) error {
 	if dirSink != nil {
 		if err := dirSink.EnsureDir(); err != nil {
 			return err
@@ -830,6 +859,103 @@ func looksLikeRawXDR(data []byte) bool {
 		}
 	}
 	return false
+}
+
+// textPayload trims a file payload and rejects an empty one, which is the
+// --file behaviour shared by resolveInput and the binary-aware decode path.
+func textPayload(path string, data []byte) (string, error) {
+	payload := strings.TrimSpace(string(data))
+	if payload == "" {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	return payload, nil
+}
+
+// probeFramedStream reports whether data parses as a framed XDR stream whose
+// first record decodes. It reads one record only, so a large checkpoint costs
+// no more than its first frame.
+func probeFramedStream(data []byte, typeName string) error {
+	parser := lens.NewStreamParser(bytes.NewReader(data))
+	raw, err := parser.Next()
+	if err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		// A zero-length first record is not a framing the parser can follow;
+		// it is the usual sign that the bytes are a single unframed value.
+		return errors.New("first record is empty")
+	}
+	_, err = decodeValue(base64.StdEncoding.EncodeToString(raw), typeName)
+	return err
+}
+
+// isFramingError reports whether err means the bytes claimed a framing the
+// parser could not follow, as opposed to a record that simply failed to decode.
+func isFramingError(err error) bool {
+	return errors.Is(err, lens.ErrInvalidFraming) ||
+		errors.Is(err, lens.ErrPrematureEOF) ||
+		errors.Is(err, lens.ErrRecordTooLarge)
+}
+
+// singleValueFlags are the decode flags that need one decoded value.
+type singleValueFlags struct {
+	interactive   bool
+	selectPath    string
+	rawOutput     bool
+	listCands     bool
+	detectAll     bool
+	validateOnly  bool
+	inspectWASM   bool
+	specPath      string
+	accountFilter string
+	opTypeFilter  string
+}
+
+// names lists the single-value flags that were set.
+func (f singleValueFlags) names() []string {
+	var names []string
+	if f.interactive {
+		names = append(names, "--interactive")
+	}
+	if f.selectPath != "" {
+		names = append(names, "--select")
+	}
+	if f.rawOutput {
+		names = append(names, "--raw")
+	}
+	if f.listCands {
+		names = append(names, "--candidates")
+	}
+	if f.detectAll {
+		names = append(names, "--detect-all")
+	}
+	if f.validateOnly {
+		names = append(names, "--validate-only")
+	}
+	if f.inspectWASM {
+		names = append(names, "--wasm")
+	}
+	if f.specPath != "" {
+		names = append(names, "--spec")
+	}
+	if f.accountFilter != "" {
+		names = append(names, "--account")
+	}
+	if f.opTypeFilter != "" {
+		names = append(names, "--op-type")
+	}
+	return names
+}
+
+// rejectStreamConflicts errors when a flag that needs a single value was set
+// for a file that turned out to be a record stream.
+func (f singleValueFlags) rejectStreamConflicts(path string) error {
+	names := f.names()
+	if len(names) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s need a single XDR value, but %s is a binary record stream; use --stream with --type for record-by-record control",
+		lens.ErrInvalidArgument, strings.Join(names, ", "), path)
 }
 
 // decodeValue decodes a payload, honouring an explicit type when given.

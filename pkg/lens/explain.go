@@ -90,6 +90,10 @@ type OpSummary struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// Auth provides contextual diagnostics for Soroban contract authorization failures.
 	Auth *AuthFailure `json:"auth,omitempty"`
+	// Effects lists the ledger entries this operation created, updated,
+	// removed or restored. It is populated only when transaction metadata was
+	// supplied (see AttachOperationEffects).
+	Effects []LedgerEntryEffect `json:"effects,omitempty"`
 }
 
 // Outcome is the resolved result of a transaction.

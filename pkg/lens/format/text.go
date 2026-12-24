@@ -161,6 +161,22 @@ func (f *SummaryFormatter) operation(b *strings.Builder, op lens.OpSummary) {
 	if op.Source != "" {
 		fmt.Fprintf(b, "      %ssource: %s%s\n", p.Dim, f.link(op.Source), p.Reset)
 	}
+	if len(op.Effects) > 0 {
+		fmt.Fprintf(b, "      %seffects:%s\n", p.Dim, p.Reset)
+		for _, effect := range op.Effects {
+			fmt.Fprintf(b, "        %s%s%s %s", p.Note, effect.Kind, p.Reset, effect.EntryType)
+			if effect.Key != "" {
+				fmt.Fprintf(b, " %s", effect.Key)
+			}
+			if effect.Role != "" {
+				fmt.Fprintf(b, " (%s)", effect.Role)
+			}
+			b.WriteString("\n")
+			for _, change := range effect.Changes {
+				fmt.Fprintf(b, "          %s%s:%s %s\n", p.Key, change.Field, p.Reset, change)
+			}
+		}
+	}
 	for _, warn := range op.Warnings {
 		fmt.Fprintf(b, "      %s%s%s\n", p.Note, warn, p.Reset)
 	}
