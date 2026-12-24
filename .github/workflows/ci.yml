@@ -16,15 +16,17 @@ permissions:
 
 env:
   GO_VERSION: "1.25"
+  GOLANGCI_LINT_VERSION: "v2.12.2"
+  GORELEASER_VERSION: "v2.20.7"
 
 jobs:
   build:
     name: Build and vet
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -54,38 +56,55 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
-      # v7+ is required: .golangci.yml uses the golangci-lint v2 config schema,
-      # which older versions of the action cannot parse.
-      - uses: golangci/golangci-lint-action@v9
+      # v9+ is required: .golangci.yml uses the golangci-lint v2 config schema.
+      # The linter version matches Makefile GOLANGCI_LINT_VERSION.
+      - uses: golangci/golangci-lint-action@d583c34f0599d37dbac4a198b9c83201be380893 # v9.3.0
         with:
-          version: latest
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
 
   test:
-    name: Test
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
-      - name: Test with race detector and coverage
+      - name: Test with race detector and coverage (Linux)
+        if: matrix.os == 'ubuntu-latest'
         run: |
           go test -race -covermode=atomic \
             -coverprofile=coverage.out \
             -coverpkg=./pkg/...,./internal/... \
             ./...
 
+      - name: Test with race detector (macOS)
+        if: matrix.os == 'macos-latest'
+        run: go test -race ./...
+
+      - name: Test (Windows, no race detector)
+        if: matrix.os == 'windows-latest'
+        run: go test ./...
+
       - name: Coverage summary
+        if: matrix.os == 'ubuntu-latest'
         run: |
           go tool cover -func=coverage.out | tail -1
           {
@@ -96,7 +115,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage profile
-        uses: actions/upload-artifact@v7
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
           path: coverage.out
@@ -106,9 +126,9 @@ jobs:
     name: Fuzz smoke test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -120,12 +140,12 @@ jobs:
         run: go test ./pkg/lens -run '^$' -fuzz '^FuzzHexInput$' -fuzztime 10s
 
   cli:
-    name: CLI smoke test
+    name: CLI smoke test (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -213,3 +233,132 @@ jobs:
             (.date | length > 0) and
             (.go_version | startswith("go"))
           '
+
+  cli-windows:
+    name: CLI smoke test (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Build binary with .exe name
+        run: go build -o lens.exe ./cmd/lens
+
+      - name: version --json reports build information
+        run: |
+          $v = ./lens.exe version --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "version failed" }
+          if (-not $v.version -or -not $v.commit -or -not $v.date -or -not $v.go_version.StartsWith("go")) {
+            throw "incomplete version information"
+          }
+
+      - name: decode and JSON output
+        run: |
+          $out = ./lens.exe decode --file testdata/tx_success.env.txt
+          if ($LASTEXITCODE -ne 0) { throw "decode failed" }
+          if (-not ($out -match "TransactionEnvelope")) { throw "decode output missing type" }
+          $json = ./lens.exe decode --json --file testdata/tx_success.env.txt | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "decode --json failed" }
+          if ($json.type -ne "TransactionEnvelope") { throw "decode --json type mismatch" }
+
+      - name: PowerShell stdin piping
+        run: |
+          $out = Get-Content -Raw testdata/tx_success.env.txt | ./lens.exe decode -
+          if ($LASTEXITCODE -ne 0) { throw "stdin decode failed" }
+          if (-not ($out -match "TransactionEnvelope")) { throw "stdin output missing type" }
+
+      - name: CRLF input file
+        run: |
+          $crlf = Join-Path $env:RUNNER_TEMP "crlf.env.txt"
+          $payload = (Get-Content -Raw testdata/tx_success.env.txt).Trim()
+          [System.IO.File]::WriteAllText($crlf, $payload + "`r`n")
+          $out = ./lens.exe decode --file $crlf
+          if ($LASTEXITCODE -ne 0) { throw "CRLF decode failed" }
+          if (-not ($out -match "TransactionEnvelope")) { throw "CRLF output missing type" }
+
+      - name: batch globbing and path handling
+        run: |
+          $batch = Join-Path $env:RUNNER_TEMP "lens-batch"
+          New-Item -ItemType Directory -Force -Path $batch | Out-Null
+          Copy-Item testdata/tx_success.env.txt (Join-Path $batch "a.env.txt")
+          Copy-Item testdata/tx_failed.env.txt (Join-Path $batch "b.env.txt")
+          $pattern = ($batch -replace '\\','/') + "/*.env.txt"
+          $out = ./lens.exe decode --batch $pattern
+          if ($LASTEXITCODE -ne 0) { throw "batch decode failed" }
+          if (-not ($out -match "Batch summary: 2 file\(s\) processed, all succeeded")) {
+            throw "batch summary missing: $out"
+          }
+          if (-not ($out -match "a\.env\.txt") -or -not ($out -match "b\.env\.txt")) {
+            throw "batch output missing a file header"
+          }
+
+      - name: output file creation
+        run: |
+          $outFile = Join-Path $env:RUNNER_TEMP "lens-output.txt"
+          ./lens.exe decode --file testdata/tx_success.env.txt --output $outFile
+          if ($LASTEXITCODE -ne 0) { throw "output file command failed" }
+          $content = Get-Content -Raw $outFile
+          if (-not ($content -match "TransactionEnvelope")) { throw "output file missing content" }
+
+      - name: explain, diff exit codes and asset
+        run: |
+          $explain = ./lens.exe explain --file testdata/tx_failed.env.txt --result-file testdata/tx_failed.res.txt
+          if ($LASTEXITCODE -ne 0) { throw "explain failed" }
+          if (-not ($explain -match "failed at operation 0")) { throw "explain output missing failure" }
+
+          ./lens.exe explain --file testdata/tx_failed.env.txt --result-file testdata/tx_failed.res.txt --fail-on-error | Out-Null
+          if ($LASTEXITCODE -ne 2) { throw "explain --fail-on-error exited $LASTEXITCODE, want 2" }
+
+          ./lens.exe diff --exit-code testdata/tx_soroban.res.txt testdata/tx_failed.res.txt | Out-Null
+          if ($LASTEXITCODE -ne 2) { throw "diff --exit-code exited $LASTEXITCODE, want 2" }
+
+          $asset = ./lens.exe asset --file testdata/asset_usdc.txt
+          if ($LASTEXITCODE -ne 0) { throw "asset failed" }
+          if (-not ($asset -match "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75")) {
+            throw "asset contract id missing"
+          }
+
+      - name: types --json and lint --json
+        run: |
+          $types = ./lens.exe types --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "types failed" }
+          if (-not ($types | Where-Object { $_.name -eq "Hello" -and $_.category -eq "overlay" })) {
+            throw "types index missing Hello overlay type"
+          }
+          $lintJson = ./lens.exe lint --json --file testdata/tx_lint_issues.env.txt
+          $code = $LASTEXITCODE
+          if ($code -ne 0 -and $code -ne 2) { throw "lint failed with exit code $code" }
+          $issues = $lintJson | ConvertFrom-Json
+          if ($issues.Count -lt 1) { throw "lint returned no issues" }
+
+  release-config:
+    name: Release configuration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Validate GoReleaser configuration
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: ${{ env.GORELEASER_VERSION }}
+          args: check
+
+      - name: Build snapshot for all release targets
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: ${{ env.GORELEASER_VERSION }}
+          args: build --snapshot --clean

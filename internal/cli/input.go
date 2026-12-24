@@ -114,7 +114,9 @@ func resolveBatchFiles(pattern string) ([]string, error) {
 		return files, nil
 	}
 
-	matches, err := filepath.Glob(pattern)
+	// filepath.Glob splits on the OS separator, so a forward-slash pattern that
+	// works with os.Stat on Windows would match nothing. Normalise first.
+	matches, err := filepath.Glob(filepath.FromSlash(pattern))
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid batch pattern %q: %w", lens.ErrInvalidArgument, pattern, err)
 	}
