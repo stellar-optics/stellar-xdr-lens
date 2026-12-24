@@ -33,9 +33,8 @@ func newExplainCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Com
 		formatName     string
 		network        string
 		simulationFile string
-		typeName       string
-		previousArg    string
-		previousFile   string
+		envName        string
+		resultEnv      string
 	)
 
 	cmd := &cobra.Command{
@@ -74,6 +73,9 @@ when a previous ConfigUpgradeSet is supplied with --previous or
   # Both: which operation failed, and why
   lens explain "$ENVELOPE" --result "$RESULT"
 
+  # Both, from environment variables
+  lens explain --env TX_ENVELOPE --result-env TX_RESULT
+
   # GitHub-flavored Markdown tables for a report or pull request
   lens explain "$ENVELOPE" --result "$RESULT" --markdown
 
@@ -101,7 +103,19 @@ when a previous ConfigUpgradeSet is supplied with --previous or
 			if simulationFile != "" {
 				return runSimulationExplain(stdout, simulationFile, asJSON, asMarkdown)
 			}
-			payload, err := resolveInput(firstArg(args), g.file, stdin)
+			arg, err := payloadArg(cmd, args, g.file, envName)
+			if err != nil {
+				return err
+			}
+			if cmd.Flags().Changed("result-env") {
+				if resultArg != "" || resultFile != "" {
+					return fmt.Errorf("%w: --result-env cannot be combined with --result or --result-file", lens.ErrInvalidArgument)
+				}
+				if resultArg, err = envPayload("result-env", resultEnv); err != nil {
+					return err
+				}
+			}
+			payload, err := resolveInput(arg, g.file, stdin)
 			if err != nil {
 				return err
 			}
@@ -315,10 +329,14 @@ when a previous ConfigUpgradeSet is supplied with --previous or
 		},
 	}
 
+	cmd.Flags().StringVar(&envName, "env", "",
+		"read the XDR payload from this environment variable")
 	cmd.Flags().StringVar(&resultArg, "result", "",
 		"the base64 TransactionResult that accompanies the envelope")
 	cmd.Flags().StringVar(&resultFile, "result-file", "",
 		"read the TransactionResult from a file")
+	cmd.Flags().StringVar(&resultEnv, "result-env", "",
+		"read the TransactionResult from this environment variable")
 	cmd.Flags().StringVar(&metaArg, "meta", "",
 		"the base64 TransactionMeta to correlate diagnostic events")
 	cmd.Flags().StringVar(&metaFile, "meta-file", "",

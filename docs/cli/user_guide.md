@@ -16,6 +16,7 @@ This guide provides an end-to-end walkthrough of every command, practical Unix p
   - [`lens explain`](#lens-explain)
   - [`lens inspect`](#lens-inspect)
   - [`lens hash`](#lens-hash)
+  - [`lens fingerprint`](#lens-fingerprint)
   - [`lens explore` (TUI)](#lens-explore-tui)
   - [`lens types`](#lens-types)
   - [`lens lint`](#lens-lint)
@@ -37,7 +38,7 @@ This guide provides an end-to-end walkthrough of every command, practical Unix p
 
 1. **100% Offline & Deterministic:** `lens` never connects to the network. It requires no RPC or Horizon node to decode, diff, or explain payloads.
 2. **Safe for Unsigned Data:** Safe to run on untrusted or unpublished pre-signed transactions, keys, and private contract states.
-3. **Unix Pipeline Friendly:** Accepts inputs from arguments, flags (`-f/--file`), or standard input (`stdin`). Exits with strict, pinned status codes.
+3. **Unix Pipeline Friendly:** Accepts inputs from arguments, flags (`-f/--file`), standard input (`stdin`), or, for `decode`, `explain`, `diff` and `lint`, environment variables (`--env`). Exits with strict, pinned status codes.
 
 ---
 
@@ -62,6 +63,7 @@ $ lens decode [base64-payload] [flags]
 | `--type` | `-t` | Explicit XDR type (skips type guessing). See `lens types`. |
 | `--depth` | | Limit tree recursion depth (0 = unlimited). |
 | `--show-types` | | Annotate each node with its concrete XDR type. |
+| `--env` | | Read the payload from the named environment variable. |
 | `--select`, `--query`| | Query and extract subtrees by dotted path (e.g. `Tx.Fee`, `Signatures[0]`). |
 | `--raw` | | Output raw bytes or base64 of the selected node (used with `--select`). |
 | `--raw-format` | | Format for raw output: `auto`, `base64`, `hex`, `raw`. |
@@ -129,7 +131,8 @@ Structurally compares two XDR structures, isolating exact modified paths, additi
 $ lens diff <operand-a> <operand-b> [flags]
 ```
 
-Operands can be base64 strings, file paths, or `-` for `stdin`.
+Operands can be base64 strings, file paths, or `-` for `stdin`. `--env NAME` reads
+one from an environment variable; variables fill the operands first, in flag order.
 
 #### Common Flags
 
@@ -227,6 +230,23 @@ Transactions require `--network` (`mainnet`, `testnet`, `futurenet` or a passphr
 
 ---
 
+### `lens fingerprint`
+
+Print a stable, type-prefixed hash of any XDR value, for deduplication and content-addressed storage.
+
+```console
+$ lens fingerprint --file testdata/tx_success.env.txt
+TransactionEnvelope:sha256:ca08df3f5f8d1f310d4968aa9262c09ec5f223ed850efc9e3eb73b93a5156413
+$ lens fingerprint --algorithm=blake2b --file testdata/tx_success.env.txt
+TransactionEnvelope:blake2b:0d6da02e683250c77bd388146c7e26daf02dad71f8f2b87cd294070754c997f5
+```
+
+The value is re-serialized to canonical XDR before hashing, so base64 and hex spellings of one value share a fingerprint. Hex input needs `--hex` or a `0x` prefix. `blake2b` is BLAKE2b with a 256-bit digest, and `--json` emits `{type, algorithm, digest}`.
+
+Short values can match several types; pass `--type` when fingerprints are stored or compared. A fingerprint covers the signatures and is not a transaction hash; use `lens hash` for that.
+
+---
+
 ### `lens explain`
 
 Explains transactions, result codes, and execution failures in plain, actionable English.
@@ -240,6 +260,8 @@ $ lens explain <envelope> [flags]
 | Flag | Description |
 |---|---|
 | `--result`, `--result-file` | Accompanied `TransactionResult` payload to identify exact failures. |
+| `--env` | Read the envelope from the named environment variable. |
+| `--result-env` | Read the `TransactionResult` from the named environment variable. |
 | `--meta`, `--meta-file` | Accompanied `TransactionMeta` payload for diagnostic event correlation. |
 | `--isolate` | Pinpoint and output only the single failing operation index. |
 | `--resources` | Soroban resource analysis (CPU instructions, memory, read/write bytes vs limits). |
@@ -380,6 +402,7 @@ The footprint rules are:
 $ lens lint "$ENVELOPE"
 $ cat tx.env | lens lint -
 $ lens lint --quiet "$ENVELOPE"
+$ lens lint --env TX_ENVELOPE
 ```
 
 Exit code `0` means no findings, while `2` means findings were reported.
