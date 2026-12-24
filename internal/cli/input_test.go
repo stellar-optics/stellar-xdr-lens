@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"compress/gzip"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -104,5 +106,111 @@ func TestResolveBatchFilesErrors(t *testing.T) {
 		if _, err := resolveBatchFiles(pattern); !errors.Is(err, lens.ErrInvalidArgument) {
 			t.Errorf("resolveBatchFiles(%q) error = %v, want ErrInvalidArgument", pattern, err)
 		}
+	}
+}
+
+func TestReadFilePayloadDecompressesGzip(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "payload.txt.gz")
+	writeGzipFile(t, path, []byte("AAAA\n"))
+
+	got, err := readFilePayload(path)
+	if err != nil {
+		t.Fatalf("readFilePayload() error = %v", err)
+	}
+	if string(got) != "AAAA\n" {
+		t.Errorf("readFilePayload() = %q, want %q", got, "AAAA\n")
+	}
+}
+
+func TestReadFilePayloadKeepsPlainContent(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "payload.txt")
+	if err := os.WriteFile(path, []byte("AAAA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := readFilePayload(path)
+	if err != nil {
+		t.Fatalf("readFilePayload() error = %v", err)
+	}
+	if string(got) != "AAAA" {
+		t.Errorf("readFilePayload() = %q, want %q", got, "AAAA")
+	}
+}
+
+func TestReadFilePayloadMissingFile(t *testing.T) {
+	t.Parallel()
+
+	if _, err := readFilePayload(filepath.Join(t.TempDir(), "absent.xdr")); err == nil {
+		t.Fatal("readFilePayload() error = nil, want a read error")
+	}
+}
+
+func TestResolveInputReadsGzippedTextFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "payload.txt.gz")
+	writeGzipFile(t, path, []byte("  AAAA  \n"))
+
+	got, err := resolveInput("", path, nil)
+	if err != nil {
+		t.Fatalf("resolveInput() error = %v", err)
+	}
+	if got != "AAAA" {
+		t.Errorf("resolveInput() = %q, want %q", got, "AAAA")
+	}
+}
+
+func TestOpenPayloadFileDecompressesGzip(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "records.xdr.gz")
+	writeGzipFile(t, path, []byte("first\nsecond\n"))
+
+	r, release, err := openPayloadFile(path)
+	if err != nil {
+		t.Fatalf("openPayloadFile() error = %v", err)
+	}
+	defer release()
+
+	got, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("reading payload: %v", err)
+	}
+	if string(got) != "first\nsecond\n" {
+		t.Errorf("payload = %q, want %q", got, "first\nsecond\n")
+	}
+}
+
+func TestIsGzip(t *testing.T) {
+	t.Parallel()
+
+	if isGzip(nil) || isGzip([]byte{0x1f}) || isGzip([]byte("AAAA")) {
+		t.Error("isGzip accepted a non-gzip header")
+	}
+	if !isGzip([]byte{0x1f, 0x8b, 0x08}) {
+		t.Error("isGzip rejected a gzip header")
+	}
+}
+
+func writeGzipFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(data); err != nil {
+		t.Fatalf("compressing payload: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("closing gzip writer: %v", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
 	}
 }

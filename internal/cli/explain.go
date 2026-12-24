@@ -21,6 +21,8 @@ func newExplainCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Com
 		resultFile     string
 		metaArg        string
 		metaFile       string
+		envelopeArg    string
+		envelopeFile   string
 		asJSON         bool
 		asMarkdown     bool
 		verbose        bool
@@ -86,7 +88,10 @@ lumen buying liabilities behind dest_full.`,
 
   # Soroban resource and fee breakdown against protocol limits
   lens explain "$ENVELOPE" --resources
-  lens explain "$ENVELOPE" --meta "$META" --resources`,
+  lens explain "$ENVELOPE" --meta "$META" --resources
+
+  # Ledger entries each operation created, updated or removed, from metadata
+  lens explain --envelope "$ENVELOPE" --meta "$META"`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if simulationFile != "" {
@@ -104,7 +109,7 @@ lumen buying liabilities behind dest_full.`,
 					return err
 				}
 			}
-			payload, err := resolveInput(arg, g.file, stdin)
+			payload, err := resolveEnvelopePayload(arg, envelopeArg, envelopeFile, g, stdin)
 			if err != nil {
 				return err
 			}
@@ -134,6 +139,9 @@ lumen buying liabilities behind dest_full.`,
 
 			if metaVal != nil {
 				lens.AttachDiagnosticEvents(summary, lens.DiagnosticEventsFromValue(metaVal))
+				if err := lens.AttachOperationEffects(summary, metaVal); err != nil {
+					return fmt.Errorf("explaining --meta: %w", err)
+				}
 			}
 
 			var breakdown *lens.ResourceBreakdown
@@ -315,9 +323,13 @@ lumen buying liabilities behind dest_full.`,
 	cmd.Flags().StringVar(&resultEnv, "result-env", "",
 		"read the TransactionResult from this environment variable")
 	cmd.Flags().StringVar(&metaArg, "meta", "",
-		"the base64 TransactionMeta to correlate diagnostic events")
+		"the base64 TransactionMeta to correlate diagnostic events and explain ledger effects")
 	cmd.Flags().StringVar(&metaFile, "meta-file", "",
 		"read the TransactionMeta from a file")
+	cmd.Flags().StringVar(&envelopeArg, "envelope", "",
+		"the base64 TransactionEnvelope to explain (same as the positional payload)")
+	cmd.Flags().StringVar(&envelopeFile, "envelope-file", "",
+		"read the TransactionEnvelope from a file")
 	cmd.Flags().BoolVar(&isolate, "isolate", false,
 		"isolate and pinpoint the exact failing operation index")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the summary as JSON")
@@ -341,6 +353,29 @@ lumen buying liabilities behind dest_full.`,
 		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
 
 	return cmd
+}
+
+// resolveEnvelopePayload resolves the envelope to explain. --envelope and
+// --envelope-file name it explicitly, which is the form that reads well next to
+// --meta; otherwise the positional payload, --file, --env or stdin supply it.
+func resolveEnvelopePayload(arg, envelope, envelopeFile string, g *globalFlags, stdin io.Reader) (string, error) {
+	switch {
+	case envelope != "" && envelopeFile != "":
+		return "", fmt.Errorf("%w: --envelope cannot be combined with --envelope-file", lens.ErrInvalidArgument)
+	case envelopeFile != "":
+		data, err := readFilePayload(envelopeFile)
+		if err != nil {
+			return "", err
+		}
+		return textPayload(envelopeFile, data)
+	case envelope != "":
+		if arg != "" || g.file != "" {
+			return "", fmt.Errorf("%w: --envelope cannot be combined with a payload argument, --file or --env", lens.ErrInvalidArgument)
+		}
+		return strings.TrimSpace(envelope), nil
+	default:
+		return resolveInput(arg, g.file, stdin)
+	}
 }
 
 // runSimulationExplain loads a simulateTransaction RPC response JSON and

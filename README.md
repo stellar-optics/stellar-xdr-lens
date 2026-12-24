@@ -229,6 +229,34 @@ transaction metadata. Soroban XDR does not declare memory usage, so that row is
 shown as `n/a` instead of pretending it is zero. In `--json` mode, `--resources`
 adds a top-level `resources` object next to the summary fields.
 
+#### Ledger effects from transaction metadata
+
+The envelope says what was attempted; `TransactionMeta` says what changed. Pass
+`--meta` (or `--meta-file`) to list the ledger entries each operation created,
+updated, removed or restored:
+
+```console
+$ lens explain --envelope "$ENVELOPE_XDR" --meta "$META_XDR"
+Transaction from GCJNH…ZST6 with 1 operation (payment).
+...
+Operations (1)
+    [0] payment — send 100.0000000 XLM to GBRPY…K2QX
+      effects:
+        UPDATED AccountEntry GCJNH…ZST6 (source)
+          Balance: 500.0000000 → 400.0000000 XLM (-100.0000000)
+        CREATED AccountEntry GBRPY…K2QX
+          Balance: 100.0000000 XLM
+```
+
+`CREATED`, `UPDATED`, `REMOVED` and `RESTORED` effects are reported for every
+ledger entry type, including account, trustline, offer, data, claimable
+balance, liquidity pool, contract data, contract code, config setting and TTL
+entries. Amounts are rendered in their asset's units with the signed delta, and
+the entry that belongs to the operation's source account is marked `(source)`.
+`--envelope` and `--envelope-file` name the envelope explicitly, which reads
+better than a positional payload next to `--meta`. In `--json` mode the same
+data appears as an `effects` array on each operation.
+
 ### `lens decode` — read the structure
 
 ```console
@@ -472,6 +500,27 @@ $ lens decode --stream --file ledger_archive.xdr
 # Verify that XDR input adheres strictly to canonical RFC 4506 encoding (no padding leaks)
 $ lens decode --canonical "$XDR"
 ```
+
+#### Raw binary and gzipped files
+
+`--file` accepts what stellar-core actually writes, not only the base64 copied
+out of Horizon. Raw XDR bytes and gzip-compressed files both decode:
+
+```console
+# A single unframed XDR value
+$ lens decode --file envelope.xdr
+
+# A length-prefixed or RFC 5531 record stream, detected from the bytes
+$ lens decode --file ledger-0001.xdr.gz
+```
+
+A file whose first frame parses as a record stream is decoded record by record;
+anything else is treated as one value. Gzip is recognised by its magic bytes,
+so the `.gz` suffix is neither required nor trusted, and decompression is
+capped so a compressed bomb fails instead of filling memory. Flags that need a
+single value (`--select`, `--raw`, `--wasm`, `--spec`, `--interactive`) are
+rejected for a record stream: use `--stream` with `--type` when you want that
+control.
 
 ### `lens diff` — what changed?
 

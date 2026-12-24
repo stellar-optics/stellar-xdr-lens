@@ -121,6 +121,21 @@ $ lens decode --validate-only -q "$XDR" || exit 1
 input reports the failing stage and byte offset, for example
 `invalid XDR (TransactionEnvelope) at byte offset 40 of 40: truncated payload`.
 
+**7. Reading Raw Binary and Gzipped Files:**
+```console
+# One unframed XDR value straight from disk
+$ lens decode --file envelope.xdr
+
+# A stellar-core checkpoint: length-prefixed or RFC 5531 frames, gzip-compressed
+$ lens decode --file ledger-0001.xdr.gz
+```
+`--file` accepts binary XDR and gzip as well as base64 or hex text. Framing is
+detected from the bytes, so a record stream is decoded record by record and
+anything else is decoded as a single value. Gzip is recognised by its magic
+bytes rather than its name, and decompression is capped. Flags that need one
+value (`--select`, `--raw`, `--wasm`, `--spec`, `--interactive`) are rejected
+for a record stream; use `--stream` with `--type` for that.
+
 ---
 
 ### `lens diff`
@@ -262,7 +277,8 @@ $ lens explain <envelope> [flags]
 | `--result`, `--result-file` | Accompanied `TransactionResult` payload to identify exact failures. |
 | `--env` | Read the envelope from the named environment variable. |
 | `--result-env` | Read the `TransactionResult` from the named environment variable. |
-| `--meta`, `--meta-file` | Accompanied `TransactionMeta` payload for diagnostic event correlation. |
+| `--envelope`, `--envelope-file` | Name the `TransactionEnvelope` explicitly instead of using a positional payload or `--file`. |
+| `--meta`, `--meta-file` | Accompanied `TransactionMeta` payload for diagnostic event correlation and per-operation ledger effects. |
 | `--isolate` | Pinpoint and output only the single failing operation index. |
 | `--resources` | Soroban resource analysis (CPU instructions, memory, read/write bytes vs limits). |
 | `--check-expiry` | Verify `TimeBounds` and `LedgerBounds` validity against current time or reference. |
@@ -293,6 +309,22 @@ Operation 2 failed: op_no_trust
 ```console
 $ lens explain "$ENV_XDR" --result "$RES_XDR" --markdown > failure_report.md
 ```
+
+**4. Listing the Ledger Entries an Operation Changed:**
+```console
+$ lens explain --envelope "$ENVELOPE_XDR" --meta "$META_XDR"
+Operations (1)
+    [0] payment — send 100.0000000 XLM to GBRPY…K2QX
+      effects:
+        UPDATED AccountEntry GCJNH…ZST6 (source)
+          Balance: 500.0000000 → 400.0000000 XLM (-100.0000000)
+        CREATED AccountEntry GBRPY…K2QX
+          Balance: 100.0000000 XLM
+```
+Effects come from the `LedgerEntryChanges` in transaction metadata: `CREATED`,
+`UPDATED`, `REMOVED` and `RESTORED` for every ledger entry type, with amounts
+in their asset's units and the signed delta. They also appear as an `effects`
+array per operation in `--json` output.
 
 ---
 
