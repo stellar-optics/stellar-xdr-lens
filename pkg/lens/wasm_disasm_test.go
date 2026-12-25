@@ -3,6 +3,8 @@ package lens
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -427,4 +429,45 @@ func TestWASMComplexModuleAndInstructions(t *testing.T) {
 	if len(extractedNested) == 0 {
 		t.Errorf("expected non-empty extracted WASM from nested node")
 	}
+}
+
+func loadWASMSeedFromFixture(t testing.TB, name string) []byte {
+	t.Helper()
+	b64Bytes, err := os.ReadFile(filepath.Join("..", "..", "testdata", name))
+	if err != nil {
+		return nil
+	}
+	val, err := DecodeAs(strings.TrimSpace(string(b64Bytes)), "ContractCodeEntry")
+	if err != nil {
+		return nil
+	}
+	entry, ok := val.Raw.(*xdr.ContractCodeEntry)
+	if !ok || entry == nil {
+		return nil
+	}
+	return entry.Code
+}
+
+// FuzzDisassembleWASM fuzzes ParseWASM against arbitrary bytecode seeded with
+// real contract WASM fixtures from testdata.
+func FuzzDisassembleWASM(f *testing.F) {
+	f.Add([]byte{})
+	f.Add([]byte{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00})
+	f.Add([]byte{0x00, 0x61, 0x73, 0x6D, 0x02, 0x00, 0x00, 0x00})
+	f.Add([]byte{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x07})
+	f.Add([]byte{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x0A, 0x07, 0x01, 0x05, 0x01, 0xFF, 0xFF, 0xFF, 0x7F, 0x7F})
+	f.Add(buildSampleWASM())
+
+	for _, fixture := range []string{"contract_code.txt", "contract_code_v1.txt"} {
+		if code := loadWASMSeedFromFixture(f, fixture); len(code) > 0 {
+			f.Add(code)
+		}
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		mod, err := ParseWASM(data)
+		if err == nil && mod != nil {
+			_ = mod.Inspect()
+		}
+	})
 }

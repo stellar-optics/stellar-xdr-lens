@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -2132,4 +2133,27 @@ func TestBuildRemainingClassicOperationVariants(t *testing.T) {
 			t.Errorf("expected strict validation error for %s", op)
 		}
 	}
+}
+
+// FuzzBuildTransactionEnvelopeFromJSON fuzzes both lenient and strict JSON
+// transaction envelope building, seeded with all testdata/tx_*.json fixtures.
+func FuzzBuildTransactionEnvelopeFromJSON(f *testing.F) {
+	f.Add([]byte{})
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`{"invalid`))
+	f.Add([]byte(`{"source_account":"GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW","fee":100,"sequence":1,"operations":[{"type":"payment","destination":"GCJNHFXJEQEY54NPKU4DBMT5WOBJUHMYSFBDAQF4OMTEGJN4BQU7ZST6","amount":"10.5"}]}`))
+	f.Add([]byte(`{"type":"fee_bump","fee_bump":{"fee_source":"GCJNHFXJEQEY54NPKU4DBMT5WOBJUHMYSFBDAQF4OMTEGJN4BQU7ZST6","max_fee":2000,"inner_tx":{"source_account":"GA2JRQOF6EA3HQWDCEDBPPMLYPJCFLDDGYZLEQGMS5SOBQIB3BAFHVAW","fee":100,"sequence":1,"operations":[{"type":"bump_sequence","bump_to":2}]}}}`))
+
+	if matches, err := filepath.Glob(filepath.Join("..", "..", "testdata", "tx_*.json")); err == nil {
+		for _, p := range matches {
+			if data, readErr := os.ReadFile(p); readErr == nil && len(data) > 0 {
+				f.Add(data)
+			}
+		}
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _ = BuildTransactionEnvelopeFromJSON(data)
+		_, _ = BuildTransactionEnvelopeFromJSONStrict(data)
+	})
 }

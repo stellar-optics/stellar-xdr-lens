@@ -3,6 +3,7 @@ package lens
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
@@ -149,6 +151,658 @@ func ParseContractSpec(data []byte) (*ContractSpec, error) {
 	return cs, nil
 }
 
+// ContractSpecSet holds Soroban contract specifications keyed by contract ID
+// (C... strkey), with an optional Default spec used when a value has no
+// contract ID or no contract-specific spec matches.
+type ContractSpecSet struct {
+	ByContract map[string]*ContractSpec
+	Default    *ContractSpec
+}
+
+// NewContractSpecSet allocates an empty ContractSpecSet.
+func NewContractSpecSet() *ContractSpecSet {
+	return &ContractSpecSet{
+		ByContract: make(map[string]*ContractSpec),
+	}
+}
+
+// Add registers spec for contractID. An empty contractID sets the default
+// fallback spec.
+func (s *ContractSpecSet) Add(contractID string, spec *ContractSpec) {
+	if s == nil || spec == nil {
+		return
+	}
+	if contractID == "" {
+		s.Default = spec
+		return
+	}
+	if s.ByContract == nil {
+		s.ByContract = make(map[string]*ContractSpec)
+	}
+	s.ByContract[contractID] = spec
+}
+
+// ForContract returns the spec registered for contractID, falling back to
+// Default when no contract-specific spec is present.
+func (s *ContractSpecSet) ForContract(contractID string) *ContractSpec {
+	if s == nil {
+		return nil
+	}
+	if contractID != "" {
+		if spec, ok := s.ByContract[contractID]; ok {
+			return spec
+		}
+	}
+	return s.Default
+}
+
+// ParseSpecEntry parses a --spec flag value of the form "path" or
+// "contract-id:path". Windows drive-letter paths such as "C:\contract.wasm" are
+// recognised as bare paths.
+func ParseSpecEntry(raw string) (contractID, path string, err error) {
+	if raw == "" {
+		return "", "", fmt.Errorf("%w: empty --spec value", ErrInvalidArgument)
+	}
+	id, rest, hasColon := strings.Cut(raw, ":")
+	if !hasColon {
+		return "", raw, nil
+	}
+	// Treat Windows absolute paths (e.g. C:\foo.wasm or C:/foo.wasm) as bare paths.
+	if len(id) == 1 && isASCIILetter(id[0]) && (strings.HasPrefix(rest, `\`) || strings.HasPrefix(rest, "/")) {
+		return "", raw, nil
+	}
+	if id == "" {
+		return "", "", fmt.Errorf("%w: missing contract id before ':' in --spec %q", ErrInvalidArgument, raw)
+	}
+	if rest == "" {
+		return "", "", fmt.Errorf("%w: missing spec file path after ':' in --spec %q", ErrInvalidArgument, raw)
+	}
+	if _, decErr := strkey.Decode(strkey.VersionByteContract, id); decErr != nil {
+		return "", "", fmt.Errorf("%w: invalid contract id %q in --spec (expected C... strkey): %w", ErrInvalidArgument, id, decErr)
+	}
+	return id, rest, nil
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// LoadContractSpecSet parses each "path" or "contract-id:path" entry and loads
+// the referenced contract specification files.
+func LoadContractSpecSet(entries []string) (*ContractSpecSet, error) {
+	set := NewContractSpecSet()
+	for _, entry := range entries {
+		contractID, path, err := ParseSpecEntry(entry)
+		if err != nil {
+			return nil, err
+		}
+		spec, err := LoadContractSpecFile(path)
+		if err != nil {
+			return nil, err
+		}
+		set.Add(contractID, spec)
+	}
+	return set, nil
+}
+
+// ApplyToValue decorates Soroban nodes in v using the spec matching each
+// node's contract ID (or Default when no contract-specific spec matches).
+func (s *ContractSpecSet) ApplyToValue(v *Value) {
+	if s == nil || v == nil || v.Node == nil {
+		return
+	}
+	s.ApplyToNode(v.Node)
+}
+
+// ApplyToNode walks n and applies contract-specific specs to invocations,
+// events, contract data entries, and ScVal subtrees.
+func (s *ContractSpecSet) ApplyToNode(n *Node) {
+	if s == nil || n == nil {
+		return
+	}
+	s.applyToNode(n, s.Default)
+}
+
+func (s *ContractSpecSet) applyToNode(n *Node, active *ContractSpec) {
+	if n == nil {
+		return
+	}
+
+	switch {
+	case n.Name == "InvokeContract" || n.Name == "ContractFn":
+		contractID := contractIDFromNode(n.Child("ContractAddress"))
+		spec := active
+		if contractID != "" {
+			spec = s.ForContract(contractID)
+		}
+		if spec != nil {
+			r := NewSpecResolver(spec)
+			if spec.applyToInvocation(n, r) {
+				for _, child := range n.Children {
+					if child.Name != "Args" {
+						s.applyToNode(child, spec)
+					}
+				}
+				return
+			}
+		}
+		for _, child := range n.Children {
+			s.applyToNode(child, spec)
+		}
+		return
+
+	case n.TypeName == "ContractEvent":
+		spec := active
+		var handledData *Node
+		if cid := contractIDFromNode(n.Child("ContractId")); cid != "" {
+			spec = s.ForContract(cid)
+		} else if fnCallID, fnName, dataNode := fnCallEventInfo(n); fnCallID != "" {
+			spec = s.ForContract(fnCallID)
+			if spec != nil && fnName != "" && dataNode != nil {
+				if fn, ok := spec.Functions[fnName]; ok {
+					applyFnCallDataNode(NewSpecResolver(spec), fn, dataNode)
+					handledData = dataNode
+				}
+			}
+		}
+		for _, child := range n.Children {
+			s.applyContractEventChild(child, spec, handledData)
+		}
+		return
+
+	case n.TypeName == "ContractDataEntry" || n.TypeName == "LedgerKeyContractData":
+		spec := active
+		if cid := contractIDFromNode(n.Child("Contract")); cid != "" {
+			spec = s.ForContract(cid)
+		}
+		for _, child := range n.Children {
+			s.applyToNode(child, spec)
+		}
+		return
+
+	case isScValNode(n):
+		if active != nil {
+			NewSpecResolver(active).MapScValWithSpec(n, nil)
+		}
+		return
+	}
+
+	for _, child := range n.Children {
+		s.applyToNode(child, active)
+	}
+}
+
+// applyContractEventChild walks children of a ContractEvent while skipping
+// handledData, which was already resolved with typed function arguments.
+func (s *ContractSpecSet) applyContractEventChild(n *Node, active *ContractSpec, handledData *Node) {
+	if n == nil || n == handledData {
+		return
+	}
+	if isScValNode(n) {
+		if active != nil {
+			NewSpecResolver(active).MapScValWithSpec(n, nil)
+		}
+		return
+	}
+	for _, child := range n.Children {
+		s.applyContractEventChild(child, active, handledData)
+	}
+}
+
+// fnCallEventInfo extracts callee contract id, function name, and Data ScVal
+// node from a diagnostic fn_call ContractEvent node.
+func fnCallEventInfo(eventNode *Node) (contractID, fnName string, dataNode *Node) {
+	body := eventNode.Child("Body")
+	if body == nil {
+		return "", "", nil
+	}
+	v0 := body.Child("V0")
+	if v0 == nil {
+		return "", "", nil
+	}
+	topics := v0.Child("Topics")
+	if topics == nil || len(topics.Children) < 3 {
+		return "", "", nil
+	}
+	kind, ok := scValSymbol(topics.Children[0])
+	if !ok || kind != DiagnosticKindFnCall {
+		return "", "", nil
+	}
+	rawID, ok := scValBytes(topics.Children[1])
+	if !ok || len(rawID) != 32 {
+		return "", "", nil
+	}
+	cid, err := strkey.Encode(strkey.VersionByteContract, rawID)
+	if err != nil {
+		return "", "", nil
+	}
+	fn, _ := scValSymbol(topics.Children[2])
+	return cid, fn, v0.Child("Data")
+}
+
+func scValBytes(n *Node) ([]byte, bool) {
+	if !isScValNode(n) {
+		return nil, false
+	}
+	wire, arm := scValArm(n)
+	if wire != "ScValTypeScvBytes" || arm == nil {
+		return nil, false
+	}
+	switch v := arm.Value.(type) {
+	case []byte:
+		return v, true
+	case string:
+		h := strings.TrimPrefix(strings.TrimPrefix(v, "0x"), "0X")
+		b, err := hex.DecodeString(h)
+		if err != nil {
+			return nil, false
+		}
+		return b, true
+	default:
+		return nil, false
+	}
+}
+
+func applyFnCallDataNode(r *SpecResolver, fn xdr.ScSpecFunctionV0, dataNode *Node) {
+	wire, arm := scValArm(dataNode)
+	if wire != "ScValTypeScvVec" || arm == nil {
+		return
+	}
+	for i, argChild := range arm.Children {
+		if i >= len(fn.Inputs) {
+			r.MapScValWithSpec(argChild, nil)
+			continue
+		}
+		input := fn.Inputs[i]
+		argChild.Name = input.Name
+		typeName := specTypeName(input.Type)
+		if argChild.Note == "" {
+			argChild.Note = typeName
+		} else {
+			argChild.Note = typeName + " (" + argChild.Note + ")"
+		}
+		td := input.Type
+		if !r.MapScValWithSpec(argChild, &td) {
+			r.MapScValWithSpec(argChild, nil)
+		}
+	}
+}
+
+// ApplyToSummary enriches a Summary's InvokeContract operation details and
+// diagnostic event entries using contract-specific specs.
+func (s *ContractSpecSet) ApplyToSummary(summary *Summary, primary, meta *Value) {
+	if s == nil || summary == nil {
+		return
+	}
+	if primary != nil {
+		if env, ok := primary.Raw.(*xdr.TransactionEnvelope); ok && env != nil {
+			ops := env.Operations()
+			for i := range summary.Operations {
+				if i >= len(ops) {
+					break
+				}
+				op := ops[i]
+				if op.Body.Type != xdr.OperationTypeInvokeHostFunction {
+					continue
+				}
+				hostOp, ok := op.Body.GetInvokeHostFunctionOp()
+				if !ok || hostOp.HostFunction.Type != xdr.HostFunctionTypeHostFunctionTypeInvokeContract {
+					continue
+				}
+				inv, ok := hostOp.HostFunction.GetInvokeContract()
+				if !ok {
+					continue
+				}
+				cid, err := inv.ContractAddress.String()
+				if err != nil {
+					continue
+				}
+				spec := s.ForContract(cid)
+				if spec == nil {
+					continue
+				}
+				fnName := string(inv.FunctionName)
+				fn, ok := spec.Functions[fnName]
+				if !ok {
+					continue
+				}
+				parts := make([]string, 0, len(inv.Args))
+				for j, arg := range inv.Args {
+					if j < len(fn.Inputs) {
+						td := fn.Inputs[j].Type
+						parts = append(parts, fn.Inputs[j].Name+": "+spec.FormatScVal(arg, &td))
+					} else {
+						parts = append(parts, spec.FormatScVal(arg, nil))
+					}
+				}
+				summary.Operations[i].Detail = fmt.Sprintf("call %s on contract %s (%s)", fnName, shortAddr(cid), strings.Join(parts, ", "))
+			}
+		}
+	}
+
+	if meta != nil && summary.Outcome != nil && len(summary.Outcome.Diagnostics) > 0 {
+		events := DiagnosticEventsFromValue(meta)
+		for i := range summary.Outcome.Diagnostics {
+			if i >= len(events) {
+				break
+			}
+			ds := &summary.Outcome.Diagnostics[i]
+			spec := s.ForContract(ds.ContractID)
+			if spec == nil {
+				continue
+			}
+			body, ok := events[i].Event.Body.GetV0()
+			if !ok {
+				continue
+			}
+			topics := make([]string, len(body.Topics))
+			for j, t := range body.Topics {
+				topics[j] = spec.FormatScVal(t, nil)
+			}
+			ds.Topics = topics
+			if ds.Kind == DiagnosticKindFnCall {
+				if fn, ok := spec.Functions[ds.Function]; ok {
+					if vec, ok := body.Data.GetVec(); ok && vec != nil {
+						parts := make([]string, 0, len(*vec))
+						for j, arg := range *vec {
+							if j < len(fn.Inputs) {
+								td := fn.Inputs[j].Type
+								parts = append(parts, fn.Inputs[j].Name+": "+spec.FormatScVal(arg, &td))
+							} else {
+								parts = append(parts, spec.FormatScVal(arg, nil))
+							}
+						}
+						ds.Data = "[" + strings.Join(parts, ", ") + "]"
+					} else {
+						ds.Data = spec.FormatScVal(body.Data, nil)
+					}
+				} else {
+					ds.Data = spec.FormatScVal(body.Data, nil)
+				}
+			} else {
+				ds.Data = spec.FormatScVal(body.Data, nil)
+			}
+			ds.Text = formatDiagnosticSummary(*ds)
+		}
+	}
+}
+
+// FormatScVal renders val using names from cs when the value matches td (or
+// uniquely matches a declared type when td is nil). Unrecognised values fall
+// back to diagnosticValueString.
+func (cs *ContractSpec) FormatScVal(val xdr.ScVal, td *xdr.ScSpecTypeDef) string {
+	if cs == nil {
+		return diagnosticValueString(val)
+	}
+	if td != nil {
+		if formatted, ok := cs.formatScValTyped(val, *td); ok {
+			return formatted
+		}
+	}
+	if formatted, ok := cs.formatScValInferred(val); ok {
+		return formatted
+	}
+	return diagnosticValueString(val)
+}
+
+func (cs *ContractSpec) formatScValTyped(val xdr.ScVal, td xdr.ScSpecTypeDef) (string, bool) {
+	switch td.Type {
+	case xdr.ScSpecTypeScSpecTypeUdt:
+		if td.Udt == nil {
+			return "", false
+		}
+		return cs.formatScValUDT(val, td.Udt.Name)
+	case xdr.ScSpecTypeScSpecTypeOption:
+		if td.Option == nil {
+			return "", false
+		}
+		if val.Type == xdr.ScValTypeScvVoid {
+			return "None", true
+		}
+		return cs.formatScValTyped(val, td.Option.ValueType)
+	case xdr.ScSpecTypeScSpecTypeVec:
+		if td.Vec == nil || val.Type != xdr.ScValTypeScvVec || val.Vec == nil || *val.Vec == nil {
+			return "", false
+		}
+		vec := **val.Vec
+		parts := make([]string, 0, len(vec))
+		for _, elem := range vec {
+			parts = append(parts, cs.FormatScVal(elem, &td.Vec.ElementType))
+		}
+		return "[" + strings.Join(parts, ", ") + "]", true
+	case xdr.ScSpecTypeScSpecTypeMap:
+		if td.Map == nil || val.Type != xdr.ScValTypeScvMap || val.Map == nil || *val.Map == nil {
+			return "", false
+		}
+		m := **val.Map
+		parts := make([]string, 0, len(m))
+		for _, entry := range m {
+			parts = append(parts, cs.FormatScVal(entry.Key, &td.Map.KeyType)+": "+cs.FormatScVal(entry.Val, &td.Map.ValueType))
+		}
+		return "{" + strings.Join(parts, ", ") + "}", true
+	case xdr.ScSpecTypeScSpecTypeTuple:
+		if td.Tuple == nil || val.Type != xdr.ScValTypeScvVec || val.Vec == nil || *val.Vec == nil {
+			return "", false
+		}
+		vec := **val.Vec
+		if len(vec) != len(td.Tuple.ValueTypes) {
+			return "", false
+		}
+		parts := make([]string, 0, len(vec))
+		for i, elem := range vec {
+			parts = append(parts, cs.FormatScVal(elem, &td.Tuple.ValueTypes[i]))
+		}
+		return "(" + strings.Join(parts, ", ") + ")", true
+	}
+	return diagnosticValueString(val), false
+}
+
+func (cs *ContractSpec) formatScValUDT(val xdr.ScVal, name string) (string, bool) {
+	if st, ok := cs.Structs[name]; ok {
+		return cs.formatScValStruct(val, st)
+	}
+	if un, ok := cs.Unions[name]; ok {
+		return cs.formatScValUnion(val, un)
+	}
+	if en, ok := cs.Enums[name]; ok {
+		return formatScValEnum(val, en.Name, enumCases(en))
+	}
+	if en, ok := cs.ErrorEnums[name]; ok {
+		return formatScValEnum(val, en.Name, errorEnumCases(en))
+	}
+	return "", false
+}
+
+func (cs *ContractSpec) formatScValStruct(val xdr.ScVal, st xdr.ScSpecUdtStructV0) (string, bool) {
+	switch val.Type {
+	case xdr.ScValTypeScvMap:
+		if val.Map == nil || *val.Map == nil {
+			return "", false
+		}
+		m := **val.Map
+		if len(m) != len(st.Fields) {
+			return "", false
+		}
+		fields := make(map[string]xdr.ScSpecUdtStructFieldV0, len(st.Fields))
+		for _, f := range st.Fields {
+			fields[f.Name] = f
+		}
+		parts := make([]string, 0, len(m))
+		for _, entry := range m {
+			sym, ok := entry.Key.GetSym()
+			if !ok {
+				return "", false
+			}
+			f, ok := fields[string(sym)]
+			if !ok {
+				return "", false
+			}
+			ft := f.Type
+			parts = append(parts, f.Name+": "+cs.FormatScVal(entry.Val, &ft))
+		}
+		return st.Name + "{" + strings.Join(parts, ", ") + "}", true
+	case xdr.ScValTypeScvVec:
+		if val.Vec == nil || *val.Vec == nil {
+			return "", false
+		}
+		vec := **val.Vec
+		if len(vec) != len(st.Fields) {
+			return "", false
+		}
+		parts := make([]string, 0, len(vec))
+		for i, elem := range vec {
+			ft := st.Fields[i].Type
+			parts = append(parts, st.Fields[i].Name+": "+cs.FormatScVal(elem, &ft))
+		}
+		return st.Name + "{" + strings.Join(parts, ", ") + "}", true
+	}
+	return "", false
+}
+
+func (cs *ContractSpec) formatScValUnion(val xdr.ScVal, un xdr.ScSpecUdtUnionV0) (string, bool) {
+	if val.Type != xdr.ScValTypeScvVec || val.Vec == nil || *val.Vec == nil || len(**val.Vec) == 0 {
+		return "", false
+	}
+	vec := **val.Vec
+	sym, ok := vec[0].GetSym()
+	if !ok {
+		return "", false
+	}
+	tag := string(sym)
+	for _, c := range un.Cases {
+		if unionCaseName(c) != tag {
+			continue
+		}
+		if c.VoidCase != nil && len(vec) == 1 {
+			return un.Name + "::" + tag, true
+		}
+		if c.TupleCase != nil && len(vec) == len(c.TupleCase.Type)+1 {
+			parts := make([]string, 0, len(c.TupleCase.Type))
+			for i, t := range c.TupleCase.Type {
+				tt := t
+				parts = append(parts, cs.FormatScVal(vec[i+1], &tt))
+			}
+			return un.Name + "::" + tag + "(" + strings.Join(parts, ", ") + ")", true
+		}
+	}
+	return "", false
+}
+
+func formatScValEnum(val xdr.ScVal, enumName string, cases []namedCase) (string, bool) {
+	var v uint32
+	switch val.Type {
+	case xdr.ScValTypeScvU32:
+		if val.U32 == nil {
+			return "", false
+		}
+		v = uint32(*val.U32)
+	case xdr.ScValTypeScvError:
+		if val.Error == nil || val.Error.Type != xdr.ScErrorTypeSceContract || val.Error.ContractCode == nil {
+			return "", false
+		}
+		v = uint32(*val.Error.ContractCode)
+	default:
+		return "", false
+	}
+	for _, c := range cases {
+		if c.value == v {
+			return enumName + "::" + c.name, true
+		}
+	}
+	return "", false
+}
+
+func (cs *ContractSpec) formatScValInferred(val xdr.ScVal) (string, bool) {
+	switch val.Type {
+	case xdr.ScValTypeScvMap:
+		if val.Map == nil || *val.Map == nil {
+			return "", false
+		}
+		m := **val.Map
+		keys := make(map[string]bool, len(m))
+		allSym := true
+		for _, entry := range m {
+			sym, ok := entry.Key.GetSym()
+			if !ok {
+				allSym = false
+				break
+			}
+			keys[string(sym)] = true
+		}
+		if allSym {
+			var found []xdr.ScSpecUdtStructV0
+			for _, name := range sortedKeys(cs.Structs) {
+				st := cs.Structs[name]
+				if len(st.Fields) != len(keys) {
+					continue
+				}
+				all := true
+				for _, f := range st.Fields {
+					if !keys[f.Name] {
+						all = false
+						break
+					}
+				}
+				if all {
+					found = append(found, st)
+				}
+			}
+			if len(found) == 1 {
+				return cs.formatScValStruct(val, found[0])
+			}
+		}
+		changed := false
+		parts := make([]string, 0, len(m))
+		for _, entry := range m {
+			kStr, kOk := cs.formatScValInferred(entry.Key)
+			if !kOk {
+				kStr = diagnosticValueString(entry.Key)
+			} else {
+				changed = true
+			}
+			vStr, vOk := cs.formatScValInferred(entry.Val)
+			if !vOk {
+				vStr = diagnosticValueString(entry.Val)
+			} else {
+				changed = true
+			}
+			parts = append(parts, kStr+": "+vStr)
+		}
+		if changed {
+			return "{" + strings.Join(parts, ", ") + "}", true
+		}
+	case xdr.ScValTypeScvVec:
+		if val.Vec == nil || *val.Vec == nil {
+			return "", false
+		}
+		vec := **val.Vec
+		var found []string
+		for _, name := range sortedKeys(cs.Unions) {
+			if formatted, ok := cs.formatScValUnion(val, cs.Unions[name]); ok {
+				found = append(found, formatted)
+			}
+		}
+		if len(found) == 1 {
+			return found[0], true
+		}
+		changed := false
+		parts := make([]string, 0, len(vec))
+		for _, elem := range vec {
+			eStr, eOk := cs.formatScValInferred(elem)
+			if !eOk {
+				eStr = diagnosticValueString(elem)
+			} else {
+				changed = true
+			}
+			parts = append(parts, eStr)
+		}
+		if changed {
+			return "[" + strings.Join(parts, ", ") + "]", true
+		}
+	}
+	return "", false
+}
+
 // ExtractWasmContractSpec extracts the "contractspecv0" custom section from WebAssembly binary.
 func ExtractWasmContractSpec(wasmData []byte) ([]byte, error) {
 	if len(wasmData) < 8 || !isWasm(wasmData) {
@@ -183,6 +837,10 @@ func ExtractWasmContractSpec(wasmData []byte) ([]byte, error) {
 			nameLen, err := readVarUint32(r)
 			if err != nil {
 				return nil, fmt.Errorf("%w: reading custom section name len: %w", ErrMalformedWASM, err)
+			}
+			if uint64(nameLen) > uint64(r.Len()) || uint64(nameLen) > uint64(sectionLen) {
+				return nil, fmt.Errorf("%w: custom section name claims %d byte(s), %d remain in section %d",
+					ErrMalformedWASM, nameLen, r.Len(), sectionLen)
 			}
 			nameBytes := make([]byte, nameLen)
 			if _, err := io.ReadFull(r, nameBytes); err != nil {
@@ -254,7 +912,7 @@ func readVarUint32(r io.ByteReader) (uint32, error) {
 			break
 		}
 		shift += 7
-		if shift > 35 {
+		if shift >= 35 {
 			return 0, fmt.Errorf("%w: varuint32 overflow", ErrMalformedWASM)
 		}
 	}
