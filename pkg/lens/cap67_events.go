@@ -169,8 +169,8 @@ func cap67AddressText(v xdr.ScVal) string {
 	if v.Type != xdr.ScValTypeScvAddress || v.Address == nil {
 		return ""
 	}
-	s, err := v.Address.String()
-	if err != nil {
+	s, ok := ScAddressString(*v.Address)
+	if !ok {
 		return ""
 	}
 	return s

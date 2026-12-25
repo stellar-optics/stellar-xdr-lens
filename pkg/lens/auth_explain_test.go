@@ -305,6 +305,15 @@ func makeContractFn(contract, function string, args ...xdr.ScVal) xdr.SorobanAut
 	}
 }
 
+func makeContractAddressStr(name string) string {
+	addr := makeContractAddress(name)
+	s, ok := lens.ScAddressString(addr)
+	if !ok {
+		panic("failed to encode test contract address")
+	}
+	return s
+}
+
 func TestFormatAuthTree(t *testing.T) {
 	t.Parallel()
 
@@ -314,19 +323,13 @@ func TestFormatAuthTree(t *testing.T) {
 		}
 
 		out := lens.FormatAuthTree(inv)
-		expected := "└── Authorized Call: TokenContract.balance(user)"
+		expected := "└── Authorized Call: " + makeContractAddressStr("TokenContract") + ".balance(user)"
 		if out != expected {
 			t.Errorf("got:\n%s\nwant:\n%s", out, expected)
 		}
 	})
 
 	t.Run("complex multi-contract authorization tree hierarchy", func(t *testing.T) {
-		// Matches issue hierarchy:
-		// └── Authorized Call: RouterContract.swap(tokenA, tokenB, 1000)
-		//     ├── Sub-Invocation: TokenA.transfer(user, pool, 1000)
-		//     └── Sub-Invocation: Pool.execute_trade(...)
-		//         └── Sub-Invocation: TokenB.transfer(pool, user, 950)
-
 		tokenBTransfer := xdr.SorobanAuthorizedInvocation{
 			Function: makeContractFn("TokenB", "transfer",
 				makeSymbolScVal("pool"),
@@ -364,10 +367,10 @@ func TestFormatAuthTree(t *testing.T) {
 
 		out := lens.FormatAuthTree(routerSwap)
 		expected := strings.Join([]string{
-			"└── Authorized Call: RouterContract.swap(tokenA, tokenB, 1000)",
-			"    ├── Sub-Invocation: TokenA.transfer(user, pool, 1000)",
-			"    └── Sub-Invocation: Pool.execute_trade()",
-			"        └── Sub-Invocation: TokenB.transfer(pool, user, 950)",
+			"└── Authorized Call: " + makeContractAddressStr("RouterContract") + ".swap(tokenA, tokenB, 1000)",
+			"    ├── Sub-Invocation: " + makeContractAddressStr("TokenA") + ".transfer(user, pool, 1000)",
+			"    └── Sub-Invocation: " + makeContractAddressStr("Pool") + ".execute_trade()",
+			"        └── Sub-Invocation: " + makeContractAddressStr("TokenB") + ".transfer(pool, user, 950)",
 		}, "\n")
 
 		if out != expected {
@@ -395,8 +398,8 @@ func TestFormatAuthTree(t *testing.T) {
 
 		out := lens.FormatAuthorizationEntries([]xdr.SorobanAuthorizationEntry{entry1, entry2})
 		expected := strings.Join([]string{
-			"├── Authorized Call: Contract1.op1()",
-			"└── Authorized Call: Contract2.op2()",
+			"├── Authorized Call: " + makeContractAddressStr("Contract1") + ".op1()",
+			"└── Authorized Call: " + makeContractAddressStr("Contract2") + ".op2()",
 		}, "\n")
 
 		if out != expected {
@@ -515,8 +518,9 @@ func TestAuthorizationEntryNodeNestedTree(t *testing.T) {
 	if got := scalarValue(t, n, "RootInvocation.SubInvocations[0].Function"); got != "transfer" {
 		t.Errorf("first sub-invocation function = %v, want transfer", got)
 	}
-	if got := scalarValue(t, n, "RootInvocation.SubInvocations[1].SubInvocations[0].Call"); got != "TokenB.transfer(pool, 950)" {
-		t.Errorf("nested call = %v", got)
+	wantNestedCall := makeContractAddressStr("TokenB") + ".transfer(pool, 950)"
+	if got := scalarValue(t, n, "RootInvocation.SubInvocations[1].SubInvocations[0].Call"); got != wantNestedCall {
+		t.Errorf("nested call = %v, want %q", got, wantNestedCall)
 	}
 	if got := n.Find("RootInvocation.SubInvocations[1].SubInvocations[0].Args"); got == nil || len(got.Children) != 2 {
 		t.Errorf("nested args = %+v, want 2 children", got)
@@ -669,8 +673,9 @@ func TestDecodeAuthorizationEntryAnnotatesTree(t *testing.T) {
 	if tree == nil || len(tree.Children) < 4 {
 		t.Fatalf("InvocationTree = %+v, want one line per invocation", tree)
 	}
-	if first, _ := tree.Children[0].Value.(string); !strings.Contains(first, "Router.swap") {
-		t.Errorf("first tree line = %q, want the root call", first)
+	wantRootCall := makeContractAddressStr("Router") + ".swap"
+	if first, _ := tree.Children[0].Value.(string); !strings.Contains(first, wantRootCall) {
+		t.Errorf("first tree line = %q, want %q", first, wantRootCall)
 	}
 	if note := v.Node.Child("Credentials").Note; !strings.Contains(note, "nonce 3") || !strings.Contains(note, "ledger 250") {
 		t.Errorf("Credentials note = %q", note)

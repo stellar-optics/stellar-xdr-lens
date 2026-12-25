@@ -74,7 +74,7 @@ func registerEnricher(t reflect.Type, fn Enricher) {
 
 func init() {
 	nodeHooks[reflect.TypeOf(xdr.LedgerFootprint{})] = decorateLedgerFootprint
-	nodeHooks[reflect.TypeOf(xdr.ConfigSettingEntry{})] = decorateConfigSettingEntry
+	nodeHooksWithOptions[reflect.TypeOf(xdr.ConfigSettingEntry{})] = decorateConfigSettingEntryWithOptions
 	nodeHooks[reflect.TypeOf(xdr.SorobanAuthorizationEntry{})] = decorateAuthorizationEntry
 	registerDerivedNodeFields(reflect.TypeOf(xdr.SorobanAuthorizationEntry{}), "InvocationTree")
 	registerDerivedNodeFields(reflect.TypeOf(xdr.LedgerFootprint{}), "Persistent", "Temporary", "Instance", "Other")
@@ -293,14 +293,33 @@ func enrichAmountField(fieldName string, rv reflect.Value) (string, bool) {
 // during init; the map is read-only after package initialization.
 var fieldNotes = map[string]func(reflect.Value) (string, bool){}
 
-// enrichField applies the field-name-based renderings: stroop amounts first,
-// then any note registered in fieldNotes. It returns ok=false when the field
+// fieldNotesWithOptions is the options-aware counterpart of fieldNotes for
+// notes that depend on EnrichOptions (such as the ledger close interval).
+var fieldNotesWithOptions = map[string]func(reflect.Value, EnrichOptions) (string, bool){}
+
+// enrichField applies the field-name-based renderings using default options.
+func enrichField(fieldName string, rv reflect.Value) (note string, ok bool) {
+	return enrichFieldWithOptions(fieldName, rv, EnrichOptions{})
+}
+
+// enrichFieldWithOptions applies the field-name-based renderings: stroop
+// amounts first, then any option-aware note registered in
+// fieldNotesWithOptions, then fieldNotes. It returns ok=false when the field
 // has no special rendering, leaving the generic walker output untouched.
 // A note function that panics on a malformed value degrades to no note rather
 // than taking the process down.
-func enrichField(fieldName string, rv reflect.Value) (note string, ok bool) {
+func enrichFieldWithOptions(fieldName string, rv reflect.Value, opts EnrichOptions) (note string, ok bool) {
 	if note, ok := enrichAmountField(fieldName, rv); ok {
 		return note, true
+	}
+	if fn, found := fieldNotesWithOptions[fieldName]; found {
+		defer func() {
+			if r := recover(); r != nil {
+				rethrowFatalRuntimePanic(r)
+				note, ok = "", false
+			}
+		}()
+		return fn(rv, opts)
 	}
 	fn, found := fieldNotes[fieldName]
 	if !found {
@@ -687,29 +706,14 @@ func footprintStorageLevel(key xdr.LedgerKey) string {
 	}
 }
 
-// footprintContractID returns the C... address a contract data key belongs to,
-// or "" when the key carries no contract address. "Where available" is literal:
-// account, trust line, code, config and TTL keys have no contract id, and a
-// contract data key that names an account rather than a contract declines.
-func footprintContractID(key xdr.LedgerKey) (id string) {
+// footprintContractID returns the strkey address a contract data key belongs
+// to, or "" when the key carries no valid ScAddress.
+func footprintContractID(key xdr.LedgerKey) string {
 	if key.Type != xdr.LedgerEntryTypeContractData || key.ContractData == nil {
 		return ""
 	}
-	contract := key.ContractData.Contract
-	if contract.Type != xdr.ScAddressTypeScAddressTypeContract {
-		return ""
-	}
-	// ScAddress.String dereferences its union arm, so a malformed key can
-	// panic inside the SDK. The derived note is optional: losing it is better
-	// than failing the decode.
-	defer func() {
-		if r := recover(); r != nil {
-			rethrowFatalRuntimePanic(r)
-			id = ""
-		}
-	}()
-	addr, err := contract.String()
-	if err != nil {
+	addr, ok := ScAddressString(key.ContractData.Contract)
+	if !ok {
 		return ""
 	}
 	return addr

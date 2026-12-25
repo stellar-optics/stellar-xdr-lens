@@ -231,7 +231,7 @@ func DescribeHostFunctionInvocation(op xdr.InvokeHostFunctionOp) HostFunctionInv
 	case xdr.HostFunctionTypeHostFunctionTypeInvokeContract:
 		inv.Kind = HostFunctionInvokeContract
 		if args, ok := op.HostFunction.GetInvokeContract(); ok {
-			if addr, err := args.ContractAddress.String(); err == nil {
+			if addr, ok := ScAddressString(args.ContractAddress); ok {
 				inv.ContractID = addr
 			}
 			inv.FunctionName = string(args.FunctionName)
@@ -481,40 +481,10 @@ func formatContractIdPreimage(pre xdr.ContractIdPreimage) string {
 }
 
 func formatContractAddress(addr xdr.ScAddress) string {
-	switch addr.Type {
-	case xdr.ScAddressTypeScAddressTypeContract:
-		if addr.ContractId != nil {
-			raw := addr.ContractId[:]
-			name := strings.TrimRight(string(raw), "\x00")
-			if isCleanIdentifier(name) {
-				return name
-			}
-			if s, err := addr.String(); err == nil && s != "" {
-				return s
-			}
-			return fmt.Sprintf("contract:%x", raw[:4])
-		}
-	case xdr.ScAddressTypeScAddressTypeAccount:
-		if addr.AccountId != nil {
-			if s, err := addr.String(); err == nil && s != "" {
-				return s
-			}
-		}
+	if s, ok := ScAddressString(addr); ok {
+		return s
 	}
 	return "unknown_contract"
-}
-
-func isCleanIdentifier(s string) bool {
-	if len(s) == 0 || len(s) > 32 {
-		return false
-	}
-	for i, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (i > 0 && r >= '0' && r <= '9') || r == '_' {
-			continue
-		}
-		return false
-	}
-	return true
 }
 
 // FormatScValShort formats an ScVal into a concise human-readable argument string.
@@ -677,7 +647,7 @@ func DescribeAddressCredentials(creds xdr.SorobanCredentials) (AddressCredential
 	default:
 		info.Kind = "address_with_delegates"
 	}
-	if s, err := ac.Address.String(); err == nil {
+	if s, ok := ScAddressString(ac.Address); ok {
 		info.Address = s
 	}
 	return info, true
@@ -784,9 +754,6 @@ func invocationNode(name string, inv xdr.SorobanAuthorizedInvocation, depth int)
 	n.Children = append(n.Children, &Node{Name: "Call", Kind: KindScalar, Value: FormatContractCall(inv.Function)})
 	if fn := inv.Function.ContractFn; fn != nil && inv.Function.Type == xdr.SorobanAuthorizedFunctionTypeSorobanAuthorizedFunctionTypeContractFn {
 		contract := formatContractAddress(fn.ContractAddress)
-		if s, err := fn.ContractAddress.String(); err == nil && s != "" {
-			contract = s
-		}
 		args := &Node{Name: "Args", Kind: KindList}
 		for _, arg := range fn.Args {
 			args.Children = append(args.Children, &Node{Kind: KindScalar, Value: FormatScValShort(arg)})

@@ -174,6 +174,12 @@ type PreconditionExpiryResult struct {
 // VerifyPreconditionExpiry checks whether transaction preconditions have expired or are not yet valid
 // relative to refTime. If refTime is zero, the current UTC time is used.
 func VerifyPreconditionExpiry(env *xdr.TransactionEnvelope, refTime time.Time) *PreconditionExpiryResult {
+	return VerifyPreconditionExpiryWithOptions(env, refTime, EnrichOptions{})
+}
+
+// VerifyPreconditionExpiryWithOptions is VerifyPreconditionExpiry using opts
+// for the ledger close interval when estimating the current ledger sequence.
+func VerifyPreconditionExpiryWithOptions(env *xdr.TransactionEnvelope, refTime time.Time, opts EnrichOptions) *PreconditionExpiryResult {
 	if env == nil {
 		return nil
 	}
@@ -182,6 +188,7 @@ func VerifyPreconditionExpiry(env *xdr.TransactionEnvelope, refTime time.Time) *
 	} else {
 		refTime = refTime.UTC()
 	}
+	interval := opts.effectiveLedgerCloseInterval()
 
 	result := &PreconditionExpiryResult{
 		Valid:         true,
@@ -217,7 +224,7 @@ func VerifyPreconditionExpiry(env *xdr.TransactionEnvelope, refTime time.Time) *
 	lb := env.LedgerBounds()
 	if lb != nil && (lb.MinLedger != 0 || lb.MaxLedger != 0) {
 		// Estimate current ledger seq relative to anchor
-		estLedger := int64(ttlReferenceLedgerSeq) + int64(refTime.Sub(ttlReferenceCloseTime)/LedgerCloseInterval)
+		estLedger := int64(ttlReferenceLedgerSeq) + int64(refTime.Sub(ttlReferenceCloseTime)/interval)
 		if estLedger < 1 {
 			estLedger = 1
 		}
@@ -248,6 +255,12 @@ func VerifyPreconditionExpiry(env *xdr.TransactionEnvelope, refTime time.Time) *
 
 // CheckPreconditionExpiry checks preconditions of a Value (must be TransactionEnvelope).
 func CheckPreconditionExpiry(v *Value, refTime time.Time) (*PreconditionExpiryResult, error) {
+	return CheckPreconditionExpiryWithOptions(v, refTime, EnrichOptions{})
+}
+
+// CheckPreconditionExpiryWithOptions checks preconditions of a Value using
+// opts for ledger close interval estimation.
+func CheckPreconditionExpiryWithOptions(v *Value, refTime time.Time, opts EnrichOptions) (*PreconditionExpiryResult, error) {
 	if v == nil {
 		return nil, fmt.Errorf("%w: nil value", ErrInvalidArgument)
 	}
@@ -255,7 +268,7 @@ func CheckPreconditionExpiry(v *Value, refTime time.Time) (*PreconditionExpiryRe
 	if !ok {
 		return nil, fmt.Errorf("%w: value is %s, want TransactionEnvelope", ErrInvalidArgument, v.Type)
 	}
-	return VerifyPreconditionExpiry(env, refTime), nil
+	return VerifyPreconditionExpiryWithOptions(env, refTime, opts), nil
 }
 
 // init registers the diagnosis function with the lens framework.

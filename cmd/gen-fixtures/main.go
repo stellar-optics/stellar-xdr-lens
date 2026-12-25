@@ -484,5 +484,43 @@ func main() {
 		writeFixture("config_setting_id", mustMarshal(csID))
 	}
 
+	// ============================================================
+	// 14. Protocol 23 ScAddress kinds wrapped in ScVal
+	// ============================================================
+	{
+		srcAcc := mustAccountID(src)
+		muxedVal := xdr.ScVal{
+			Type: xdr.ScValTypeScvAddress,
+			Address: &xdr.ScAddress{
+				Type: xdr.ScAddressTypeScAddressTypeMuxedAccount,
+				MuxedAccount: &xdr.MuxedEd25519Account{
+					Id:      xdr.Uint64(42),
+					Ed25519: *srcAcc.Ed25519,
+				},
+			},
+		}
+		writeFixture("sc_address_muxed", mustMarshal(muxedVal))
+
+		cbID := makeClaimableBalanceId("B")
+		cbVal := xdr.ScVal{
+			Type: xdr.ScValTypeScvAddress,
+			Address: &xdr.ScAddress{
+				Type:               xdr.ScAddressTypeScAddressTypeClaimableBalance,
+				ClaimableBalanceId: &cbID,
+			},
+		}
+		writeFixture("sc_address_claimable_balance", mustMarshal(cbVal))
+
+		lpID := makePoolId()
+		lpVal := xdr.ScVal{
+			Type: xdr.ScValTypeScvAddress,
+			Address: &xdr.ScAddress{
+				Type:            xdr.ScAddressTypeScAddressTypeLiquidityPool,
+				LiquidityPoolId: &lpID,
+			},
+		}
+		writeFixture("sc_address_liquidity_pool", mustMarshal(lpVal))
+	}
+
 	fmt.Println("All fixtures generated successfully!")
 }

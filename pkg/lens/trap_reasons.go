@@ -337,21 +337,8 @@ func ScValToString(v xdr.ScVal) string {
 }
 
 func formatScAddress(addr xdr.ScAddress) string {
-	switch addr.Type {
-	case xdr.ScAddressTypeScAddressTypeAccount:
-		if acc, ok := addr.GetAccountId(); ok {
-			if id, ok := acc.GetEd25519(); ok {
-				if s, err := strkey.Encode(strkey.VersionByteAccountID, id[:]); err == nil {
-					return s
-				}
-			}
-		}
-	case xdr.ScAddressTypeScAddressTypeContract:
-		if c, ok := addr.GetContractId(); ok {
-			if s, err := strkey.Encode(strkey.VersionByteContract, c[:]); err == nil {
-				return s
-			}
-		}
+	if s, ok := ScAddressString(addr); ok {
+		return s
 	}
 	return "address"
 }

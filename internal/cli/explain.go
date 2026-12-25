@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,6 +35,7 @@ func newExplainCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Com
 		simulationFile string
 		envName        string
 		resultEnv      string
+		ledgerCloseMs  int
 	)
 
 	cmd := &cobra.Command{
@@ -89,6 +91,15 @@ lumen buying liabilities behind dest_full.`,
   lens explain "$ENVELOPE" --meta "$META" --resources`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if ledgerCloseMs < 0 {
+				return fmt.Errorf("%w: --ledger-close-ms must be non-negative, got %d", lens.ErrInvalidArgument, ledgerCloseMs)
+			}
+			decodeCtx := context.Background()
+			var enrichOpts lens.EnrichOptions
+			if ledgerCloseMs > 0 {
+				enrichOpts.LedgerCloseInterval = time.Duration(ledgerCloseMs) * time.Millisecond
+				decodeCtx = lens.WithEnrichOptions(decodeCtx, enrichOpts)
+			}
 			if simulationFile != "" {
 				return runSimulationExplain(stdout, simulationFile, asJSON, asMarkdown)
 			}
@@ -109,12 +120,12 @@ lumen buying liabilities behind dest_full.`,
 				return err
 			}
 
-			primary, err := lens.Decode(payload)
+			primary, err := lens.DecodeContext(decodeCtx, payload)
 			if err != nil {
 				return err
 			}
 
-			summary, resultVal, err := buildSummary(primary, resultArg, resultFile)
+			summary, resultVal, err := buildSummary(decodeCtx, primary, resultArg, resultFile)
 			if err != nil {
 				return err
 			}
@@ -126,7 +137,7 @@ lumen buying liabilities behind dest_full.`,
 			}
 			var metaVal *lens.Value
 			if metaPayload != "" {
-				metaVal, err = lens.Decode(metaPayload)
+				metaVal, err = lens.DecodeContext(decodeCtx, metaPayload)
 				if err != nil {
 					return fmt.Errorf("decoding --meta: %w", err)
 				}
@@ -167,7 +178,7 @@ lumen buying liabilities behind dest_full.`,
 					envVal = primary
 				}
 				if envVal != nil {
-					if expiry, err := lens.CheckPreconditionExpiry(envVal, refTime); err == nil && expiry != nil {
+					if expiry, err := lens.CheckPreconditionExpiryWithOptions(envVal, refTime, enrichOpts); err == nil && expiry != nil {
 						summary.Expiry = expiry
 					}
 				}
@@ -339,6 +350,8 @@ lumen buying liabilities behind dest_full.`,
 		`output format: "sarif" emits SARIF 2.1.0 for GitHub Code Scanning and GitLab Security`)
 	cmd.Flags().StringVar(&network, "network", "public",
 		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
+	cmd.Flags().IntVar(&ledgerCloseMs, "ledger-close-ms", 0,
+		"target ledger close interval in milliseconds for TTL and archival duration estimates (0 uses SCP timing if present, else 5000)")
 
 	return cmd
 }
@@ -382,7 +395,7 @@ func runSimulationExplain(stdout io.Writer, path string, asJSON, asMarkdown bool
 
 // buildSummary decides whether to explain one value or a pair, based on what
 // the user supplied and what the primary payload turned out to be.
-func buildSummary(primary *lens.Value, resultArg, resultFile string) (*lens.Summary, *lens.Value, error) {
+func buildSummary(ctx context.Context, primary *lens.Value, resultArg, resultFile string) (*lens.Summary, *lens.Value, error) {
 	resultPayload, err := readOptional(resultArg, resultFile)
 	if err != nil {
 		return nil, nil, err
@@ -395,7 +408,7 @@ func buildSummary(primary *lens.Value, resultArg, resultFile string) (*lens.Summ
 		return summary, nil, nil
 	}
 
-	result, err := lens.Decode(resultPayload)
+	result, err := lens.DecodeContext(ctx, resultPayload)
 	if err != nil {
 		return nil, nil, fmt.Errorf("decoding --result: %w", err)
 	}

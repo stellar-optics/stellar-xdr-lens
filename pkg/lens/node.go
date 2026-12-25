@@ -9,7 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
+
+	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
 // Kind classifies a Node in the neutral tree.
@@ -403,10 +406,29 @@ func releaseByteScratch(scratch *[]byte, buf []byte) {
 // happens and the map is read-only afterwards, so it needs no locking.
 var nodeHooks = map[reflect.Type]func(*Node, any){}
 
-// runNodeHook invokes the hook registered for rv's type, if any. Hooks walk
-// untrusted input, so one that panics is treated as absent rather than being
-// allowed to take the process down.
+// nodeHooksWithOptions is the options-aware counterpart of nodeHooks for hooks
+// that depend on EnrichOptions (such as the ledger close interval).
+var nodeHooksWithOptions = map[reflect.Type]func(*Node, any, EnrichOptions){}
+
+// runNodeHook invokes the hook registered for rv's type using default options.
 func runNodeHook(n *Node, rv reflect.Value) {
+	runNodeHookWithOptions(n, rv, EnrichOptions{})
+}
+
+// runNodeHookWithOptions invokes the hook registered for rv's type, if any.
+// Hooks walk untrusted input, so one that panics is treated as absent rather
+// than being allowed to take the process down.
+func runNodeHookWithOptions(n *Node, rv reflect.Value, opts EnrichOptions) {
+	if hook, found := nodeHooksWithOptions[rv.Type()]; found {
+		defer func() {
+			if r := recover(); r != nil {
+				rethrowFatalRuntimePanic(r)
+				return
+			}
+		}()
+		hook(n, rv.Interface(), opts)
+		return
+	}
 	hook, found := nodeHooks[rv.Type()]
 	if !found {
 		return
@@ -418,6 +440,53 @@ func runNodeHook(n *Node, rv reflect.Value) {
 		}
 	}()
 	hook(n, rv.Interface())
+}
+
+var scpTimingType = reflect.TypeOf(xdr.ConfigSettingScpTiming{})
+
+// extractScpTimingInterval scans rv for an embedded ConfigSettingScpTiming
+// value with a positive LedgerTargetCloseTimeMilliseconds and returns it as a
+// time.Duration, or 0 if none is present. This allows sibling TTL and archival
+// durations in the same decoded value (e.g. a ConfigUpgradeSet, LedgerCloseMeta
+// or TransactionMeta) to automatically adopt the network's target close time.
+func extractScpTimingInterval(rv reflect.Value, depth int) time.Duration {
+	if depth > maxDepth || !rv.IsValid() {
+		return 0
+	}
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return 0
+		}
+		rv = rv.Elem()
+	}
+	if rv.Type() == scpTimingType {
+		if timing, ok := rv.Interface().(xdr.ConfigSettingScpTiming); ok && timing.LedgerTargetCloseTimeMilliseconds > 0 {
+			return time.Duration(timing.LedgerTargetCloseTimeMilliseconds) * time.Millisecond
+		}
+		return 0
+	}
+	switch rv.Kind() {
+	case reflect.Struct:
+		rt := rv.Type()
+		for i := range rv.NumField() {
+			if rt.Field(i).PkgPath != "" {
+				continue
+			}
+			if d := extractScpTimingInterval(rv.Field(i), depth+1); d > 0 {
+				return d
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return 0
+		}
+		for i := range rv.Len() {
+			if d := extractScpTimingInterval(rv.Index(i), depth+1); d > 0 {
+				return d
+			}
+		}
+	}
+	return 0
 }
 
 // nodeFor builds a Node tree for an arbitrary decoded value. It is the
@@ -437,13 +506,21 @@ func nodeFor(name string, v any) *Node {
 // differ, explain — operates on Node. Keeping the reflection confined here is
 // deliberate: adding a new output format never requires touching reflect.
 func buildNode(name string, rv reflect.Value, depth int) *Node {
-	return buildNodeCancel(nil, name, rv, depth)
+	return buildNodeWithOptions(nil, EnrichOptions{}, name, rv, depth)
 }
 
 // buildNodeCancel is buildNode with periodic cancellation checks. Once c has
 // stopped the partial tree is meaningless and the caller must discard it.
 func buildNodeCancel(c *canceller, name string, rv reflect.Value, depth int) *Node {
-	b := treeBuilder{c: c}
+	return buildNodeWithOptions(c, EnrichOptions{}, name, rv, depth)
+}
+
+// buildNodeWithOptions is buildNodeCancel carrying EnrichOptions. At the root
+// (depth == 0), if no explicit LedgerCloseInterval was configured, any
+// ConfigSettingScpTiming present in rv supplies the interval for sibling
+// durations in the same decoded value.
+func buildNodeWithOptions(c *canceller, opts EnrichOptions, name string, rv reflect.Value, depth int) *Node {
+	b := treeBuilder{c: c, opts: opts}
 	return b.build(name, rv, depth)
 }
 
@@ -455,6 +532,7 @@ func buildNodeCancel(c *canceller, name string, rv reflect.Value, depth int) *No
 // only the branches it visits.
 type treeBuilder struct {
 	c        *canceller
+	opts     EnrichOptions
 	deferred map[*Node]deferredChildren
 }
 
@@ -477,7 +555,7 @@ func (b *treeBuilder) expand(n *Node) {
 func (b *treeBuilder) complete(n *Node) {
 	if d, ok := b.deferred[n]; ok {
 		delete(b.deferred, n)
-		whole := treeBuilder{c: b.c}
+		whole := treeBuilder{c: b.c, opts: b.opts}
 		whole.fill(n, d.rv, d.depth)
 		return
 	}
@@ -494,8 +572,12 @@ func (b *treeBuilder) container(n *Node, rv reflect.Value, depth int) *Node {
 		b.fill(n, rv, depth)
 		return n
 	}
-	if _, hooked := nodeHooks[rv.Type()]; hooked {
-		whole := treeBuilder{c: b.c}
+	_, hooked := nodeHooks[rv.Type()]
+	if !hooked {
+		_, hooked = nodeHooksWithOptions[rv.Type()]
+	}
+	if hooked {
+		whole := treeBuilder{c: b.c, opts: b.opts}
 		whole.fill(n, rv, depth)
 		return n
 	}
@@ -510,6 +592,11 @@ func (b *treeBuilder) build(name string, rv reflect.Value, depth int) *Node {
 	}
 	if depth > maxDepth {
 		return &Node{Name: name, Kind: KindScalar, Value: "<max depth exceeded>"}
+	}
+	if depth == 0 && b.opts.LedgerCloseInterval <= 0 {
+		if d := extractScpTimingInterval(rv, 0); d > 0 {
+			b.opts.LedgerCloseInterval = d
+		}
 	}
 
 	// Unwrap pointers and interfaces. A nil pointer means an absent union arm
@@ -603,7 +690,7 @@ func (b *treeBuilder) fill(n *Node, rv reflect.Value, depth int) {
 			// Field-name formatting (amounts, protocol versions, ledger
 			// counts) depends on the field, not just the type, so it is
 			// applied here rather than in the type registry.
-			if note, ok := enrichField(f.Name, rv.Field(i)); ok {
+			if note, ok := enrichFieldWithOptions(f.Name, rv.Field(i), b.opts); ok {
 				child.Note = note
 			}
 			// Field notes go further and key on the containing struct too,
@@ -615,7 +702,7 @@ func (b *treeBuilder) fill(n *Node, rv reflect.Value, depth int) {
 			children = append(children, child)
 		}
 		n.Children = releaseChildScratch(scratch, children)
-		runNodeHook(n, rv)
+		runNodeHookWithOptions(n, rv, b.opts)
 
 	case reflect.Slice, reflect.Array:
 		if rv.Len() > 0 {

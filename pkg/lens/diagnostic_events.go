@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/stellar/go-stellar-sdk/strkey"
@@ -89,7 +90,7 @@ func formatScVal(v xdr.ScVal) string {
 		}
 	case xdr.ScValTypeScvAddress:
 		if v.Address != nil {
-			if s, err := v.Address.String(); err == nil {
+			if s, ok := ScAddressString(*v.Address); ok {
 				return s
 			}
 		}
@@ -119,16 +120,78 @@ func formatScVal(v xdr.ScVal) string {
 	return v.Type.String()
 }
 
-// enrichScAddress renders any Soroban address arm — account or contract — as
-// its strkey form, which is what the SDK's own String method produces.
+// ScAddressString encodes any of the five Protocol 23 ScAddress arms as its
+// canonical Stellar strkey: G... (account), C... (contract), M... (muxed
+// account), B... (claimable balance) or L... (liquidity pool). It returns
+// ("", false) when the address has an unknown discriminant or a missing union
+// arm, without panicking.
+func ScAddressString(addr xdr.ScAddress) (string, bool) {
+	switch addr.Type {
+	case xdr.ScAddressTypeScAddressTypeAccount:
+		if addr.AccountId == nil || addr.AccountId.Type != xdr.PublicKeyTypePublicKeyTypeEd25519 || addr.AccountId.Ed25519 == nil {
+			return "", false
+		}
+		s, err := strkey.Encode(strkey.VersionByteAccountID, addr.AccountId.Ed25519[:])
+		return s, err == nil && s != ""
+
+	case xdr.ScAddressTypeScAddressTypeContract:
+		if addr.ContractId == nil {
+			return "", false
+		}
+		s, err := strkey.Encode(strkey.VersionByteContract, addr.ContractId[:])
+		return s, err == nil && s != ""
+
+	case xdr.ScAddressTypeScAddressTypeMuxedAccount:
+		if addr.MuxedAccount == nil {
+			return "", false
+		}
+		muxed := xdr.MuxedAccount{
+			Type: xdr.CryptoKeyTypeKeyTypeMuxedEd25519,
+			Med25519: &xdr.MuxedAccountMed25519{
+				Id:      addr.MuxedAccount.Id,
+				Ed25519: addr.MuxedAccount.Ed25519,
+			},
+		}
+		s, err := muxed.GetAddress()
+		return s, err == nil && s != ""
+
+	case xdr.ScAddressTypeScAddressTypeClaimableBalance:
+		if addr.ClaimableBalanceId == nil {
+			return "", false
+		}
+		if addr.ClaimableBalanceId.Type == xdr.ClaimableBalanceIdTypeClaimableBalanceIdTypeV0 &&
+			addr.ClaimableBalanceId.V0 == nil {
+			return "", false
+		}
+		s, err := addr.ClaimableBalanceId.EncodeToStrkey()
+		return s, err == nil && s != ""
+
+	case xdr.ScAddressTypeScAddressTypeLiquidityPool:
+		if addr.LiquidityPoolId == nil {
+			return "", false
+		}
+		s, err := strkey.Encode(strkey.VersionByteLiquidityPool, addr.LiquidityPoolId[:])
+		return s, err == nil && s != ""
+
+	default:
+		return "", false
+	}
+}
+
+// enrichScAddress renders any Soroban address arm — account, contract, muxed
+// account, claimable balance or liquidity pool — as its canonical strkey.
+// Muxed accounts also carry their subaccount id in the note.
 func enrichScAddress(rv reflect.Value) (string, any, bool) {
 	addr, valid := rv.Interface().(xdr.ScAddress)
 	if !valid {
 		return "", nil, false
 	}
-	str, err := addr.String()
-	if err != nil || str == "" {
+	str, ok := ScAddressString(addr)
+	if !ok {
 		return "", nil, false
+	}
+	if addr.Type == xdr.ScAddressTypeScAddressTypeMuxedAccount && addr.MuxedAccount != nil {
+		return "muxed id " + strconv.FormatUint(uint64(addr.MuxedAccount.Id), 10), str, true
 	}
 	return "", str, true
 }

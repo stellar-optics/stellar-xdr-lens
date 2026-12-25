@@ -3,6 +3,7 @@ package lens
 import (
 	"encoding/hex"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"time"
@@ -23,10 +24,10 @@ func init() {
 	// ≈ 5 seconds. We render an approximate wall-clock duration alongside the
 	// raw count so developers can immediately see the practical meaning.
 	// SamplePeriod is also ledger-counted; the same note applies.
-	fieldNotes["MaxEntryTtl"] = ledgerCountNote
-	fieldNotes["MinTemporaryTtl"] = ledgerCountNote
-	fieldNotes["MinPersistentTtl"] = ledgerCountNote
-	fieldNotes["LiveSorobanStateSizeWindowSamplePeriod"] = ledgerCountNote
+	fieldNotesWithOptions["MaxEntryTtl"] = ledgerCountNoteWithOptions
+	fieldNotesWithOptions["MinTemporaryTtl"] = ledgerCountNoteWithOptions
+	fieldNotesWithOptions["MinPersistentTtl"] = ledgerCountNoteWithOptions
+	fieldNotesWithOptions["LiveSorobanStateSizeWindowSamplePeriod"] = ledgerCountNoteWithOptions
 
 	fieldNotes["ContractMaxSizeBytes"] = contractMaxSizeBytesNote
 	fieldNotes["ContractDataKeySizeBytes"] = contractMaxSizeBytesNote
@@ -39,7 +40,7 @@ func init() {
 	fieldNotes["TxMaxSizeBytes"] = contractMaxSizeBytesNote
 	fieldNotes["TxMaxContractEventsSizeBytes"] = contractMaxSizeBytesNote
 
-	nodeHooks[reflect.TypeOf(xdr.ConfigSettingEntry{})] = decorateConfigSettingEntry
+	nodeHooksWithOptions[reflect.TypeOf(xdr.ConfigSettingEntry{})] = decorateConfigSettingEntryWithOptions
 	registerEnricher(reflect.TypeOf(xdr.ConfigSettingId(0)), enrichConfigSettingId)
 	registerEnricher(reflect.TypeOf(xdr.ContractCostType(0)), enrichContractCostType)
 	registerDerivedNodeFields(reflect.TypeOf(xdr.ContractCostParamEntry{}), "CostType")
@@ -116,9 +117,10 @@ func formatCPUInstructions(insns uint64) string {
 	}
 }
 
-// decorateConfigSettingEntry decorates ConfigSettingEntry nodes and their children
-// with human-readable units for Protocol 20/21 settings.
-func decorateConfigSettingEntry(n *Node, raw any) {
+// decorateConfigSettingEntryWithOptions decorates ConfigSettingEntry nodes and
+// their children with human-readable units, using opts for ledger-to-time
+// conversions.
+func decorateConfigSettingEntryWithOptions(n *Node, raw any, opts EnrichOptions) {
 	entry, ok := raw.(xdr.ConfigSettingEntry)
 	if !ok {
 		return
@@ -197,13 +199,44 @@ func decorateConfigSettingEntry(n *Node, raw any) {
 	case xdr.ConfigSettingIdConfigSettingStateArchival:
 		if entry.StateArchivalSettings != nil {
 			s := entry.StateArchivalSettings
-			minDays := float64(s.MinTemporaryTtl*5) / (24 * 3600)
-			maxDays := float64(s.MaxEntryTtl*5) / (24 * 3600)
+			intervalSec := opts.effectiveLedgerCloseInterval().Seconds()
+			minDays := (float64(s.MinTemporaryTtl) * intervalSec) / (24 * 3600)
+			maxDays := (float64(s.MaxEntryTtl) * intervalSec) / (24 * 3600)
 			n.Note = fmt.Sprintf("TTL: min %.1f days (%d ledgers), max %.1f days (%d ledgers)",
 				minDays, s.MinTemporaryTtl, maxDays, s.MaxEntryTtl)
 			if child := n.Child("StateArchivalSettings"); child != nil {
 				child.Note = fmt.Sprintf("min TTL: %.1f days (%d ledgers), max TTL: %.1f days (%d ledgers)",
 					minDays, s.MinTemporaryTtl, maxDays, s.MaxEntryTtl)
+			}
+		}
+
+	case xdr.ConfigSettingIdConfigSettingScpTiming:
+		if entry.ContractScpTiming != nil {
+			t := entry.ContractScpTiming
+			target := time.Duration(t.LedgerTargetCloseTimeMilliseconds) * time.Millisecond
+			nomInit := time.Duration(t.NominationTimeoutInitialMilliseconds) * time.Millisecond
+			nomInc := time.Duration(t.NominationTimeoutIncrementMilliseconds) * time.Millisecond
+			balInit := time.Duration(t.BallotTimeoutInitialMilliseconds) * time.Millisecond
+			balInc := time.Duration(t.BallotTimeoutIncrementMilliseconds) * time.Millisecond
+			n.Note = fmt.Sprintf("target ledger close time: %s (%d ms)", target, t.LedgerTargetCloseTimeMilliseconds)
+			if child := n.Child("ContractScpTiming"); child != nil {
+				child.Note = fmt.Sprintf("target close: %s, nomination timeout: %s +%s, ballot timeout: %s +%s",
+					target, nomInit, nomInc, balInit, balInc)
+				if m := child.Child("LedgerTargetCloseTimeMilliseconds"); m != nil {
+					m.Note = fmt.Sprintf("%s target close time", target)
+				}
+				if m := child.Child("NominationTimeoutInitialMilliseconds"); m != nil {
+					m.Note = nomInit.String()
+				}
+				if m := child.Child("NominationTimeoutIncrementMilliseconds"); m != nil {
+					m.Note = nomInc.String()
+				}
+				if m := child.Child("BallotTimeoutInitialMilliseconds"); m != nil {
+					m.Note = balInit.String()
+				}
+				if m := child.Child("BallotTimeoutIncrementMilliseconds"); m != nil {
+					m.Note = balInc.String()
+				}
 			}
 		}
 
@@ -585,8 +618,8 @@ func ledgerKeySummary(key xdr.LedgerKey) (string, bool) {
 		if key.ContractData == nil {
 			return "", false
 		}
-		contractStr, err := key.ContractData.Contract.String()
-		if err != nil {
+		contractStr, ok := ScAddressString(key.ContractData.Contract)
+		if !ok {
 			return "", false
 		}
 		// The ScVal key is the distinguishing part of a contract data key.
@@ -645,14 +678,10 @@ func scvalShortKey(v xdr.ScVal) string {
 		}
 		return "bytes:" + hex.EncodeToString(b)
 	case xdr.ScValTypeScvAddress:
-		// ScAddress contains a type and optional hash. Check validity.
-		if v.Address.Type == xdr.ScAddressTypeScAddressTypeContract &&
-			v.Address.ContractId != nil {
-			addr, err := v.Address.String()
-			if err != nil {
-				return "address:<error>"
+		if v.Address != nil {
+			if addr, ok := ScAddressString(*v.Address); ok {
+				return "address:" + addr
 			}
-			return "address:" + addr
 		}
 		return "address:<invalid>"
 	default:
@@ -724,24 +753,25 @@ func enrichConfigSettingId(rv reflect.Value) (string, any, bool) {
 	return "", fmt.Sprintf("%s (%s)", id.String(), configSettingShortName(id)), true
 }
 
-// ledgerCountNote renders a ledger-count field (Uint32) as an approximate
-// wall-clock duration at the protocol's default 5-second target close time.
-// The note uses "≈" and states the assumption explicitly.
-func ledgerCountNote(rv reflect.Value) (string, bool) {
+// ledgerCountNoteWithOptions renders a ledger-count field (Uint32) as an
+// approximate wall-clock duration using opts.effectiveLedgerCloseInterval().
+// Multiplication is performed in float64 to avoid uint32/int64 overflow for
+// large TTLs such as math.MaxUint32.
+func ledgerCountNoteWithOptions(rv reflect.Value, opts EnrichOptions) (string, bool) {
 	v, ok := rv.Interface().(xdr.Uint32)
 	if !ok {
 		return "", false
 	}
-	ledgers := uint64(v)
-	seconds := ledgers * 5 // 5s per ledger (default target close time)
-	d := time.Duration(seconds) * time.Second
+	interval := opts.effectiveLedgerCloseInterval()
+	totalSeconds := float64(v) * interval.Seconds()
 
 	var human string
-	if d >= 24*time.Hour {
-		days := float64(d) / (24 * float64(time.Hour))
+	if totalSeconds >= 24*3600 {
+		days := totalSeconds / (24 * 3600)
 		human = fmt.Sprintf("≈%.1f days", days)
 	} else {
+		d := time.Duration(math.Round(totalSeconds * float64(time.Second)))
 		human = "≈" + d.String()
 	}
-	return human + " (at 5s per ledger)", true
+	return human + " (at " + interval.String() + " per ledger)", true
 }

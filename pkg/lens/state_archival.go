@@ -1,6 +1,7 @@
 package lens
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"reflect"
@@ -11,6 +12,48 @@ import (
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
+// EnrichOptions configures how decoded XDR values are enriched with
+// human-readable notes. Zero-value fields use the protocol defaults.
+type EnrichOptions struct {
+	// LedgerCloseInterval is the target time between ledger closes used to
+	// convert ledger counts and TTLs into approximate wall-clock durations.
+	// When zero or negative, LedgerCloseInterval (5s) is used unless an SCP
+	// timing setting is present in the decoded value.
+	LedgerCloseInterval time.Duration
+}
+
+type enrichOptionsKey struct{}
+
+// WithEnrichOptions returns a copy of ctx carrying opts for enrichment during
+// DecodeContext, DecodeAsContext and DetectContext.
+func WithEnrichOptions(ctx context.Context, opts EnrichOptions) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, enrichOptionsKey{}, opts)
+}
+
+// EnrichOptionsFromContext returns the EnrichOptions attached to ctx, or the
+// zero value (defaults) if none are set.
+func EnrichOptionsFromContext(ctx context.Context) EnrichOptions {
+	if ctx == nil {
+		return EnrichOptions{}
+	}
+	if opts, ok := ctx.Value(enrichOptionsKey{}).(EnrichOptions); ok {
+		return opts
+	}
+	return EnrichOptions{}
+}
+
+// effectiveLedgerCloseInterval returns the configured ledger close interval,
+// falling back to the protocol default LedgerCloseInterval (5s) when unset.
+func (o EnrichOptions) effectiveLedgerCloseInterval() time.Duration {
+	if o.LedgerCloseInterval > 0 {
+		return o.LedgerCloseInterval
+	}
+	return LedgerCloseInterval
+}
+
 // Soroban's state archival keeps the live ledger bounded by giving every
 // contract entry a time to live. A TTLEntry records when the entry it belongs
 // to expires; a TTL ledger key identifies that record; and the eviction
@@ -20,7 +63,7 @@ import (
 func init() {
 	// A TTL is a ledger sequence, not a duration: rendering the field as the
 	// absolute ledger it points at answers "when does this expire" directly.
-	fieldNotes["LiveUntilLedgerSeq"] = liveUntilLedgerNote
+	fieldNotesWithOptions["LiveUntilLedgerSeq"] = liveUntilLedgerNoteWithOptions
 	nodeHooks[reflect.TypeOf(xdr.TtlEntry{})] = enrichTtlEntry
 	nodeHooks[reflect.TypeOf(xdr.LedgerKeyTtl{})] = enrichTtlEntry
 	nodeHooks[reflect.TypeOf(xdr.LedgerCloseMetaV1{})] = enrichEvictionMeta
@@ -45,6 +88,23 @@ const ttlReferenceLedgerSeq uint32 = 64_990_097
 
 var ttlReferenceCloseTime = time.Date(2026, time.October, 17, 11, 24, 27, 0, time.UTC)
 
+// TTLExpiryAtWithInterval estimates the close time of liveUntilLedgerSeq given
+// a reference ledger, its close time, and the ledger close interval. When
+// interval <= 0, LedgerCloseInterval (5s) is used.
+func TTLExpiryAtWithInterval(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTime time.Time, interval time.Duration) (time.Time, bool) {
+	if liveUntilLedgerSeq == 0 || referenceCloseTime.IsZero() {
+		return time.Time{}, false
+	}
+	if interval <= 0 {
+		interval = LedgerCloseInterval
+	}
+	delta := int64(liveUntilLedgerSeq) - int64(referenceLedgerSeq)
+	// Float64 seconds arithmetic avoids int64 nanosecond Duration overflow for
+	// large uint32 ledger deltas while supporting sub-second intervals (e.g. 2500ms).
+	seconds := int64(math.Round(float64(delta) * interval.Seconds()))
+	return time.Unix(referenceCloseTime.Unix()+seconds, 0).UTC(), true
+}
+
 // TTLExpiryAt estimates the close time of liveUntilLedgerSeq given a reference
 // ledger and the time that ledger closed. Ledger sequences advance by the
 // target interval, so the offset from the reference is
@@ -55,14 +115,14 @@ var ttlReferenceCloseTime = time.Date(2026, time.October, 17, 11, 24, 27, 0, tim
 // recorded Mainnet one. A zero liveUntilLedgerSeq means the entry has already
 // expired and has no future expiry to estimate; ok is false then.
 func TTLExpiryAt(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTime time.Time) (time.Time, bool) {
-	if liveUntilLedgerSeq == 0 || referenceCloseTime.IsZero() {
-		return time.Time{}, false
-	}
-	delta := int64(liveUntilLedgerSeq) - int64(referenceLedgerSeq)
-	// Seconds arithmetic rather than time.Duration: a full uint32 ledger
-	// delta can exceed the ~292-year range of a nanosecond Duration.
-	seconds := delta * int64(LedgerCloseInterval/time.Second)
-	return time.Unix(referenceCloseTime.Unix()+seconds, 0).UTC(), true
+	return TTLExpiryAtWithInterval(referenceLedgerSeq, liveUntilLedgerSeq, referenceCloseTime, LedgerCloseInterval)
+}
+
+// EstimateTTLExpiryWithInterval estimates when an entry that is live through
+// liveUntilLedgerSeq expires, using the Mainnet reference ledger close and the
+// given ledger close interval.
+func EstimateTTLExpiryWithInterval(liveUntilLedgerSeq uint32, interval time.Duration) (time.Time, bool) {
+	return TTLExpiryAtWithInterval(ttlReferenceLedgerSeq, liveUntilLedgerSeq, ttlReferenceCloseTime, interval)
 }
 
 // EstimateTTLExpiry estimates when an entry that is live through
@@ -70,7 +130,31 @@ func TTLExpiryAt(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTi
 // recorded in this package. It is offline and deterministic; the result is an
 // estimate because real close intervals vary around the target.
 func EstimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
-	return TTLExpiryAt(ttlReferenceLedgerSeq, liveUntilLedgerSeq, ttlReferenceCloseTime)
+	return EstimateTTLExpiryWithInterval(liveUntilLedgerSeq, LedgerCloseInterval)
+}
+
+// FormatTtlRemainingWithInterval formats the remaining life of a Soroban entry
+// relative to currentLedger using the given ledger close interval. When
+// interval <= 0, LedgerCloseInterval (5s) is used.
+func FormatTtlRemainingWithInterval(liveUntil uint32, currentLedger uint32, interval time.Duration) string {
+	if liveUntil == 0 || liveUntil <= currentLedger {
+		return "EXPIRED / ARCHIVED"
+	}
+	if interval <= 0 {
+		interval = LedgerCloseInterval
+	}
+	remaining := liveUntil - currentLedger
+	totalSeconds := float64(remaining) * interval.Seconds()
+	days := totalSeconds / (24 * 3600)
+	if days >= 1 {
+		return fmt.Sprintf("~%.0f days remaining (%s ledgers)", days, formatCount(remaining))
+	}
+	hours := totalSeconds / 3600
+	if hours >= 1 {
+		return fmt.Sprintf("~%.0f hours remaining (%s ledgers)", hours, formatCount(remaining))
+	}
+	minutes := totalSeconds / 60
+	return fmt.Sprintf("~%.0f minutes remaining (%s ledgers)", minutes, formatCount(remaining))
 }
 
 // FormatTtlRemaining formats the remaining life of a Soroban entry relative to
@@ -80,21 +164,7 @@ func EstimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
 // uses LedgerCloseInterval (5 s per ledger) and is explicitly labelled as
 // approximate.
 func FormatTtlRemaining(liveUntil uint32, currentLedger uint32) string {
-	if liveUntil == 0 || liveUntil <= currentLedger {
-		return "EXPIRED / ARCHIVED"
-	}
-	remaining := liveUntil - currentLedger
-	dur := time.Duration(remaining) * LedgerCloseInterval
-	days := dur.Hours() / 24
-	if days >= 1 {
-		return fmt.Sprintf("~%.0f days remaining (%s ledgers)", days, formatCount(remaining))
-	}
-	hours := dur.Hours()
-	if hours >= 1 {
-		return fmt.Sprintf("~%.0f hours remaining (%s ledgers)", hours, formatCount(remaining))
-	}
-	minutes := dur.Minutes()
-	return fmt.Sprintf("~%.0f minutes remaining (%s ledgers)", minutes, formatCount(remaining))
+	return FormatTtlRemainingWithInterval(liveUntil, currentLedger, LedgerCloseInterval)
 }
 
 // formatCount formats an integer with comma thousands separators.
@@ -119,6 +189,10 @@ func formatCount(n uint32) string {
 // means the entry has already expired — archived if persistent, deleted
 // forever if temporary — and has no future date to estimate.
 func liveUntilLedgerNote(rv reflect.Value) (string, bool) {
+	return liveUntilLedgerNoteWithOptions(rv, EnrichOptions{})
+}
+
+func liveUntilLedgerNoteWithOptions(rv reflect.Value, opts EnrichOptions) (string, bool) {
 	v, ok := rv.Interface().(xdr.Uint32)
 	if !ok {
 		return "", false
@@ -127,7 +201,7 @@ func liveUntilLedgerNote(rv reflect.Value) (string, bool) {
 		return "already expired (evict at next close)", true
 	}
 	note := fmt.Sprintf("live through ledger %d", uint64(v))
-	if expiry, ok := EstimateTTLExpiry(uint32(v)); ok {
+	if expiry, ok := EstimateTTLExpiryWithInterval(uint32(v), opts.effectiveLedgerCloseInterval()); ok {
 		note += fmt.Sprintf(" (~%s)", expiry.Format(time.RFC3339))
 	}
 	return note, true
@@ -232,18 +306,30 @@ func enrichTtlEntry(n *Node, v any) {
 	}
 }
 
+// LedgerToDurationWithInterval converts a count of ledgers to its estimated
+// wall-clock duration based on interval. When interval <= 0,
+// LedgerCloseInterval (5s) is used. Values that would overflow time.Duration
+// clamp to math.MaxInt64.
+func LedgerToDurationWithInterval(ledgers uint32, interval time.Duration) time.Duration {
+	if interval <= 0 {
+		interval = LedgerCloseInterval
+	}
+	ns := float64(ledgers) * float64(interval)
+	if ns >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(math.Round(ns))
+}
+
 // LedgerToDuration converts a count of ledgers to its estimated wall-clock
 // duration based on the target LedgerCloseInterval.
 func LedgerToDuration(ledgers uint32) time.Duration {
-	return time.Duration(ledgers) * LedgerCloseInterval
+	return LedgerToDurationWithInterval(ledgers, LedgerCloseInterval)
 }
 
-// TTLDeltaNote computes the signed ledger delta between two LiveUntilLedgerSeq
-// values and returns a short human-readable annotation such as
-// "+17280 ledgers (~24h)" or "-100 ledgers (~8m20s)".
-// It returns the empty string when the values cannot be interpreted as ledger
-// sequence numbers or when the delta is zero.
-func TTLDeltaNote(before, after any) string {
+// TTLDeltaNoteWithInterval computes the signed ledger delta between two
+// LiveUntilLedgerSeq values using the given ledger close interval.
+func TTLDeltaNoteWithInterval(before, after any, interval time.Duration) string {
 	bv, okB := toLedgerSeq(before)
 	av, okA := toLedgerSeq(after)
 	if !okB || !okA {
@@ -257,12 +343,21 @@ func TTLDeltaNote(before, after any) string {
 	if absDelta < 0 {
 		absDelta = -absDelta
 	}
-	dur := LedgerToDuration(uint32(absDelta))
+	dur := LedgerToDurationWithInterval(uint32(absDelta), interval)
 	sign := "+"
 	if delta < 0 {
 		sign = ""
 	}
 	return fmt.Sprintf("%s%d ledgers (~%s)", sign, delta, formatLedgerDuration(dur))
+}
+
+// TTLDeltaNote computes the signed ledger delta between two LiveUntilLedgerSeq
+// values and returns a short human-readable annotation such as
+// "+17280 ledgers (~24h)" or "-100 ledgers (~8m20s)".
+// It returns the empty string when the values cannot be interpreted as ledger
+// sequence numbers or when the delta is zero.
+func TTLDeltaNote(before, after any) string {
+	return TTLDeltaNoteWithInterval(before, after, LedgerCloseInterval)
 }
 
 // toLedgerSeq extracts a uint32 ledger sequence from common value types
