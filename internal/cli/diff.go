@@ -186,7 +186,7 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 				if jsonPatch || unified || sideBySide || statsOnly || summaryOnly || footprintMode {
 					return fmt.Errorf("%w: --base supports only the text and --json output formats", lens.ErrInvalidArgument)
 				}
-				return runThreeWayDiff(stdout, baseXDR, operands[0], operands[1], typeName, asJSON, g.quiet, exitDiff, stdin)
+				return runThreeWayDiff(stdout, baseXDR, operands[0], operands[1], typeName, asJSON, g.quiet, exitDiff, stdin, g.maxInputSize)
 			}
 			if len(operands) != 2 {
 				return fmt.Errorf("%w: diff needs two values; use --base BASE for a three-way diff", lens.ErrInvalidArgument)
@@ -202,7 +202,7 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 				return fmt.Errorf("%w: --mask-paths does not apply to --footprint", lens.ErrInvalidArgument)
 			}
 
-			left, right, err := readOperandPair(operands[0], operands[1], stdin)
+			left, right, err := readOperandPair(operands[0], operands[1], stdin, g.maxInputSize)
 			if err != nil {
 				return err
 			}
@@ -433,16 +433,16 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 
 // runThreeWayDiff compares left and right against a common base and reports
 // each changed path as left-only, right-only, both-same, or conflict.
-func runThreeWayDiff(stdout io.Writer, baseArg string, leftOperand, rightOperand diffOperand, typeName string, asJSON, quietMode, exitDiff bool, stdin io.Reader) error {
-	basePayload, err := readOperand(baseArg, stdin)
+func runThreeWayDiff(stdout io.Writer, baseArg string, leftOperand, rightOperand diffOperand, typeName string, asJSON, quietMode, exitDiff bool, stdin io.Reader, maxInputSize ...int64) error {
+	basePayload, err := readOperand(baseArg, stdin, maxInputSize...)
 	if err != nil {
 		return fmt.Errorf("reading base value: %w", err)
 	}
-	leftPayload, err := leftOperand.read(stdin)
+	leftPayload, err := leftOperand.read(stdin, maxInputSize...)
 	if err != nil {
 		return fmt.Errorf("reading left value: %w", err)
 	}
-	rightPayload, err := rightOperand.read(stdin)
+	rightPayload, err := rightOperand.read(stdin, maxInputSize...)
 	if err != nil {
 		return fmt.Errorf("reading right value: %w", err)
 	}
@@ -700,9 +700,9 @@ func runTimeSeriesDiff(stdout io.Writer, args []string, typeName string, asJSON,
 
 // readOperandPair resolves both diff operands. When both are "-", stdin is read
 // once and must hold exactly two non-empty lines.
-func readOperandPair(a, b diffOperand, stdin io.Reader) (left, right string, err error) {
+func readOperandPair(a, b diffOperand, stdin io.Reader, maxInputSize ...int64) (left, right string, err error) {
 	if a.value == stdinMarker && b.value == stdinMarker {
-		all, err := a.read(stdin)
+		all, err := a.read(stdin, maxInputSize...)
 		if err != nil {
 			return "", "", err
 		}
@@ -718,10 +718,10 @@ func readOperandPair(a, b diffOperand, stdin io.Reader) (left, right string, err
 		}
 		return records[0], records[1], nil
 	}
-	if left, err = a.read(stdin); err != nil {
+	if left, err = a.read(stdin, maxInputSize...); err != nil {
 		return "", "", fmt.Errorf("reading first value: %w", err)
 	}
-	if right, err = b.read(stdin); err != nil {
+	if right, err = b.read(stdin, maxInputSize...); err != nil {
 		return "", "", fmt.Errorf("reading second value: %w", err)
 	}
 	return left, right, nil
@@ -729,16 +729,22 @@ func readOperandPair(a, b diffOperand, stdin io.Reader) (left, right string, err
 
 // readOperand resolves a diff operand: "-" for stdin, "@path" to force a file,
 // then an existing file path, and otherwise base64 XDR.
-func readOperand(arg string, stdin io.Reader) (string, error) {
+func readOperand(arg string, stdin io.Reader, maxInputSize ...int64) (string, error) {
+	limit := inputSizeLimit(maxInputSize)
 	if arg == stdinMarker {
-		b, err := io.ReadAll(stdin)
+		b, err := readAllLimited(stdin, limit)
 		if err != nil {
 			return "", fmt.Errorf("reading stdin: %w", err)
 		}
 		return strings.TrimSpace(string(b)), nil
 	}
 	if path, ok := strings.CutPrefix(arg, "@"); ok {
-		b, err := os.ReadFile(path)
+		f, err := os.Open(path)
+		if err != nil {
+			return "", fmt.Errorf("reading %s: %w", path, err)
+		}
+		defer f.Close()
+		b, err := readAllLimited(f, limit)
 		if err != nil {
 			return "", fmt.Errorf("reading %s: %w", path, err)
 		}
@@ -746,11 +752,19 @@ func readOperand(arg string, stdin io.Reader) (string, error) {
 	}
 	// Prefer an existing file, so a path is never mistaken for base64.
 	if info, err := os.Stat(arg); err == nil && !info.IsDir() {
-		b, err := os.ReadFile(arg)
+		f, err := os.Open(arg)
+		if err != nil {
+			return "", fmt.Errorf("reading %s: %w", arg, err)
+		}
+		defer f.Close()
+		b, err := readAllLimited(f, limit)
 		if err != nil {
 			return "", fmt.Errorf("reading %s: %w", arg, err)
 		}
 		return strings.TrimSpace(string(b)), nil
+	}
+	if int64(len(arg)) > limit {
+		return "", fmt.Errorf("input exceeds maximum size of %d bytes", limit)
 	}
 	return strings.TrimSpace(arg), nil
 }

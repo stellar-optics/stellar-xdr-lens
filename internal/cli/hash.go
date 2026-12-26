@@ -29,7 +29,7 @@ func newHashCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comman
   lens hash --file ledger_header.txt --json`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			payload, err := resolveInput(firstArg(args), g.file, stdin)
+			payload, err := resolveInput(firstArg(args), g.file, stdin, g.maxInputSize)
 			if err != nil {
 				return err
 			}

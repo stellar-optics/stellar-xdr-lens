@@ -95,6 +95,9 @@ type globalFlags struct {
 	// redactAddresses masks Stellar public keys in command output. It is
 	// applied to the whole stream at the sink so every formatter is covered.
 	redactAddresses bool
+	// maxInputSize is the maximum number of bytes accepted from arguments,
+	// files, standard input and diff operands.
+	maxInputSize int64
 }
 
 // Execute builds and runs the root command. It returns an error rather than
@@ -160,6 +163,8 @@ unsigned transactions and works in CI.`,
 		"write command output to a file instead of standard output")
 	root.PersistentFlags().BoolVar(&g.redactAddresses, "redact-addresses", false,
 		"mask Stellar public keys in output, keeping only their first and last four characters")
+	root.PersistentFlags().Int64Var(&g.maxInputSize, "max-input-size", 256*1024*1024,
+		"maximum input size in bytes")
 
 	// Replace cobra's generic completion command with ours, so `lens
 	// completion bash` and friends are documented behaviour of this tool.

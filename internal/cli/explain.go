@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -91,7 +90,7 @@ lumen buying liabilities behind dest_full.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if simulationFile != "" {
-				return runSimulationExplain(stdout, simulationFile, asJSON, asMarkdown)
+				return runSimulationExplain(stdout, simulationFile, asJSON, asMarkdown, g.maxInputSize)
 			}
 			arg, err := payloadArg(cmd, args, g.file, envName)
 			if err != nil {
@@ -105,7 +104,7 @@ lumen buying liabilities behind dest_full.`,
 					return err
 				}
 			}
-			payload, err := resolveInput(arg, g.file, stdin)
+			payload, err := resolveInput(arg, g.file, stdin, g.maxInputSize)
 			if err != nil {
 				return err
 			}
@@ -120,13 +119,13 @@ lumen buying liabilities behind dest_full.`,
 				return err
 			}
 
-			summary, resultVal, err := buildSummary(primary, resultArg, resultFile)
+			summary, resultVal, err := buildSummary(primary, resultArg, resultFile, g.maxInputSize)
 			if err != nil {
 				return err
 			}
 
 			// Handle optional metadata correlation for Soroban trapped host calls
-			metaPayload, err := readOptional(metaArg, metaFile)
+			metaPayload, err := readOptional(metaArg, metaFile, g.maxInputSize)
 			if err != nil {
 				return err
 			}
@@ -378,8 +377,8 @@ lumen buying liabilities behind dest_full.`,
 
 // runSimulationExplain loads a simulateTransaction RPC response JSON and
 // renders its outcome, refundable fee, resource usage and restore preamble.
-func runSimulationExplain(stdout io.Writer, path string, asJSON, asMarkdown bool) error {
-	b, err := os.ReadFile(path)
+func runSimulationExplain(stdout io.Writer, path string, asJSON, asMarkdown bool, maxInputSize ...int64) error {
+	b, err := readFileLimited(path, inputSizeLimit(maxInputSize))
 	if err != nil {
 		return fmt.Errorf("reading simulation response: %w", err)
 	}
@@ -415,8 +414,8 @@ func runSimulationExplain(stdout io.Writer, path string, asJSON, asMarkdown bool
 
 // buildSummary decides whether to explain one value or a pair, based on what
 // the user supplied and what the primary payload turned out to be.
-func buildSummary(primary *lens.Value, resultArg, resultFile string) (*lens.Summary, *lens.Value, error) {
-	resultPayload, err := readOptional(resultArg, resultFile)
+func buildSummary(primary *lens.Value, resultArg, resultFile string, maxInputSize ...int64) (*lens.Summary, *lens.Value, error) {
+	resultPayload, err := readOptional(resultArg, resultFile, maxInputSize...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -440,9 +439,9 @@ func buildSummary(primary *lens.Value, resultArg, resultFile string) (*lens.Summ
 }
 
 // readOptional resolves an optional payload from an inline value or a file.
-func readOptional(inline, file string) (string, error) {
+func readOptional(inline, file string, maxInputSize ...int64) (string, error) {
 	if file != "" {
-		b, err := os.ReadFile(file)
+		b, err := readFileLimited(file, inputSizeLimit(maxInputSize))
 		if err != nil {
 			return "", fmt.Errorf("reading %s: %w", file, err)
 		}

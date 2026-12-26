@@ -93,7 +93,7 @@ that GitHub Code Scanning and VS Code can ingest. Use --base-fee, --rules,
 			if err != nil {
 				return err
 			}
-			payload, err := resolveInput(arg, g.file, stdin)
+			payload, err := resolveInput(arg, g.file, stdin, g.maxInputSize)
 			if err != nil {
 				return err
 			}
