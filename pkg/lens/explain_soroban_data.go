@@ -316,8 +316,8 @@ func scValFootprintLabel(v xdr.ScVal) string {
 		}
 	case xdr.ScValTypeScvBool:
 		if v.B != nil {
-			return fmt.Sprintf("Bool(%t)", bool(*v.B))
+			return fmt.Sprintf("Bool(%t)", *v.B)
 		}
 	}
-	return fmt.Sprintf("%s", strings.TrimPrefix(v.Type.String(), "ScValTypeScv"))
+	return strings.TrimPrefix(v.Type.String(), "ScValTypeScv")
 }
