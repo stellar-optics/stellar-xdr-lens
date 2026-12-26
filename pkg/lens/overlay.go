@@ -26,9 +26,9 @@ func init() {
 	// a peer id and a validator identity are the same ed25519 key rendered
 	// as the same strkey address. Only the overlay-specific shapes need
 	// their own handlers.
-	enricherFor[reflect.TypeOf(xdr.PeerAddress{})] = enrichPeerAddress
-	enricherFor[reflect.TypeOf(xdr.Curve25519Public{})] = enrichCurve25519Public
-	enricherFor[reflect.TypeOf(xdr.MessageType(0))] = enrichMessageType
+	registerEnricher(reflect.TypeOf(xdr.PeerAddress{}), enrichPeerAddress)
+	registerEnricher(reflect.TypeOf(xdr.Curve25519Public{}), enrichCurve25519Public)
+	registerEnricher(reflect.TypeOf(xdr.MessageType(0)), enrichMessageType)
 }
 
 // enrichPeerAddress renders a peer address as host:port, the form used in
