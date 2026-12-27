@@ -43,15 +43,17 @@ type DiffRenderer func(w io.Writer, d *lens.DiffResult, left, right *lens.Value)
 // ValueOptions carries the options the CLI derives from its flags when it
 // constructs a value formatter.
 type ValueOptions struct {
-	Palette    Palette
-	MaxDepth   int
-	ShowTypes  bool
-	Hyperlinks string
-	Indent     string
-	Compact    bool
-	Annotate   bool
-	CSVRaw     bool
-	Network    string
+	Palette     Palette
+	MaxDepth    int
+	ShowTypes   bool
+	Hyperlinks  string
+	Indent      string
+	Compact     bool
+	Annotate    bool
+	CSVRaw      bool
+	Network     string
+	FieldsExpr  string
+	ColumnsExpr string
 }
 
 // SummaryOptions carries the options for a summary formatter.
@@ -202,7 +204,7 @@ func NewDefaultRegistry() *Registry {
 			} else if indent == "" {
 				indent = "  "
 			}
-			return NewJSONFormatter(WithIndent(indent), WithAnnotations(o.Annotate))
+			return NewJSONFormatter(WithIndent(indent), WithAnnotations(o.Annotate), WithFieldExpr(o.FieldsExpr))
 		},
 		NewSummary: func(o SummaryOptions) SummaryRenderer {
 			return &summaryJSONRenderer{indent: o.Indent}
@@ -268,6 +270,16 @@ func NewDefaultRegistry() *Registry {
 		Name: "html", Capabilities: CapValue | CapSummary, BinarySafe: true, Extension: "html",
 		NewValue:   func(ValueOptions) ValueRenderer { return NewHTMLFormatter() },
 		NewSummary: func(SummaryOptions) SummaryRenderer { return NewHTMLFormatter() },
+	})
+	r.Register(Entry{
+		Name: "html-interactive", Capabilities: CapValue, BinarySafe: true, Extension: "html",
+		NewValue: func(ValueOptions) ValueRenderer { return NewInteractiveHTMLFormatter() },
+	})
+	r.Register(Entry{
+		Name: "table", Capabilities: CapValue, BinarySafe: true, Extension: "txt",
+		NewValue: func(o ValueOptions) ValueRenderer {
+			return NewTableFormatter(WithTableColumnsExpr(o.ColumnsExpr))
+		},
 	})
 	r.Register(Entry{
 		Name: "mermaid", Capabilities: CapValue, BinarySafe: true, Extension: "mmd",
