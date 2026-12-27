@@ -83,7 +83,7 @@ func DiffWASM(oldWASM, newWASM []byte) (*WASMDiff, error) {
 	return diff, nil
 }
 
-func indexExports(mod *WASMModule) map[string]WASMExport {
+func indexExports(mod *wASMModule) map[string]WASMExport {
 	m := make(map[string]WASMExport, len(mod.Exports))
 	for _, e := range mod.Exports {
 		m[e.Name] = e
