@@ -992,3 +992,42 @@ func TestLintTimeBoundsExpired(t *testing.T) {
 		}
 	})
 }
+
+func TestLintNumericMemoText(t *testing.T) {
+	withMemo := func(m xdr.Memo) *xdr.TransactionEnvelope {
+		env := lintEnvelope(100, []xdr.Operation{lintBumpOp()}, xdr.Preconditions{})
+		env.V1.Tx.Memo = m
+		return env
+	}
+	text := func(s string) xdr.Memo { return xdr.Memo{Type: xdr.MemoTypeMemoText, Text: &s} }
+	id := xdr.Uint64(12345678)
+
+	cases := []struct {
+		name string
+		memo xdr.Memo
+		want bool
+	}{
+		{"numeric text", text("12345678"), true},
+		{"max uint64", text("18446744073709551615"), true},
+		{"leading zeros", text("0012345"), true},
+		{"over uint64", text("18446744073709551616"), false},
+		{"over 20 digits", text("123456789012345678901"), false},
+		{"hex looking", text("0xdeadbeef"), false},
+		{"plain text", text("rent for may"), false},
+		{"mixed", text("123abc"), false},
+		{"empty", text(""), false},
+		{"memo id", xdr.Memo{Type: xdr.MemoTypeMemoId, Id: &id}, false},
+		{"no memo", xdr.Memo{Type: xdr.MemoTypeMemoNone}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := findLintIssue(lens.LintEnvelope(withMemo(tc.memo)), "numeric-memo-text")
+			if (issue != nil) != tc.want {
+				t.Fatalf("flagged = %v, want %v (%+v)", issue != nil, tc.want, issue)
+			}
+			if issue != nil && issue.Severity != lens.LintWarning {
+				t.Fatalf("severity = %v, want WARN", issue.Severity)
+			}
+		})
+	}
+}

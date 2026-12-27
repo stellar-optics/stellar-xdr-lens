@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -259,6 +260,11 @@ var lintRules = []LintRule{
 		Description: "the transaction's upper time bound is in the past",
 		Check:       lintTimeBoundsExpired,
 	},
+	{
+		Name:        "numeric-memo-text",
+		Description: "the memo is text that parses as a uint64, which looks like a memo ID",
+		Check:       lintNumericMemoText,
+	},
 }
 
 // LintRules returns a copy of the registered rules, for documentation,
@@ -415,6 +421,46 @@ func feePath(env *xdr.TransactionEnvelope) string {
 	default:
 		return ""
 	}
+}
+
+// envelopeMemo returns the effective (inner for fee bumps) memo and its path.
+func envelopeMemo(env *xdr.TransactionEnvelope) (xdr.Memo, string, bool) {
+	switch envelopeArm(env) {
+	case variantV1:
+		return env.V1.Tx.Memo, "V1.Tx.Memo", true
+	case variantV0:
+		return env.V0.Tx.Memo, "V0.Tx.Memo", true
+	case variantFeeBump:
+		return env.FeeBump.Tx.InnerTx.V1.Tx.Memo, "FeeBump.Tx.InnerTx.V1.Tx.Memo", true
+	default:
+		return xdr.Memo{}, "", false
+	}
+}
+
+// lintNumericMemoText flags a MemoText that is a pure decimal number fitting in
+// a uint64. Exchanges route deposits by MemoId, so such a value is usually a
+// memo ID set with the wrong memo type. Strings over 20 digits cannot fit and
+// are left alone, as are hex-looking strings; leading zeros still count.
+func lintNumericMemoText(env *xdr.TransactionEnvelope) []LintIssue {
+	memo, path, ok := envelopeMemo(env)
+	if !ok || memo.Type != xdr.MemoTypeMemoText || memo.Text == nil {
+		return nil
+	}
+	text := *memo.Text
+	if text == "" || strings.Trim(text, "0123456789") != "" {
+		return nil
+	}
+	if _, err := strconv.ParseUint(text, 10, 64); err != nil {
+		return nil
+	}
+	return []LintIssue{{
+		Rule:     "numeric-memo-text",
+		Severity: LintWarning,
+		Path:     path,
+		Line:     1,
+		Message:  fmt.Sprintf("memo text %q looks like a memo ID; if this is for an exchange deposit, use MemoId instead", text),
+		Hint:     "MemoText and MemoId are not interchangeable for routing; exchanges typically require MemoId",
+	}}
 }
 
 func envelopeOperations(env *xdr.TransactionEnvelope) []xdr.Operation {
