@@ -87,7 +87,7 @@ func operationSource(op xdr.Operation, fallback string) string {
 // scAddressText renders a Soroban address as its strkey form, falling back to
 // a stable placeholder so a graph never contains an empty identifier.
 func scAddressText(addr xdr.ScAddress) string {
-	if s, err := addr.String(); err == nil && s != "" {
+	if s, ok := lens.ScAddressString(addr); ok {
 		return s
 	}
 	return "unknown"

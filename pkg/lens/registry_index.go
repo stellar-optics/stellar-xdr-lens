@@ -9,28 +9,28 @@ import (
 // strings suitable for filtering the index.
 const (
 	// CategoryTransaction covers envelopes, results and their inner pieces.
-	CategoryTransaction = "transaction"
+	categoryTransaction = "transaction"
 	// CategoryLedger covers ledger-level and bucket-list types.
-	CategoryLedger = "ledger"
+	categoryLedger = "ledger"
 	// CategoryHistory covers the history-archive transaction and result sets.
-	CategoryHistory = "history"
+	categoryHistory = "history"
 	// CategoryOverlay covers peer-to-peer messages exchanged by Core nodes.
-	CategoryOverlay = "overlay"
+	categoryOverlay = "overlay"
 	// CategoryConsensus covers SCP quorum sets, statements and envelopes.
-	CategoryConsensus = "consensus"
+	categoryConsensus = "consensus"
 	// CategorySoroban covers Soroban host, contract and authorization types.
-	CategorySoroban = "soroban"
+	categorySoroban = "soroban"
 	// CategoryStateArchival covers TTL and eviction types.
-	CategoryStateArchival = "state-archival"
+	categoryStateArchival = "state-archival"
 	// CategoryLedgerEntry covers the individual live ledger-entry types.
-	CategoryLedgerEntry = "ledger-entry"
+	categoryLedgerEntry = "ledger-entry"
 	// CategoryPrimitive covers small building blocks that decode from very
 	// few bytes and are frequently ambiguous.
-	CategoryPrimitive = "primitive"
+	categoryPrimitive = "primitive"
 )
 
 // TypeInfo describes one registered XDR type for introspection.
-type TypeInfo struct {
+type typeInfo struct {
 	// Name is the registered type name, as accepted by DecodeAs and --type.
 	Name string `json:"name"`
 	// Category groups the type by purpose; one of the Category* constants.
@@ -54,13 +54,13 @@ type TypeInfo struct {
 // The size estimate is computed from the Go types rather than from a value,
 // which keeps the index usable without decoding anything and keeps the
 // offline-first property: no fixtures or network access are involved.
-func RegistryIndex() []TypeInfo {
+func RegistryIndex() []typeInfo {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
-	infos := make([]TypeInfo, 0, len(registry))
+	infos := make([]typeInfo, 0, len(registry))
 	for _, t := range registry {
 		doc := typeDocs[t.name]
-		infos = append(infos, TypeInfo{
+		infos = append(infos, typeInfo{
 			Name:        t.name,
 			Category:    doc.category,
 			Description: doc.description,
@@ -75,9 +75,9 @@ func RegistryIndex() []TypeInfo {
 // TypesByCategory returns all registered types in the given category, sorted by
 // name. An empty category returns an empty slice (not all types). Category
 // strings are the Category* constants defined in this file.
-func TypesByCategory(category string) []TypeInfo {
+func TypesByCategory(category string) []typeInfo {
 	all := RegistryIndex()
-	out := make([]TypeInfo, 0, len(all))
+	out := make([]typeInfo, 0, len(all))
 	for _, info := range all {
 		if info.Category == category {
 			out = append(out, info)
@@ -95,175 +95,175 @@ type typeDoc struct {
 // typeDocs maps every registered type to its category and description. One
 // entry per registry line; tests fail when the two drift apart.
 var typeDocs = map[string]typeDoc{
-	"AccountEntry": {CategoryLedgerEntry,
+	"AccountEntry": {categoryLedgerEntry,
 		"A funded account: balance, sequence number, signers, thresholds and home domain."},
-	"Asset": {CategoryPrimitive,
+	"Asset": {categoryPrimitive,
 		"A classic asset: native lumens, or a credit asset identified by code and issuer."},
-	"Auth": {CategoryOverlay,
+	"Auth": {categoryOverlay,
 		"A peer's response to a connection request, carrying its authentication flags."},
-	"AuthCert": {CategoryOverlay,
+	"AuthCert": {categoryOverlay,
 		"A short-lived certificate proving a peer holds the key behind its node id."},
-	"BucketEntry": {CategoryLedger,
+	"BucketEntry": {categoryLedger,
 		"One record in a bucket: a live ledger entry, a dead tombstone, or bucket metadata."},
-	"BucketMetadata": {CategoryLedger,
+	"BucketMetadata": {categoryLedger,
 		"Metadata describing a bucket's ledger range and protocol version."},
-	"ClaimableBalanceEntry": {CategoryLedgerEntry,
+	"ClaimableBalanceEntry": {categoryLedgerEntry,
 		"A balance claimable by named claimants, with its predicate and asset."},
-	"ClaimableBalanceId": {CategoryPrimitive,
+	"ClaimableBalanceId": {categoryPrimitive,
 		"The identifier of a claimable balance, one variant per claim predicate shape."},
-	"Claimant": {CategoryLedgerEntry,
+	"Claimant": {categoryLedgerEntry,
 		"A party eligible to claim a balance when its predicate is satisfied."},
-	"ClaimPredicate": {CategoryLedgerEntry,
+	"ClaimPredicate": {categoryLedgerEntry,
 		"A recursive boolean and time condition that controls when a claimable balance can be claimed."},
-	"ContractCodeEntry": {CategoryLedgerEntry,
+	"ContractCodeEntry": {categoryLedgerEntry,
 		"The WASM code of a deployed Soroban contract, with the hash it is keyed by."},
-	"ContractIdPreimage": {CategorySoroban,
+	"ContractIdPreimage": {categorySoroban,
 		"The preimage used to derive a Soroban contract address: either an address+salt pair or a classic asset."},
-	"ContractDataEntry": {CategoryLedgerEntry,
+	"ContractDataEntry": {categoryLedgerEntry,
 		"One Soroban contract data entry: its key, value and storage durability."},
-	"ConfigSettingEntry": {CategoryLedgerEntry,
+	"ConfigSettingEntry": {categoryLedgerEntry,
 		"A Soroban config setting entry: its ID, fee/rent parameters, and storage durability."},
-	"ContractEvent": {CategorySoroban,
+	"ContractEvent": {categorySoroban,
 		"An event emitted by a Soroban contract."},
-	"DataEntry": {CategoryLedgerEntry,
+	"DataEntry": {categoryLedgerEntry,
 		"A key/value data record attached to an account."},
-	"DiagnosticEvent": {CategorySoroban,
+	"DiagnosticEvent": {categorySoroban,
 		"A diagnostic event emitted during Soroban host execution."},
-	"DontHave": {CategoryOverlay,
+	"DontHave": {categoryOverlay,
 		"A peer's reply that it does not hold a requested transaction set or quorum set."},
-	"Error": {CategoryOverlay,
+	"Error": {categoryOverlay,
 		"An overlay error message: a code and a human-readable description."},
-	"EvictionIterator": {CategoryStateArchival,
+	"EvictionIterator": {categoryStateArchival,
 		"The cursor validators use to walk the bucket list for expired entries."},
-	"FeeBumpTransaction": {CategoryTransaction,
+	"FeeBumpTransaction": {categoryTransaction,
 		"A transaction that pays the fee for an inner transaction."},
-	"GeneralizedTransactionSet": {CategoryHistory,
+	"GeneralizedTransactionSet": {categoryHistory,
 		"The versioned transaction set introduced in protocol 19; v1 splits transactions into phases."},
-	"Hello": {CategoryOverlay,
+	"Hello": {categoryOverlay,
 		"A peer's introduction: version, network id, listening port, identity and certificate."},
-	"HotArchiveBucketEntry": {CategoryLedger,
+	"HotArchiveBucketEntry": {categoryLedger,
 		"A record in the hot archive bucket: an archived entry or its live successor."},
-	"LedgerCloseMeta": {CategoryLedger,
+	"LedgerCloseMeta": {categoryLedger,
 		"Everything that happened in one ledger close: header, transactions, results and meta."},
-	"LedgerCloseMetaBatch": {CategoryHistory,
+	"LedgerCloseMetaBatch": {categoryHistory,
 		"Close metadata for a contiguous run of ledgers, as exported for analytics."},
-	"LedgerUpgrade": {CategoryConsensus,
+	"LedgerUpgrade": {categoryConsensus,
 		"A protocol upgrade vote carrying a new ledger version, fee, reserve, or configuration."},
-	"LedgerEntry": {CategoryLedger,
+	"LedgerEntry": {categoryLedger,
 		"One entry in the live ledger state, wrapping the type-specific entry payload."},
-	"LedgerHeader": {CategoryLedger,
+	"LedgerHeader": {categoryLedger,
 		"The consensus header of a ledger: sequence, hashes, totals and protocol parameters."},
-	"LedgerHeaderHistoryEntry": {CategoryLedger,
+	"LedgerHeaderHistoryEntry": {categoryLedger,
 		"A ledger header plus the hash and metadata that link it to its predecessor."},
-	"LedgerBounds": {CategoryPrimitive,
+	"LedgerBounds": {categoryPrimitive,
 		"Ledger sequence bounds for a transaction precondition: min and max ledger numbers."},
-	"LedgerKey": {CategoryLedger,
+	"LedgerKey": {categoryLedger,
 		"The key identifying a ledger entry, one variant per entry type."},
-	"LedgerKeyTtl": {CategoryStateArchival,
+	"LedgerKeyTtl": {categoryStateArchival,
 		"The ledger key identifying a Soroban TTL record."},
-	"LiquidityPoolConstantProductParameters": {CategoryLedgerEntry,
+	"LiquidityPoolConstantProductParameters": {categoryLedgerEntry,
 		"The asset pair and trading fee configuration of a constant product liquidity pool."},
-	"LiquidityPoolEntry": {CategoryLedgerEntry,
+	"LiquidityPoolEntry": {categoryLedgerEntry,
 		"An automated market maker liquidity pool and its reserves."},
-	"Memo": {CategoryPrimitive,
+	"Memo": {categoryPrimitive,
 		"The memo attached to a transaction: text, id, hash or nothing."},
-	"OfferEntry": {CategoryLedgerEntry,
+	"OfferEntry": {categoryLedgerEntry,
 		"An open offer on the order book."},
-	"Operation": {CategoryTransaction,
+	"Operation": {categoryTransaction,
 		"A single operation with its source account and type-specific body."},
-	"OperationResult": {CategoryTransaction,
+	"OperationResult": {categoryTransaction,
 		"The result of one operation, including its type-specific result code."},
-	"OperationResultTr": {CategoryTransaction,
+	"OperationResultTr": {categoryTransaction,
 		"The inner union of OperationResult holding the operation-specific result (e.g. PaymentResult, CreateAccountResult)."},
-	"PeerAddress": {CategoryOverlay,
+	"PeerAddress": {categoryOverlay,
 		"One peer address advertised in a Peers message, with its failure count."},
-	"Price": {CategoryPrimitive,
+	"Price": {categoryPrimitive,
 		"A rational price as a numerator and denominator."},
-	"ScpBallot": {CategoryConsensus,
+	"ScpBallot": {categoryConsensus,
 		"An SCP ballot: a round counter and the opaque value the validator is voting for."},
-	"ScpEnvelope": {CategoryConsensus,
+	"ScpEnvelope": {categoryConsensus,
 		"An SCP statement together with the signature that authenticates it."},
-	"ScpNomination": {CategoryConsensus,
+	"ScpNomination": {categoryConsensus,
 		"An SCP nomination: the quorum-set hash and the lists of voted and accepted values."},
-	"ScpQuorumSet": {CategoryConsensus,
+	"ScpQuorumSet": {categoryConsensus,
 		"The validators and nested sets a validator trusts, with their threshold."},
-	"ScpStatement": {CategoryConsensus,
+	"ScpStatement": {categoryConsensus,
 		"A validator's prepare, confirm, externalize or nominate statement for one slot."},
-	"ScSpecEntry": {CategorySoroban,
+	"ScSpecEntry": {categorySoroban,
 		"One entry of a contract's embedded specification: function, struct, union, enum, error or event."},
-	"ScVal": {CategorySoroban,
+	"ScVal": {categorySoroban,
 		"A Soroban contract value in its wire form."},
-	"SignedTimeSlicedSurveyRequestMessage": {CategoryOverlay,
+	"SignedTimeSlicedSurveyRequestMessage": {categoryOverlay,
 		"A surveyor's signed request for a window of a peer's network topology."},
-	"SignedTimeSlicedSurveyResponseMessage": {CategoryOverlay,
+	"SignedTimeSlicedSurveyResponseMessage": {categoryOverlay,
 		"A signed survey response carrying the peer's encrypted topology report."},
-	"SignedTimeSlicedSurveyStartCollectingMessage": {CategoryOverlay,
+	"SignedTimeSlicedSurveyStartCollectingMessage": {categoryOverlay,
 		"A surveyor's signed command to start collecting time-sliced statistics."},
-	"SignedTimeSlicedSurveyStopCollectingMessage": {CategoryOverlay,
+	"SignedTimeSlicedSurveyStopCollectingMessage": {categoryOverlay,
 		"A surveyor's signed command to stop collecting time-sliced statistics."},
-	"Signer": {CategoryPrimitive,
+	"Signer": {categoryPrimitive,
 		"An account co-signer: a key (ed25519, pre-auth or hash-x) paired with its signing weight."},
-	"SignerKey": {CategoryPrimitive,
+	"SignerKey": {categoryPrimitive,
 		"A signer: an ed25519, pre-auth transaction, hash-x or signed-payload key."},
-	"SorobanAuthorizationEntry": {CategorySoroban,
+	"SorobanAuthorizationEntry": {categorySoroban,
 		"A Soroban authorization tree entry proving a contract call was authorized."},
-	"SorobanTransactionData": {CategorySoroban,
+	"SorobanTransactionData": {categorySoroban,
 		"The Soroban transaction extension: resources, ledger footprint and refundable fee."},
-	"StellarMessage": {CategoryOverlay,
+	"StellarMessage": {categoryOverlay,
 		"The outer envelope of every peer-to-peer message exchanged by Core nodes."},
-	"StellarValue": {CategoryConsensus,
+	"StellarValue": {categoryConsensus,
 		"A validator's consensus value for a ledger close, including protocol upgrade votes."},
-	"Transaction": {CategoryTransaction,
+	"Transaction": {categoryTransaction,
 		"A v1 transaction: source, sequence, fee, preconditions, memo and operations."},
-	"TransactionEnvelope": {CategoryTransaction,
+	"TransactionEnvelope": {categoryTransaction,
 		"A signed transaction in one of its wire forms: legacy v0, v1, or fee-bump."},
-	"TransactionHistoryEntry": {CategoryHistory,
+	"TransactionHistoryEntry": {categoryHistory,
 		"One ledger's transaction set as stored in the history archive, including the generalized form."},
-	"TransactionHistoryResultEntry": {CategoryHistory,
+	"TransactionHistoryResultEntry": {categoryHistory,
 		"One ledger's transaction results as stored in the history archive."},
-	"TransactionMeta": {CategoryTransaction,
+	"TransactionMeta": {categoryTransaction,
 		"The ledger-entry changes produced by a transaction."},
-	"TransactionMetaV4": {CategoryTransaction,
+	"TransactionMetaV4": {categoryTransaction,
 		"Protocol 23 transaction meta: parallel operation meta, Soroban meta and unified transaction events."},
-	"OperationMetaV2": {CategoryTransaction,
+	"OperationMetaV2": {categoryTransaction,
 		"Per-operation Protocol 23 metadata: ledger entry changes and contract events."},
-	"SorobanTransactionMetaV2": {CategorySoroban,
+	"SorobanTransactionMetaV2": {categorySoroban,
 		"Protocol 23 Soroban transaction metadata with its extension and return value."},
-	"TransactionEvent": {CategoryTransaction,
+	"TransactionEvent": {categoryTransaction,
 		"A transaction-level event and the stage at which it occurred, such as fee payment."},
-	"ParallelTxsComponent": {CategoryTransaction,
+	"ParallelTxsComponent": {categoryTransaction,
 		"One component of a parallel transaction set, with its base fee and execution stages."},
-	"TransactionResult": {CategoryTransaction,
+	"TransactionResult": {categoryTransaction,
 		"The result of applying a transaction, including each operation's result."},
-	"TransactionResultPair": {CategoryTransaction,
+	"TransactionResultPair": {categoryTransaction,
 		"A transaction hash paired with its result, as stored in a result set."},
-	"TransactionResultMeta": {CategoryTransaction,
+	"TransactionResultMeta": {categoryTransaction,
 		"A transaction result paired with the ledger-entry changes and metadata produced by applying it."},
-	"TransactionSet": {CategoryHistory,
+	"TransactionSet": {categoryHistory,
 		"The legacy v0 transaction set: the previous ledger hash and a flat list of envelopes."},
-	"TransactionSetV1": {CategoryHistory,
+	"TransactionSetV1": {categoryHistory,
 		"A generalized transaction set: the previous ledger hash and one or more transaction phases."},
-	"TransactionV0": {CategoryTransaction,
+	"TransactionV0": {categoryTransaction,
 		"The pre-protocol-13 transaction form, with a raw ed25519 source and time bounds."},
-	"TrustLineEntry": {CategoryLedgerEntry,
+	"TrustLineEntry": {categoryLedgerEntry,
 		"A trustline: an account's balance and limits for one asset."},
-	"TrustLineEntryExtensionV2": {CategoryLedgerEntry,
+	"TrustLineEntryExtensionV2": {categoryLedgerEntry,
 		"The V2 trustline extension, including its liquidity pool use count."},
-	"TimeBounds": {CategoryPrimitive,
+	"TimeBounds": {categoryPrimitive,
 		"Unix-timestamp bounds for a transaction precondition: min and max time as seconds since epoch."},
-	"TtlEntry": {CategoryStateArchival,
+	"TtlEntry": {categoryStateArchival,
 		"The time-to-live record for a Soroban ledger entry."},
-	"ClaimOfferAtom": {CategoryTransaction,
+	"ClaimOfferAtom": {categoryTransaction,
 		"A DEX trade execution record: the offer filled, seller, assets exchanged, and amounts."},
-	"ClaimOfferAtomV0": {CategoryTransaction,
+	"ClaimOfferAtomV0": {categoryTransaction,
 		"The legacy v0 form of a DEX trade execution record, using a raw ed25519 seller key."},
-	"ConfigSettingId": {CategoryPrimitive,
+	"ConfigSettingId": {categoryPrimitive,
 		"A Soroban network configuration parameter identifier, naming one of the protocol's tunable settings."},
-	"LedgerEntryChange": {CategoryLedger,
+	"LedgerEntryChange": {categoryLedger,
 		"A single ledger-state transition emitted in transaction meta: created, updated, removed or restored."},
-	"LedgerEntryExtensionV1": {CategoryLedger,
+	"LedgerEntryExtensionV1": {categoryLedger,
 		"The protocol-14 ledger entry extension carrying the sponsor's account ID."},
-	"OperationBody": {CategoryTransaction,
+	"OperationBody": {categoryTransaction,
 		"The type-discriminated body of an operation, without its source account wrapper."},
 }
 

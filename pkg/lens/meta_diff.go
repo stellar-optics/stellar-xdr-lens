@@ -14,7 +14,7 @@ import (
 // CalculateNetBalanceDeltas is a convenience wrapper around
 // DiffTransactionMetaBalances that returns the slice of BalanceDelta values
 // directly, omitting entries where the balance did not change.
-func CalculateNetBalanceDeltas(meta *xdr.TransactionMeta) ([]BalanceDelta, error) {
+func calculateNetBalanceDeltas(meta *xdr.TransactionMeta) ([]BalanceDelta, error) {
 	result, err := DiffTransactionMetaBalances(meta)
 	if err != nil {
 		return nil, err
@@ -24,7 +24,7 @@ func CalculateNetBalanceDeltas(meta *xdr.TransactionMeta) ([]BalanceDelta, error
 
 // BatchDiffSummary summarises the aggregate differences between two
 // LedgerCloseMetaBatch values.
-type BatchDiffSummary struct {
+type batchDiffSummary struct {
 	LeftStartSequence  uint32 `json:"leftStartSequence"`
 	LeftEndSequence    uint32 `json:"leftEndSequence"`
 	RightStartSequence uint32 `json:"rightStartSequence"`
@@ -56,8 +56,8 @@ type BatchDiffSummary struct {
 // DiffLedgerBatch computes aggregate statistics across two
 // LedgerCloseMetaBatch values and returns a comparison summary. Either
 // argument may be nil, in which case its statistics are recorded as zero.
-func DiffLedgerBatch(left, right *xdr.LedgerCloseMetaBatch) *BatchDiffSummary {
-	s := &BatchDiffSummary{}
+func diffLedgerBatch(left, right *xdr.LedgerCloseMetaBatch) *batchDiffSummary {
+	s := &batchDiffSummary{}
 	if left != nil {
 		s.LeftStartSequence = uint32(left.StartSequence)
 		s.LeftEndSequence = uint32(left.EndSequence)
@@ -143,7 +143,8 @@ type BalanceDelta struct {
 // MetaBalanceDiffResult contains deterministic balance changes extracted from
 // transaction metadata.
 type MetaBalanceDiffResult struct {
-	Changes []BalanceDelta `json:"changes"`
+	SchemaVersion int            `json:"schemaVersion"`
+	Changes       []BalanceDelta `json:"changes"`
 }
 
 // DiffTransactionMetaBalances derives account, trustline and claimable-balance
@@ -230,7 +231,7 @@ func DiffTransactionMetaBalances(meta *xdr.TransactionMeta) (*MetaBalanceDiffRes
 		return nil, err
 	}
 
-	result := &MetaBalanceDiffResult{Changes: make([]BalanceDelta, 0, len(builders))}
+	result := &MetaBalanceDiffResult{SchemaVersion: 1, Changes: make([]BalanceDelta, 0, len(builders))}
 	for _, builder := range builders {
 		if !builder.afterKnown {
 			continue

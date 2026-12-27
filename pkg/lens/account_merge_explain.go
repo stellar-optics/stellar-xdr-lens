@@ -6,7 +6,7 @@ import (
 
 // AccountMergeFailure explains why an AccountMerge operation was rejected.
 // This covers every failure variant produced by stellar-core's MergeOpFrame.
-type AccountMergeFailure struct {
+type accountMergeFailure struct {
 	// FailureCode is the snake_case result code constant,
 	// e.g. "account_merge_no_account".
 	FailureCode string
@@ -21,7 +21,7 @@ type AccountMergeFailure struct {
 }
 
 // String renders the diagnosis as a single line.
-func (a *AccountMergeFailure) String() string {
+func (a *accountMergeFailure) String() string {
 	if a == nil {
 		return "<nil>"
 	}
@@ -36,7 +36,7 @@ func (a *AccountMergeFailure) String() string {
 // source and dest may be empty strings when the caller cannot recover the
 // addresses (e.g. a hand-built or truncated body); the diagnosis is still
 // returned with generic subject labels.
-func DiagnoseAccountMergeFailure(source, dest, code string) *AccountMergeFailure {
+func diagnoseAccountMergeFailure(source, dest, code string) *accountMergeFailure {
 	merger := "the source account"
 	if source != "" {
 		merger = shortAddr(source)
@@ -46,7 +46,7 @@ func DiagnoseAccountMergeFailure(source, dest, code string) *AccountMergeFailure
 		destination = shortAddr(dest)
 	}
 
-	f := &AccountMergeFailure{
+	f := &accountMergeFailure{
 		FailureCode: code,
 		Source:      source,
 		Destination: dest,

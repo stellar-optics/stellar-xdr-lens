@@ -80,10 +80,17 @@ func TestLintJSONIncludesNewRules(t *testing.T) {
 	if err == nil {
 		t.Fatal("lint --json error = nil, want a non-zero issues error")
 	}
-	var issues []lens.LintIssue
-	if err := json.Unmarshal([]byte(stdout), &issues); err != nil {
+	var envelope struct {
+		SchemaVersion int              `json:"schemaVersion"`
+		Issues        []lens.LintIssue `json:"issues"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
 		t.Fatalf("lint --json output is not JSON: %v\n%s", err, stdout)
 	}
+	if envelope.SchemaVersion != 1 {
+		t.Errorf("lint --json schemaVersion = %d, want 1", envelope.SchemaVersion)
+	}
+	issues := envelope.Issues
 	for _, want := range []string{"auth-entry-ttl-too-tight", "setopt-lockout-risk"} {
 		found := false
 		for _, issue := range issues {

@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/stellar/go-stellar-sdk/strkey"
@@ -41,7 +42,7 @@ func enrichContractID(rv reflect.Value) (string, any, bool) {
 // contract ID is rendered as a C... strkey; each topic ScVal is formatted using
 // string heuristics (symbol, string, address, integer); and the data value is
 // rendered the same way.
-func FormatContractEvent(event *xdr.ContractEvent) string {
+func formatContractEvent(event *xdr.ContractEvent) string {
 	if event == nil {
 		return "<nil ContractEvent>"
 	}
@@ -89,7 +90,7 @@ func formatScVal(v xdr.ScVal) string {
 		}
 	case xdr.ScValTypeScvAddress:
 		if v.Address != nil {
-			if s, err := v.Address.String(); err == nil {
+			if s, ok := ScAddressString(*v.Address); ok {
 				return s
 			}
 		}
@@ -119,16 +120,78 @@ func formatScVal(v xdr.ScVal) string {
 	return v.Type.String()
 }
 
-// enrichScAddress renders any Soroban address arm — account or contract — as
-// its strkey form, which is what the SDK's own String method produces.
+// ScAddressString encodes any of the five Protocol 23 ScAddress arms as its
+// canonical Stellar strkey: G... (account), C... (contract), M... (muxed
+// account), B... (claimable balance) or L... (liquidity pool). It returns
+// ("", false) when the address has an unknown discriminant or a missing union
+// arm, without panicking.
+func ScAddressString(addr xdr.ScAddress) (string, bool) {
+	switch addr.Type {
+	case xdr.ScAddressTypeScAddressTypeAccount:
+		if addr.AccountId == nil || addr.AccountId.Type != xdr.PublicKeyTypePublicKeyTypeEd25519 || addr.AccountId.Ed25519 == nil {
+			return "", false
+		}
+		s, err := strkey.Encode(strkey.VersionByteAccountID, addr.AccountId.Ed25519[:])
+		return s, err == nil && s != ""
+
+	case xdr.ScAddressTypeScAddressTypeContract:
+		if addr.ContractId == nil {
+			return "", false
+		}
+		s, err := strkey.Encode(strkey.VersionByteContract, addr.ContractId[:])
+		return s, err == nil && s != ""
+
+	case xdr.ScAddressTypeScAddressTypeMuxedAccount:
+		if addr.MuxedAccount == nil {
+			return "", false
+		}
+		muxed := xdr.MuxedAccount{
+			Type: xdr.CryptoKeyTypeKeyTypeMuxedEd25519,
+			Med25519: &xdr.MuxedAccountMed25519{
+				Id:      addr.MuxedAccount.Id,
+				Ed25519: addr.MuxedAccount.Ed25519,
+			},
+		}
+		s, err := muxed.GetAddress()
+		return s, err == nil && s != ""
+
+	case xdr.ScAddressTypeScAddressTypeClaimableBalance:
+		if addr.ClaimableBalanceId == nil {
+			return "", false
+		}
+		if addr.ClaimableBalanceId.Type == xdr.ClaimableBalanceIdTypeClaimableBalanceIdTypeV0 &&
+			addr.ClaimableBalanceId.V0 == nil {
+			return "", false
+		}
+		s, err := addr.ClaimableBalanceId.EncodeToStrkey()
+		return s, err == nil && s != ""
+
+	case xdr.ScAddressTypeScAddressTypeLiquidityPool:
+		if addr.LiquidityPoolId == nil {
+			return "", false
+		}
+		s, err := strkey.Encode(strkey.VersionByteLiquidityPool, addr.LiquidityPoolId[:])
+		return s, err == nil && s != ""
+
+	default:
+		return "", false
+	}
+}
+
+// enrichScAddress renders any Soroban address arm — account, contract, muxed
+// account, claimable balance or liquidity pool — as its canonical strkey.
+// Muxed accounts also carry their subaccount id in the note.
 func enrichScAddress(rv reflect.Value) (string, any, bool) {
 	addr, valid := rv.Interface().(xdr.ScAddress)
 	if !valid {
 		return "", nil, false
 	}
-	str, err := addr.String()
-	if err != nil || str == "" {
+	str, ok := ScAddressString(addr)
+	if !ok {
 		return "", nil, false
+	}
+	if addr.Type == xdr.ScAddressTypeScAddressTypeMuxedAccount && addr.MuxedAccount != nil {
+		return "muxed id " + strconv.FormatUint(uint64(addr.MuxedAccount.Id), 10), str, true
 	}
 	return "", str, true
 }
@@ -137,16 +200,16 @@ func enrichScAddress(rv reflect.Value) (string, any, bool) {
 // every contract invocation, error when a host or contract error is raised,
 // log for contract log!/panic! output, and core_metrics for budget counters.
 const (
-	DiagnosticKindFnCall      = "fn_call"
-	DiagnosticKindFnReturn    = "fn_return"
-	DiagnosticKindError       = "error"
-	DiagnosticKindLog         = "log"
-	DiagnosticKindCoreMetrics = "core_metrics"
+	diagnosticKindFnCall      = "fn_call"
+	diagnosticKindFnReturn    = "fn_return"
+	diagnosticKindError       = "error"
+	diagnosticKindLog         = "log"
+	diagnosticKindCoreMetrics = "core_metrics"
 	// DiagnosticKindContract and DiagnosticKindSystem label events that are
 	// not one of the host's diagnostic topics: a contract's own events, and
 	// system events.
-	DiagnosticKindContract = "contract"
-	DiagnosticKindSystem   = "system"
+	diagnosticKindContract = "contract"
+	diagnosticKindSystem   = "system"
 )
 
 // DiagnosticEventSummary is a decoded DiagnosticEvent: the core topic it
@@ -190,11 +253,11 @@ func DecodeDiagnosticEvents(events []xdr.DiagnosticEvent) []DiagnosticEventSumma
 
 func decodeDiagnosticEvent(event xdr.DiagnosticEvent) DiagnosticEventSummary {
 	s := DiagnosticEventSummary{
-		Kind:   DiagnosticKindContract,
+		Kind:   diagnosticKindContract,
 		Failed: !event.InSuccessfulContractCall,
 	}
 	if event.Event.Type == xdr.ContractEventTypeSystem {
-		s.Kind = DiagnosticKindSystem
+		s.Kind = diagnosticKindSystem
 	}
 	if event.Event.ContractId != nil {
 		id := [32]byte(*event.Event.ContractId)
@@ -217,8 +280,8 @@ func decodeDiagnosticEvent(event xdr.DiagnosticEvent) DiagnosticEventSummary {
 	if event.Event.Type == xdr.ContractEventTypeDiagnostic && len(topics) > 0 {
 		if sym, ok := topics[0].GetSym(); ok {
 			switch string(sym) {
-			case DiagnosticKindFnCall:
-				s.Kind = DiagnosticKindFnCall
+			case diagnosticKindFnCall:
+				s.Kind = diagnosticKindFnCall
 				// fn_call topics: [fn_call, callee contract id bytes, function symbol]
 				if len(topics) > 1 {
 					if b, ok := topics[1].GetBytes(); ok && len(b) == 32 {
@@ -230,24 +293,24 @@ func decodeDiagnosticEvent(event xdr.DiagnosticEvent) DiagnosticEventSummary {
 						s.Function = string(fn)
 					}
 				}
-			case DiagnosticKindFnReturn:
-				s.Kind = DiagnosticKindFnReturn
+			case diagnosticKindFnReturn:
+				s.Kind = diagnosticKindFnReturn
 				if len(topics) > 1 {
 					if fn, ok := topics[1].GetSym(); ok {
 						s.Function = string(fn)
 					}
 				}
-			case DiagnosticKindError:
-				s.Kind = DiagnosticKindError
+			case diagnosticKindError:
+				s.Kind = diagnosticKindError
 				if len(topics) > 1 {
 					if scErr, ok := topics[1].GetError(); ok {
 						s.Error = FormatScError(scErr)
 					}
 				}
-			case DiagnosticKindLog:
-				s.Kind = DiagnosticKindLog
-			case DiagnosticKindCoreMetrics:
-				s.Kind = DiagnosticKindCoreMetrics
+			case diagnosticKindLog:
+				s.Kind = diagnosticKindLog
+			case diagnosticKindCoreMetrics:
+				s.Kind = diagnosticKindCoreMetrics
 			}
 		}
 	}
@@ -263,7 +326,7 @@ func decodeDiagnosticEvent(event xdr.DiagnosticEvent) DiagnosticEventSummary {
 // FormatDiagnosticEvent formats a single DiagnosticEvent into a readable
 // line: "[failed] error Error(WasmVm, MissingValue): ..." for an error,
 // "fn_call CABC...::transfer(...)" for a call, and so on.
-func FormatDiagnosticEvent(event xdr.DiagnosticEvent) string {
+func formatDiagnosticEvent(event xdr.DiagnosticEvent) string {
 	return decodeDiagnosticEvent(event).Text
 }
 
@@ -276,13 +339,13 @@ func formatDiagnosticSummary(s DiagnosticEventSummary) string {
 	fmt.Fprintf(&b, "[%s] %s", status, s.Kind)
 
 	switch s.Kind {
-	case DiagnosticKindFnCall:
+	case diagnosticKindFnCall:
 		fmt.Fprintf(&b, " %s(%s)", eventTarget(s), strings.TrimSuffix(strings.TrimPrefix(s.Data, "["), "]"))
 		return b.String()
-	case DiagnosticKindFnReturn:
+	case diagnosticKindFnReturn:
 		fmt.Fprintf(&b, " %s -> %s", eventTarget(s), s.Data)
 		return b.String()
-	case DiagnosticKindError:
+	case diagnosticKindError:
 		if s.ContractID != "" {
 			fmt.Fprintf(&b, " in contract %s", s.ContractID)
 		}
@@ -293,7 +356,7 @@ func formatDiagnosticSummary(s DiagnosticEventSummary) string {
 			fmt.Fprintf(&b, ": %s", s.Data)
 		}
 		return b.String()
-	case DiagnosticKindCoreMetrics:
+	case diagnosticKindCoreMetrics:
 		if len(s.Topics) > 1 {
 			fmt.Fprintf(&b, " %s = %s", s.Topics[1], s.Data)
 			return b.String()

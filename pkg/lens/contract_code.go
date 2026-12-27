@@ -63,7 +63,7 @@ type ContractCode struct {
 // version 1, and an ErrMalformedWASM-wrapping error when the section structure
 // or an embedded XDR stream is corrupt. A valid module with no metadata
 // sections parses successfully and yields empty slices.
-func ParseContractCode(code []byte) (parsed *ContractCode, err error) {
+func parseContractCode(code []byte) (parsed *ContractCode, err error) {
 	defer func() {
 		// The section walk indexes attacker-controlled offsets and the
 		// embedded streams go through the SDK decoder; a bug or a hostile
@@ -230,7 +230,7 @@ func decorateContractCode(n *Node, v any) {
 	if !ok {
 		return
 	}
-	parsed, err := ParseContractCode(entry.Code)
+	parsed, err := parseContractCode(entry.Code)
 
 	if code := n.Child("Code"); code != nil {
 		code.Note = contractCodeNote(entry.Code, err)

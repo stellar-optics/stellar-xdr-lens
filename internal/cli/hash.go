@@ -14,9 +14,10 @@ import (
 )
 
 type hashResult struct {
-	Type      string `json:"type"`
-	Hash      string `json:"hash"`
-	InnerHash string `json:"innerHash,omitempty"`
+	SchemaVersion int    `json:"schemaVersion"`
+	Type          string `json:"type"`
+	Hash          string `json:"hash"`
+	InnerHash     string `json:"innerHash,omitempty"`
 }
 
 func newHashCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Command {
@@ -60,7 +61,7 @@ func hashPayload(payload, networkName string) (*hashResult, error) {
 			}
 			continue
 		}
-		result := &hashResult{Type: typeName}
+		result := &hashResult{SchemaVersion: 1, Type: typeName}
 		var sum [32]byte
 		switch v := value.Raw.(type) {
 		case *xdr.TransactionEnvelope:

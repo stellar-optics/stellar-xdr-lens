@@ -31,14 +31,14 @@ import (
 // deterministic across runs and platforms.
 const (
 	// RedactedHash replaces a hash-shaped scalar.
-	RedactedHash = "<redacted hash>"
+	redactedHash = "<redacted hash>"
 	// RedactedSignature replaces a signature-shaped scalar.
-	RedactedSignature = "<redacted signature>"
+	redactedSignature = "<redacted signature>"
 	// RedactedIdentifier replaces a derived identifier such as a contract or
 	// pool id.
-	RedactedIdentifier = "<redacted identifier>"
+	redactedIdentifier = "<redacted identifier>"
 	// RedactedField replaces a scalar named by RedactionPolicy.Fields.
-	RedactedField = "<redacted>"
+	redactedField = "<redacted>"
 )
 
 // RedactionPolicy selects which dynamic cryptographic values are normalized
@@ -69,20 +69,20 @@ func (p RedactionPolicy) Enabled() bool {
 }
 
 // RedactHashes returns a policy that redacts hash-shaped values only.
-func RedactHashes() RedactionPolicy { return RedactionPolicy{Hashes: true} }
+func redactHashes() RedactionPolicy { return RedactionPolicy{Hashes: true} }
 
 // RedactSignatures returns a policy that redacts signature-shaped values only.
-func RedactSignatures() RedactionPolicy { return RedactionPolicy{Signatures: true} }
+func redactSignatures() RedactionPolicy { return RedactionPolicy{Signatures: true} }
 
 // RedactHashesAndSignatures returns a policy that redacts both hash and
 // signature values. It is the policy the CLI selects by default for
 // `lens diff --redact hashes,signatures`.
-func RedactHashesAndSignatures() RedactionPolicy {
+func redactHashesAndSignatures() RedactionPolicy {
 	return RedactionPolicy{Hashes: true, Signatures: true}
 }
 
 // RedactIdentifiers returns a policy that redacts derived identifiers.
-func RedactIdentifiers() RedactionPolicy { return RedactionPolicy{Identifiers: true} }
+func redactIdentifiers() RedactionPolicy { return RedactionPolicy{Identifiers: true} }
 
 // placeholderFor classifies a node and returns the placeholder to substitute
 // for it. The second result is false when the node is not redacted.
@@ -91,7 +91,7 @@ func (p RedactionPolicy) placeholderFor(n *Node) (string, bool) {
 		return "", false
 	}
 	if p.matchesField(n.Name) {
-		return RedactedField, true
+		return redactedField, true
 	}
 	if n.Kind != KindScalar && n.Kind != KindBytes {
 		return "", false
@@ -99,21 +99,21 @@ func (p RedactionPolicy) placeholderFor(n *Node) (string, bool) {
 	switch n.TypeName {
 	case "Hash", "Uint256", "HashX", "PreAuthTx":
 		if p.Hashes {
-			return RedactedHash, true
+			return redactedHash, true
 		}
 	case "Signature", "SignatureHint":
 		if p.Signatures {
-			return RedactedSignature, true
+			return redactedSignature, true
 		}
 	case "ContractId", "PoolId", "ClaimableBalanceId", "LiquidityPoolId":
 		if p.Identifiers {
-			return RedactedIdentifier, true
+			return redactedIdentifier, true
 		}
 	}
 	if p.Signatures {
 		switch n.Name {
 		case "Hint", "Ed25519", "HashX", "PreAuthTx", "Signature":
-			return RedactedSignature, true
+			return redactedSignature, true
 		}
 	}
 	return "", false
@@ -199,7 +199,7 @@ func appendPath(paths []string, p string) []string {
 //
 // The input value is not modified. RedactValue is the value-level counterpart
 // of DiffOptions.Redaction and is useful for sharing a tree safely.
-func RedactValue(v *Value, p RedactionPolicy) (*Value, []string, error) {
+func redactValue(v *Value, p RedactionPolicy) (*Value, []string, error) {
 	if v == nil || v.Node == nil {
 		return nil, nil, fmt.Errorf("%w: redaction requires a decoded value", ErrInvalidArgument)
 	}
@@ -222,7 +222,7 @@ func RedactValue(v *Value, p RedactionPolicy) (*Value, []string, error) {
 // both ends would reveal the whole value. RedactAddress is a pure string
 // transform: callers that want to redact a stream of formatted output should
 // use RedactAddresses, which recognizes address-shaped tokens.
-func RedactAddress(addr string) string {
+func redactAddress(addr string) string {
 	runes := []rune(addr)
 	if len(runes) == 0 {
 		return ""
@@ -230,11 +230,11 @@ func RedactAddress(addr string) string {
 	if len(runes) <= 8 {
 		return strings.Repeat("*", len(runes))
 	}
-	return string(runes[:4]) + RedactedAddressMarker + string(runes[len(runes)-4:])
+	return string(runes[:4]) + redactedAddressMarker + string(runes[len(runes)-4:])
 }
 
 // RedactedAddressMarker separates the visible ends of a redacted address.
-const RedactedAddressMarker = "..."
+const redactedAddressMarker = "..."
 
 // strkeyAddressPattern finds runs of base32 characters that start with a
 // Stellar strkey version byte. Candidates are checksum-validated separately, so
@@ -257,7 +257,7 @@ func RedactAddresses(text string) string {
 		if !isStrkeyAddress(token) {
 			return token
 		}
-		return RedactAddress(token)
+		return redactAddress(token)
 	})
 	return redactHexPublicKeys(text)
 }
@@ -281,7 +281,7 @@ func redactHexPublicKeys(text string) string {
 		if start >= 0 {
 			run := text[start:j]
 			if len(run) == 64 {
-				b.WriteString(RedactAddress(run))
+				b.WriteString(redactAddress(run))
 			} else {
 				b.WriteString(run)
 			}

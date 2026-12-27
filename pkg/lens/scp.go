@@ -19,9 +19,9 @@ import (
 // message types (PREPARE, CONFIRM, EXTERNALIZE, NOMINATE), quorum sets, and
 // diagnostic workflows.
 func init() {
-	enricherFor[reflect.TypeOf(xdr.PublicKey{})] = enrichPublicKey
-	enricherFor[reflect.TypeOf(xdr.NodeId{})] = enrichNodeID
-	enricherFor[reflect.TypeOf(xdr.ScpStatementType(0))] = enrichScpStatementType
+	registerEnricher(reflect.TypeOf(xdr.PublicKey{}), enrichPublicKey)
+	registerEnricher(reflect.TypeOf(xdr.NodeId{}), enrichNodeID)
+	registerEnricher(reflect.TypeOf(xdr.ScpStatementType(0)), enrichScpStatementType)
 
 	// A statement's slot index is the ledger sequence it votes on, not an
 	// opaque counter; naming it saves a lookup.

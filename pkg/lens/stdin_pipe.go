@@ -14,27 +14,27 @@ import (
 // hands the tool an opaque reader: it cannot know whether the bytes are a
 // base64 paste, a hexadecimal dump or a framed binary archive without
 // peeking, and choosing the wrong parser either fails or buffers everything.
-type StdinFraming int
+type stdinFraming int
 
 const (
 	// StdinFramingUnknown means the stream is empty or exhausted: nothing
 	// was read during detection.
-	StdinFramingUnknown StdinFraming = iota
+	stdinFramingUnknown stdinFraming = iota
 	// StdinFramingLines is newline-delimited text: one or more base64 or
 	// hexadecimal XDR payloads, tolerating blank and comment (#, //) lines.
-	StdinFramingLines
+	stdinFramingLines
 	// StdinFramingBinary is framed raw XDR: RFC 5531 record marking or a
 	// 4-byte length prefix, as accepted by the stream parser.
-	StdinFramingBinary
+	stdinFramingBinary
 )
 
 // String returns a stable, lowercase name for the framing, suitable for
 // diagnostics and test output.
-func (f StdinFraming) String() string {
+func (f stdinFraming) String() string {
 	switch f {
-	case StdinFramingLines:
+	case stdinFramingLines:
 		return "lines"
-	case StdinFramingBinary:
+	case stdinFramingBinary:
 		return "binary"
 	default:
 		return "unknown"
@@ -48,20 +48,20 @@ func (f StdinFraming) String() string {
 // pipes.
 const (
 	// DefaultStdinPipeBuffer is the default read-ahead size (128 KiB).
-	DefaultStdinPipeBuffer = 128 * 1024
+	defaultStdinPipeBuffer = 128 * 1024
 	// stdinPeekLimit bounds how many bytes of whitespace the framing probe
 	// will skip before giving up; beyond that the stream is not a payload.
 	stdinPeekLimit = 8 * 1024
 )
 
 // StdinPipeOption configures a StdinPipe.
-type StdinPipeOption func(*StdinPipe)
+type stdinPipeOption func(*stdinPipe)
 
 // WithStdinPipeBuffer sets the read-ahead buffer size in bytes. Values below
 // the framing-probe limit are clamped to it, because detection needs room to
 // look ahead.
-func WithStdinPipeBuffer(n int) StdinPipeOption {
-	return func(p *StdinPipe) {
+func withStdinPipeBuffer(n int) stdinPipeOption {
+	return func(p *stdinPipe) {
 		if n > stdinPeekLimit {
 			p.bufSize = n
 		}
@@ -76,18 +76,18 @@ func WithStdinPipeBuffer(n int) StdinPipeOption {
 // straight to the parser that was picked — the decode path, not a second
 // full buffering pass. It performs no IO beyond the supplied reader, so it
 // stays as offline and deterministic as the rest of the library.
-type StdinPipe struct {
+type stdinPipe struct {
 	rdr      *bufio.Reader
 	bufSize  int
-	kind     StdinFraming
+	kind     stdinFraming
 	probed   bool
 	probeErr error
 }
 
 // NewStdinPipe wraps r in the buffered stdin front-end.
-func NewStdinPipe(r io.Reader, opts ...StdinPipeOption) *StdinPipe {
-	p := &StdinPipe{
-		bufSize: DefaultStdinPipeBuffer,
+func NewStdinPipe(r io.Reader, opts ...stdinPipeOption) *stdinPipe {
+	p := &stdinPipe{
+		bufSize: defaultStdinPipeBuffer,
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -118,12 +118,12 @@ var stdinTextBytes = func() [256]bool {
 //
 // An empty stream reports StdinFramingUnknown. Reader failures during the
 // probe surface as they were raised from the underlying reader.
-func (p *StdinPipe) Framing() (StdinFraming, error) {
+func (p *stdinPipe) Framing() (stdinFraming, error) {
 	if !p.probed {
 		p.probed = true
 		p.kind, p.probeErr = p.probe()
 	}
-	if p.kind != StdinFramingUnknown {
+	if p.kind != stdinFramingUnknown {
 		return p.kind, nil
 	}
 	// An empty-or-all-whitespace stream is empty input; a surviving reader
@@ -137,37 +137,37 @@ func (p *StdinPipe) Framing() (StdinFraming, error) {
 // probe consumes whitespace up to stdinPeekLimit and classifies the first
 // payload byte. Reading (not just peeking) is deliberate: the bytes we
 // therefore keep buffered can be handed straight to the downstream parser.
-func (p *StdinPipe) probe() (StdinFraming, error) {
+func (p *stdinPipe) probe() (stdinFraming, error) {
 	skipped := 0
 	for {
 		n, err := p.rdr.Peek(1)
 		if errors.Is(err, io.EOF) {
-			return StdinFramingUnknown, ErrEmptyInput
+			return stdinFramingUnknown, ErrEmptyInput
 		}
 		if err != nil {
 			// Peek's ErrBufferFull-style failures cannot occur at this
 			// width (the buffer is always larger than the probe), so any
 			// other error is from the underlying reader.
-			return StdinFramingUnknown, err
+			return stdinFramingUnknown, err
 		}
 		b := n[0]
 		switch {
 		case b == ' ' || b == '\t' || b == '\r' || b == '\n':
 			skipped++
 			if skipped >= stdinPeekLimit {
-				return StdinFramingUnknown, ErrEmptyInput
+				return stdinFramingUnknown, ErrEmptyInput
 			}
 			// The byte is buffered after a successful Peek, so the discard
 			// only fails on a reader error, which Peek catches on the next
 			// iteration; the check exists for completeness, as the branch
 			// is defensive.
 			if _, derr := p.rdr.Discard(1); derr != nil {
-				return StdinFramingUnknown, derr
+				return stdinFramingUnknown, derr
 			}
 		case stdinTextBytes[b]:
-			return StdinFramingLines, nil
+			return stdinFramingLines, nil
 		default:
-			return StdinFramingBinary, nil
+			return stdinFramingBinary, nil
 		}
 	}
 }
@@ -175,7 +175,7 @@ func (p *StdinPipe) probe() (StdinFraming, error) {
 // ReadPayload consumes the whole remaining stream into a text payload with a
 // single trimmed copy, which is what a one-value command needs. The empty
 // case is ErrEmptyInput, not a silent success.
-func (p *StdinPipe) ReadPayload() (string, error) {
+func (p *stdinPipe) ReadPayload() (string, error) {
 	b, err := readTrimmed(p.rdr)
 	if err != nil {
 		return "", err
@@ -206,7 +206,7 @@ func ReadStdinPayload(r io.Reader) (string, error) {
 // All decoding runs locally: the pipe surfaces whatever decode error the
 // underlying format produces, never inventing values for records it cannot
 // read. An empty stream is ErrEmptyInput.
-func (p *StdinPipe) Decode() ([]*Value, error) {
+func (p *stdinPipe) Decode() ([]*Value, error) {
 	var out []*Value
 	err := p.DecodeEach(func(rec *MultiStreamRecord) error {
 		if rec.Value != nil {
@@ -230,14 +230,14 @@ func (p *StdinPipe) Decode() ([]*Value, error) {
 // fn returning an error stops the stream and returns that error wrapped with
 // the record's line or chunk position; io.EOF at the end of input is
 // translated into a clean stop.
-func (p *StdinPipe) DecodeEach(fn func(rec *MultiStreamRecord) error) error {
+func (p *stdinPipe) DecodeEach(fn func(rec *MultiStreamRecord) error) error {
 	kind, err := p.Framing()
 	if err != nil {
 		return err
 	}
 
 	switch kind {
-	case StdinFramingBinary:
+	case stdinFramingBinary:
 		parser := NewStreamParser(p.rdr)
 		for {
 			raw, err := parser.Next()
@@ -258,7 +258,7 @@ func (p *StdinPipe) DecodeEach(fn func(rec *MultiStreamRecord) error) error {
 			}
 		}
 
-	case StdinFramingLines:
+	case stdinFramingLines:
 		decoder := NewMultiStreamDecoder(p.rdr)
 		for {
 			rec, err := decoder.Next()
@@ -289,7 +289,7 @@ func decodeRawValue(raw []byte) (*Value, error) {
 // framing markers or hex digits through the same front-end.
 func readTrimmed(r io.Reader) (string, error) {
 	var start, end int
-	buf := make([]byte, 0, DefaultStdinPipeBuffer)
+	buf := make([]byte, 0, defaultStdinPipeBuffer)
 	tmp := make([]byte, 32*1024)
 	for {
 		n, err := r.Read(tmp)
@@ -321,12 +321,12 @@ func isSpaceByte(b byte) bool {
 
 // RawEach is DecodeEach without decoding: it applies the same framing
 // detection and hands fn the binary XDR of each record.
-func (p *StdinPipe) RawEach(fn func(index int, raw []byte) error) error {
+func (p *stdinPipe) RawEach(fn func(index int, raw []byte) error) error {
 	kind, err := p.Framing()
 	if err != nil {
 		return err
 	}
-	if kind == StdinFramingBinary {
+	if kind == stdinFramingBinary {
 		parser := NewStreamParser(p.rdr)
 		for index := 0; ; index++ {
 			raw, err := parser.Next()
