@@ -2,6 +2,7 @@ package lens
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -14,6 +15,8 @@ import (
 // derived entirely from an existing DiffResult and adds no new decoding, so it
 // stays offline and deterministic.
 type DiffStats struct {
+	// SchemaVersion is the version of the diff statistics JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
 	// LeftType and RightType are the XDR types that were compared.
 	LeftType  string `json:"leftType"`
 	RightType string `json:"rightType"`
@@ -35,7 +38,7 @@ type DiffStats struct {
 	Reordered int `json:"reordered"`
 	// Sections aggregates the changes by their top-level path segment, in
 	// the order they first appear in the diff.
-	Sections []DiffSection `json:"sections,omitempty"`
+	Sections []diffSection `json:"sections,omitempty"`
 	// DeepestPath is the path of the most deeply nested change. It is empty
 	// when there are no changes.
 	DeepestPath string `json:"deepestPath,omitempty"`
@@ -44,7 +47,7 @@ type DiffStats struct {
 // DiffSection aggregates the changes that fall under one top-level path
 // segment of a compared value, for example "V1" in a transaction envelope or
 // "Result" in a transaction result.
-type DiffSection struct {
+type diffSection struct {
 	// Path is the top-level segment, or "(root)" for changes at the root.
 	Path string `json:"path"`
 	// Total is the number of changes under this section.
@@ -63,7 +66,7 @@ type DiffSection struct {
 // output of a comparison.
 func SummarizeDiff(result *DiffResult) DiffStats {
 	if result == nil {
-		return DiffStats{Equal: true}
+		return DiffStats{SchemaVersion: 1, Equal: true}
 	}
 	return SummarizeChanges(result.LeftType, result.RightType, result.Changes)
 }
@@ -73,14 +76,15 @@ func SummarizeDiff(result *DiffResult) DiffStats {
 // []Change rather than a DiffResult.
 func SummarizeChanges(leftType, rightType string, changes []Change) DiffStats {
 	stats := DiffStats{
-		LeftType:  leftType,
-		RightType: rightType,
-		Total:     len(changes),
-		Equal:     len(changes) == 0,
+		SchemaVersion: 1,
+		LeftType:      leftType,
+		RightType:     rightType,
+		Total:         len(changes),
+		Equal:         len(changes) == 0,
 	}
 
 	var order []string
-	byPath := make(map[string]*DiffSection, len(changes))
+	byPath := make(map[string]*diffSection, len(changes))
 	deepestDepth := -1
 
 	for _, change := range changes {
@@ -89,7 +93,7 @@ func SummarizeChanges(leftType, rightType string, changes []Change) DiffStats {
 		section := topLevelSection(change.Path)
 		aggregate, ok := byPath[section]
 		if !ok {
-			aggregate = &DiffSection{Path: section}
+			aggregate = &diffSection{Path: section}
 			byPath[section] = aggregate
 			order = append(order, section)
 		}
@@ -103,7 +107,7 @@ func SummarizeChanges(leftType, rightType string, changes []Change) DiffStats {
 	}
 
 	if len(order) > 0 {
-		stats.Sections = make([]DiffSection, 0, len(order))
+		stats.Sections = make([]diffSection, 0, len(order))
 		for _, path := range order {
 			stats.Sections = append(stats.Sections, *byPath[path])
 		}
@@ -117,7 +121,7 @@ func (s *DiffStats) add(op ChangeOp) {
 }
 
 // add folds one change operation into the section counters.
-func (s *DiffSection) add(op ChangeOp) {
+func (s *diffSection) add(op ChangeOp) {
 	addChange(op, &s.Modified, &s.Added, &s.Removed, &s.TypeChanged, &s.Reordered)
 }
 
@@ -139,13 +143,13 @@ func addChange(op ChangeOp, modified, added, removed, typeChanged, reordered *in
 }
 
 // Section returns the aggregate for a top-level path segment, if present.
-func (s DiffStats) Section(path string) (DiffSection, bool) {
+func (s DiffStats) Section(path string) (diffSection, bool) {
 	for _, section := range s.Sections {
 		if section.Path == path {
 			return section, true
 		}
 	}
-	return DiffSection{}, false
+	return diffSection{}, false
 }
 
 // Summary renders a one-line description of the statistics, suitable for a CI
@@ -216,4 +220,114 @@ func topLevelSection(path string) string {
 // change. An empty path has depth 0.
 func pathDepth(path string) int {
 	return len(splitPath(path))
+}
+
+// DiffDetailedSummary is the granular change breakdown returned by
+// DiffResult.DetailedSummary. It answers how many changes occurred, how they
+// split by kind, depth and section, which operations were affected, and where
+// the deepest change sits. The JSON tags match the documented wire shape.
+type DiffDetailedSummary struct {
+	// SchemaVersion is the version of the detailed summary JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
+	// TotalChanges is the total number of changed paths.
+	TotalChanges int `json:"total_changes"`
+	// ByOp counts changes by operation kind. Only kinds that occurred are
+	// present.
+	ByOp map[string]int `json:"by_op"`
+	// ByDepth groups change paths into depth buckets "0-1", "2-3" and "4+".
+	ByDepth map[string]int `json:"by_depth"`
+	// BySection groups changes by their logical section, for example
+	// "Tx.Operations" or "Tx.Fee". Only sections that changed are present.
+	BySection map[string]int `json:"by_section"`
+	// AffectedOperations lists the distinct operation indexes seen in the
+	// changed paths, in ascending order.
+	AffectedOperations []int `json:"affected_operations"`
+	// DeepestPath is the path of the most deeply nested change, if any.
+	DeepestPath string `json:"deepest_path"`
+}
+
+// DetailedSummary returns granular statistics for the diff: counts by change
+// kind, path depth and section, the operation indexes affected, and the
+// deepest changed path.
+func (d *DiffResult) DetailedSummary() DiffDetailedSummary {
+	out := DiffDetailedSummary{
+		SchemaVersion:      1,
+		ByOp:               map[string]int{},
+		ByDepth:            map[string]int{},
+		BySection:          map[string]int{},
+		AffectedOperations: []int{},
+	}
+	if d == nil {
+		return out
+	}
+	out.TotalChanges = len(d.Changes)
+	seenOps := map[int]bool{}
+	deepestDepth := -1
+	for _, change := range d.Changes {
+		opKey := change.Op.String()
+		if opKey == "unknown" {
+			opKey = "modified"
+		}
+		out.ByOp[opKey]++
+
+		segs := splitPath(change.Path)
+		depth := len(segs)
+		switch {
+		case depth <= 1:
+			out.ByDepth["0-1"]++
+		case depth <= 3:
+			out.ByDepth["2-3"]++
+		default:
+			out.ByDepth["4+"]++
+		}
+		if depth > deepestDepth {
+			deepestDepth = depth
+			out.DeepestPath = change.Path
+		}
+
+		out.BySection[detailedSection(segs)]++
+
+		for _, seg := range segs {
+			if seg.name == "Operations" && seg.index >= 0 && !seenOps[seg.index] {
+				seenOps[seg.index] = true
+				out.AffectedOperations = append(out.AffectedOperations, seg.index)
+			}
+		}
+	}
+	sort.Ints(out.AffectedOperations)
+	return out
+}
+
+// detailedSection names the section a changed path belongs to using the first
+// two logical segments after any leading envelope union arm (V0, V1, FeeBump).
+// List indexes are dropped so every operation change groups under
+// "Tx.Operations".
+func detailedSection(segs []pathSeg) string {
+	if len(segs) > 1 {
+		switch segs[0].name {
+		case "V0", "V1", "FeeBump":
+			segs = segs[1:]
+		}
+	}
+	if len(segs) == 0 {
+		return "(root)"
+	}
+	limit := len(segs)
+	if limit > 2 {
+		limit = 2
+	}
+	parts := make([]string, 0, limit)
+	for _, seg := range segs[:limit] {
+		if seg.name == "" && seg.index >= 0 {
+			parts = append(parts, "["+strconv.Itoa(seg.index)+"]")
+			continue
+		}
+		if seg.name != "" {
+			parts = append(parts, seg.name)
+		}
+	}
+	if len(parts) == 0 {
+		return "(root)"
+	}
+	return strings.Join(parts, ".")
 }

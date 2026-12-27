@@ -436,3 +436,243 @@ func TestFormatAuthTree(t *testing.T) {
 		}
 	})
 }
+
+func testAccountScAddress(t *testing.T) xdr.ScAddress {
+	t.Helper()
+	addr, err := xdr.NewScAddress(xdr.ScAddressTypeScAddressTypeAccount,
+		xdr.MustAddress("GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ"))
+	if err != nil {
+		t.Fatalf("NewScAddress() error = %v", err)
+	}
+	return addr
+}
+
+func nestedAuthEntry(t *testing.T, nonce int64, expiry uint32) xdr.SorobanAuthorizationEntry {
+	t.Helper()
+	leaf := xdr.SorobanAuthorizedInvocation{Function: makeContractFn("TokenB", "transfer", makeSymbolScVal("pool"), makeU32ScVal(950))}
+	mid := xdr.SorobanAuthorizedInvocation{
+		Function:       makeContractFn("Pool", "execute_trade"),
+		SubInvocations: []xdr.SorobanAuthorizedInvocation{leaf},
+	}
+	sibling := xdr.SorobanAuthorizedInvocation{Function: makeContractFn("TokenA", "transfer", makeU32ScVal(1000))}
+	return xdr.SorobanAuthorizationEntry{
+		Credentials: xdr.SorobanCredentials{
+			Type: xdr.SorobanCredentialsTypeSorobanCredentialsAddress,
+			Address: &xdr.SorobanAddressCredentials{
+				Address:                   testAccountScAddress(t),
+				Nonce:                     xdr.Int64(nonce),
+				SignatureExpirationLedger: xdr.Uint32(expiry),
+				Signature:                 xdr.ScVal{Type: xdr.ScValTypeScvVoid},
+			},
+		},
+		RootInvocation: xdr.SorobanAuthorizedInvocation{
+			Function:       makeContractFn("Router", "swap", makeSymbolScVal("tokenA")),
+			SubInvocations: []xdr.SorobanAuthorizedInvocation{sibling, mid},
+		},
+	}
+}
+
+func scalarValue(t *testing.T, n *lens.Node, path string) any {
+	t.Helper()
+	got := n.Find(path)
+	if got == nil {
+		t.Fatalf("path %q not found", path)
+	}
+	return got.Value
+}
+
+func TestAuthorizationEntryNodeNestedTree(t *testing.T) {
+	t.Parallel()
+
+	entry := nestedAuthEntry(t, 77, 1200)
+	n := lens.AuthorizationEntryNode(&entry, 1000)
+	if n == nil {
+		t.Fatal("AuthorizationEntryNode() = nil")
+	}
+
+	if got := scalarValue(t, n, "Credentials.Type"); got != "address" {
+		t.Errorf("Credentials.Type = %v, want address", got)
+	}
+	if got := scalarValue(t, n, "Credentials.Address"); got != "GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ" {
+		t.Errorf("Credentials.Address = %v", got)
+	}
+	if got := scalarValue(t, n, "Credentials.Nonce"); got != int64(77) {
+		t.Errorf("Credentials.Nonce = %v (%T), want int64 77", got, got)
+	}
+	if got := scalarValue(t, n, "Credentials.SignatureExpirationLedger"); got != uint64(1200) {
+		t.Errorf("SignatureExpirationLedger = %v, want 1200", got)
+	}
+	if note := n.Find("Credentials.SignatureExpirationLedger").Note; !strings.Contains(note, "200 ledgers") || !strings.Contains(note, "after ledger 1000") {
+		t.Errorf("expiration note = %q", note)
+	}
+	if got := scalarValue(t, n, "Credentials.Signed"); got != false {
+		t.Errorf("Credentials.Signed = %v, want false for a void signature", got)
+	}
+
+	if got := scalarValue(t, n, "RootInvocation.Function"); got != "swap" {
+		t.Errorf("root function = %v, want swap", got)
+	}
+	if got := scalarValue(t, n, "RootInvocation.SubInvocations[0].Function"); got != "transfer" {
+		t.Errorf("first sub-invocation function = %v, want transfer", got)
+	}
+	if got := scalarValue(t, n, "RootInvocation.SubInvocations[1].SubInvocations[0].Call"); got != "TokenB.transfer(pool, 950)" {
+		t.Errorf("nested call = %v", got)
+	}
+	if got := n.Find("RootInvocation.SubInvocations[1].SubInvocations[0].Args"); got == nil || len(got.Children) != 2 {
+		t.Errorf("nested args = %+v, want 2 children", got)
+	}
+}
+
+func TestAuthorizationEntryNodeSourceAccountAndNil(t *testing.T) {
+	t.Parallel()
+
+	if got := lens.AuthorizationEntryNode(nil, 0); got != nil {
+		t.Errorf("AuthorizationEntryNode(nil) = %+v, want nil", got)
+	}
+	entry := xdr.SorobanAuthorizationEntry{
+		Credentials: xdr.SorobanCredentials{Type: xdr.SorobanCredentialsTypeSorobanCredentialsSourceAccount},
+		RootInvocation: xdr.SorobanAuthorizedInvocation{
+			Function: makeContractFn("Token", "mint"),
+		},
+	}
+	n := lens.AuthorizationEntryNode(&entry, 500)
+	if got := scalarValue(t, n, "Credentials.Type"); got != "source_account" {
+		t.Errorf("Credentials.Type = %v, want source_account", got)
+	}
+	if n.Find("Credentials.Nonce") != nil || n.Find("Credentials.SignatureExpirationLedger") != nil {
+		t.Error("source-account credentials must not report a nonce or expiration")
+	}
+	if _, ok := lens.DescribeAddressCredentials(entry.Credentials); ok {
+		t.Error("DescribeAddressCredentials() ok for source-account credentials")
+	}
+}
+
+func TestFormatSignatureExpiration(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		expiry, current uint32
+		want            string
+	}{
+		{"no reference", 100, 0, "ledger 100"},
+		{"expired", 100, 133, "ledger 100 (expired 33 ledgers (~2m45s) before ledger 133)"},
+		{"boundary", 133, 133, "ledger 133 (last valid ledger is ledger 133)"},
+		{"future", 200, 133, "ledger 200 (67 ledgers (~5m35s) after ledger 133)"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := lens.FormatSignatureExpiration(tc.expiry, tc.current); got != tc.want {
+				t.Errorf("FormatSignatureExpiration(%d, %d) = %q, want %q", tc.expiry, tc.current, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAuthExpirationWarnings(t *testing.T) {
+	t.Parallel()
+
+	expired := nestedAuthEntry(t, 5, 99)
+	live := nestedAuthEntry(t, 6, 100)
+	sourceAcct := xdr.SorobanAuthorizationEntry{
+		Credentials: xdr.SorobanCredentials{Type: xdr.SorobanCredentialsTypeSorobanCredentialsSourceAccount},
+	}
+	auth := []xdr.SorobanAuthorizationEntry{sourceAcct, expired, live}
+
+	warnings := lens.AuthExpirationWarnings(auth, 100)
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %v, want exactly one", warnings)
+	}
+	for _, want := range []string{"authorization entry 1", "nonce 5", "ledger 99", "first valid ledger 100"} {
+		if !strings.Contains(warnings[0], want) {
+			t.Errorf("warning %q missing %q", warnings[0], want)
+		}
+	}
+	if got := lens.AuthExpirationWarnings(auth, 0); got != nil {
+		t.Errorf("warnings without a first valid ledger = %v, want nil", got)
+	}
+}
+
+func TestExplainWarnsOnExpiredAddressCredentials(t *testing.T) {
+	t.Parallel()
+
+	build := func(minLedger uint32) *lens.Value {
+		entry := nestedAuthEntry(t, 9, 500)
+		srcID := xdr.MustAddress("GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ")
+		env := &xdr.TransactionEnvelope{
+			Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+			V1: &xdr.TransactionV1Envelope{Tx: xdr.Transaction{
+				SourceAccount: srcID.ToMuxedAccount(),
+				Fee:           100,
+				SeqNum:        1,
+				Cond: xdr.Preconditions{
+					Type: xdr.PreconditionTypePrecondV2,
+					V2: &xdr.PreconditionsV2{
+						LedgerBounds: &xdr.LedgerBounds{MinLedger: xdr.Uint32(minLedger)},
+					},
+				},
+				Memo: xdr.Memo{Type: xdr.MemoTypeMemoNone},
+				Operations: []xdr.Operation{{
+					Body: xdr.OperationBody{
+						Type: xdr.OperationTypeInvokeHostFunction,
+						InvokeHostFunctionOp: &xdr.InvokeHostFunctionOp{
+							HostFunction: xdr.HostFunction{
+								Type: xdr.HostFunctionTypeHostFunctionTypeInvokeContract,
+								InvokeContract: &xdr.InvokeContractArgs{
+									ContractAddress: makeContractAddress("Token"),
+									FunctionName:    "transfer",
+								},
+							},
+							Auth: []xdr.SorobanAuthorizationEntry{entry},
+						},
+					},
+				}},
+			}},
+		}
+		return &lens.Value{Type: "TransactionEnvelope", Raw: env}
+	}
+
+	s, err := lens.Explain(build(600))
+	if err != nil {
+		t.Fatalf("Explain() error = %v", err)
+	}
+	if len(s.Warnings) != 1 || !strings.Contains(s.Warnings[0], "ledger 500") || !strings.Contains(s.Warnings[0], "first valid ledger 600") {
+		t.Errorf("Warnings = %v, want one expired-credential warning", s.Warnings)
+	}
+	if len(s.Operations) != 1 || len(s.Operations[0].Warnings) != 1 {
+		t.Errorf("operation warnings = %+v, want the same warning on the operation", s.Operations)
+	}
+
+	s, err = lens.Explain(build(400))
+	if err != nil {
+		t.Fatalf("Explain() error = %v", err)
+	}
+	if len(s.Warnings) != 0 {
+		t.Errorf("Warnings = %v, want none when the signature outlives the minimum ledger", s.Warnings)
+	}
+}
+
+func TestDecodeAuthorizationEntryAnnotatesTree(t *testing.T) {
+	t.Parallel()
+
+	entry := nestedAuthEntry(t, 3, 250)
+	b64, err := xdr.MarshalBase64(entry)
+	if err != nil {
+		t.Fatalf("MarshalBase64() error = %v", err)
+	}
+	v, err := lens.DecodeAs(b64, "SorobanAuthorizationEntry")
+	if err != nil {
+		t.Fatalf("DecodeAs() error = %v", err)
+	}
+	tree := v.Node.Child("InvocationTree")
+	if tree == nil || len(tree.Children) < 4 {
+		t.Fatalf("InvocationTree = %+v, want one line per invocation", tree)
+	}
+	if first, _ := tree.Children[0].Value.(string); !strings.Contains(first, "Router.swap") {
+		t.Errorf("first tree line = %q, want the root call", first)
+	}
+	if note := v.Node.Child("Credentials").Note; !strings.Contains(note, "nonce 3") || !strings.Contains(note, "ledger 250") {
+		t.Errorf("Credentials note = %q", note)
+	}
+}

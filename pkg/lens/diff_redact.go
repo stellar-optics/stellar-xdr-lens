@@ -5,6 +5,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/stellar/go-stellar-sdk/strkey"
 )
 
 // Deterministic hash and signature redaction for structural diffs.
@@ -29,14 +31,14 @@ import (
 // deterministic across runs and platforms.
 const (
 	// RedactedHash replaces a hash-shaped scalar.
-	RedactedHash = "<redacted hash>"
+	redactedHash = "<redacted hash>"
 	// RedactedSignature replaces a signature-shaped scalar.
-	RedactedSignature = "<redacted signature>"
+	redactedSignature = "<redacted signature>"
 	// RedactedIdentifier replaces a derived identifier such as a contract or
 	// pool id.
-	RedactedIdentifier = "<redacted identifier>"
+	redactedIdentifier = "<redacted identifier>"
 	// RedactedField replaces a scalar named by RedactionPolicy.Fields.
-	RedactedField = "<redacted>"
+	redactedField = "<redacted>"
 )
 
 // RedactionPolicy selects which dynamic cryptographic values are normalized
@@ -67,20 +69,20 @@ func (p RedactionPolicy) Enabled() bool {
 }
 
 // RedactHashes returns a policy that redacts hash-shaped values only.
-func RedactHashes() RedactionPolicy { return RedactionPolicy{Hashes: true} }
+func redactHashes() RedactionPolicy { return RedactionPolicy{Hashes: true} }
 
 // RedactSignatures returns a policy that redacts signature-shaped values only.
-func RedactSignatures() RedactionPolicy { return RedactionPolicy{Signatures: true} }
+func redactSignatures() RedactionPolicy { return RedactionPolicy{Signatures: true} }
 
 // RedactHashesAndSignatures returns a policy that redacts both hash and
 // signature values. It is the policy the CLI selects by default for
 // `lens diff --redact hashes,signatures`.
-func RedactHashesAndSignatures() RedactionPolicy {
+func redactHashesAndSignatures() RedactionPolicy {
 	return RedactionPolicy{Hashes: true, Signatures: true}
 }
 
 // RedactIdentifiers returns a policy that redacts derived identifiers.
-func RedactIdentifiers() RedactionPolicy { return RedactionPolicy{Identifiers: true} }
+func redactIdentifiers() RedactionPolicy { return RedactionPolicy{Identifiers: true} }
 
 // placeholderFor classifies a node and returns the placeholder to substitute
 // for it. The second result is false when the node is not redacted.
@@ -89,7 +91,7 @@ func (p RedactionPolicy) placeholderFor(n *Node) (string, bool) {
 		return "", false
 	}
 	if p.matchesField(n.Name) {
-		return RedactedField, true
+		return redactedField, true
 	}
 	if n.Kind != KindScalar && n.Kind != KindBytes {
 		return "", false
@@ -97,21 +99,21 @@ func (p RedactionPolicy) placeholderFor(n *Node) (string, bool) {
 	switch n.TypeName {
 	case "Hash", "Uint256", "HashX", "PreAuthTx":
 		if p.Hashes {
-			return RedactedHash, true
+			return redactedHash, true
 		}
 	case "Signature", "SignatureHint":
 		if p.Signatures {
-			return RedactedSignature, true
+			return redactedSignature, true
 		}
 	case "ContractId", "PoolId", "ClaimableBalanceId", "LiquidityPoolId":
 		if p.Identifiers {
-			return RedactedIdentifier, true
+			return redactedIdentifier, true
 		}
 	}
 	if p.Signatures {
 		switch n.Name {
 		case "Hint", "Ed25519", "HashX", "PreAuthTx", "Signature":
-			return RedactedSignature, true
+			return redactedSignature, true
 		}
 	}
 	return "", false
@@ -197,7 +199,7 @@ func appendPath(paths []string, p string) []string {
 //
 // The input value is not modified. RedactValue is the value-level counterpart
 // of DiffOptions.Redaction and is useful for sharing a tree safely.
-func RedactValue(v *Value, p RedactionPolicy) (*Value, []string, error) {
+func redactValue(v *Value, p RedactionPolicy) (*Value, []string, error) {
 	if v == nil || v.Node == nil {
 		return nil, nil, fmt.Errorf("%w: redaction requires a decoded value", ErrInvalidArgument)
 	}
@@ -220,7 +222,7 @@ func RedactValue(v *Value, p RedactionPolicy) (*Value, []string, error) {
 // both ends would reveal the whole value. RedactAddress is a pure string
 // transform: callers that want to redact a stream of formatted output should
 // use RedactAddresses, which recognizes address-shaped tokens.
-func RedactAddress(addr string) string {
+func redactAddress(addr string) string {
 	runes := []rune(addr)
 	if len(runes) == 0 {
 		return ""
@@ -228,47 +230,85 @@ func RedactAddress(addr string) string {
 	if len(runes) <= 8 {
 		return strings.Repeat("*", len(runes))
 	}
-	return string(runes[:4]) + RedactedAddressMarker + string(runes[len(runes)-4:])
+	return string(runes[:4]) + redactedAddressMarker + string(runes[len(runes)-4:])
 }
 
 // RedactedAddressMarker separates the visible ends of a redacted address.
-const RedactedAddressMarker = "..."
+const redactedAddressMarker = "..."
 
 // strkeyAddressPattern finds runs of base32 characters that start with a
-// Stellar strkey version byte. Candidate length is validated separately, so an
-// unrelated uppercase identifier is left alone.
-var strkeyAddressPattern = regexp.MustCompile(`[GCMSTLXB][A-Z2-7]{20,}`)
+// Stellar strkey version byte. Candidates are checksum-validated separately, so
+// an unrelated uppercase identifier is left alone.
+var strkeyAddressPattern = regexp.MustCompile(`[GCMSTLXBP][A-Z2-7]{20,}`)
 
 // RedactAddresses replaces every Stellar strkey address in text with its
 // masked form. It is the stream-level counterpart of RedactAddress and is what
 // the CLI's --redact-addresses flag applies to formatted output, so text, JSON
 // and tree formatters all get the same treatment.
+//
+// Strkey addresses (G..., C..., M..., ...) are recognized by the strkey
+// pattern above. Hex-encoded ed25519 public keys (32 bytes, rendered as a
+// standalone 64-character hex string in raw XDR fields) are not strkey-shaped,
+// so they are redacted separately: any maximal run of exactly 64 hex digits is
+// treated as a candidate public key and masked. Longer runs (for example a
+// 128-character signature) are left intact, and shorter runs are not keys.
 func RedactAddresses(text string) string {
-	return strkeyAddressPattern.ReplaceAllStringFunc(text, func(token string) string {
+	text = strkeyAddressPattern.ReplaceAllStringFunc(text, func(token string) string {
 		if !isStrkeyAddress(token) {
 			return token
 		}
-		return RedactAddress(token)
+		return redactAddress(token)
 	})
+	return redactHexPublicKeys(text)
 }
 
-// isStrkeyAddress reports whether token has the exact length of a Stellar
-// strkey for its version byte. Checking the length avoids masking arbitrary
-// long uppercase strings that merely resemble an address.
+// redactHexPublicKeys masks standalone runs of exactly 64 hex digits, which is
+// how a raw ed25519 public key appears in formatted output. Maximal runs of any
+// other length (shorter hashes, 128-character signatures, ...) are left alone,
+// so the transform never truncates or splits a longer hex scalar.
+func redactHexPublicKeys(text string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(text) {
+		start := -1
+		j := i
+		for j < len(text) && isHexDigit(text[j]) {
+			if start < 0 {
+				start = j
+			}
+			j++
+		}
+		if start >= 0 {
+			run := text[start:j]
+			if len(run) == 64 {
+				b.WriteString(redactAddress(run))
+			} else {
+				b.WriteString(run)
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
+}
+
+// isHexDigit reports whether b is a hexadecimal digit.
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+// isStrkeyAddress reports whether token is a valid Stellar strkey. DecodeAny
+// verifies the version byte, checksum and per-version payload length, including
+// the variable-length SEP-23 signed payload (P...) form, so unrelated base32
+// strings with a coincidentally matching length are not masked.
 func isStrkeyAddress(token string) bool {
 	if token == "" {
 		return false
 	}
-	switch token[0] {
-	case 'G', 'C', 'S', 'T', 'X', 'L':
-		return len(token) == 56
-	case 'M':
-		return len(token) == 69
-	case 'B':
-		return len(token) == 72
-	default:
-		return false
-	}
+	_, _, err := strkey.DecodeAny(token)
+	return err == nil
 }
 
 // RedactionPolicyFromNames builds a policy from category names, which is how

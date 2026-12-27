@@ -14,8 +14,12 @@ This guide provides an end-to-end walkthrough of every command, practical Unix p
   - [`lens diff`](#lens-diff)
   - [`lens meta-diff`](#lens-meta-diff)
   - [`lens explain`](#lens-explain)
+  - [`lens inspect`](#lens-inspect)
+  - [`lens hash`](#lens-hash)
+  - [`lens fingerprint`](#lens-fingerprint)
   - [`lens explore` (TUI)](#lens-explore-tui)
   - [`lens types`](#lens-types)
+  - [`lens lint`](#lens-lint)
   - [Secondary Subcommands](#secondary-subcommands)
     - [`lens encode`](#lens-encode)
     - [`lens asset`](#lens-asset)
@@ -34,7 +38,7 @@ This guide provides an end-to-end walkthrough of every command, practical Unix p
 
 1. **100% Offline & Deterministic:** `lens` never connects to the network. It requires no RPC or Horizon node to decode, diff, or explain payloads.
 2. **Safe for Unsigned Data:** Safe to run on untrusted or unpublished pre-signed transactions, keys, and private contract states.
-3. **Unix Pipeline Friendly:** Accepts inputs from arguments, flags (`-f/--file`), or standard input (`stdin`). Exits with strict, pinned status codes.
+3. **Unix Pipeline Friendly:** Accepts inputs from arguments, flags (`-f/--file`), standard input (`stdin`), or, for `decode`, `explain`, `diff` and `lint`, environment variables (`--env`). Exits with strict, pinned status codes.
 
 ---
 
@@ -55,10 +59,11 @@ $ lens decode [base64-payload] [flags]
 | `--json` | | Emit stable, machine-readable JSON representation. |
 | `--compact` | | Emit single-line compact JSON (with `--json`). |
 | `--yaml` | | Emit formatted YAML. |
-| `--format` | | Format name: `tree`, `json`, `summary`, `txrep`, `csv`, `html`, `mermaid`, `junit`, `latex`, `dot`. |
+| `--format` | | Format name: `tree`, `json`, `yaml`, `summary`, `txrep`, `csv`, `html`, `markdown`, `mermaid`, `junit`, `latex`, `sarif`, `dot`. |
 | `--type` | `-t` | Explicit XDR type (skips type guessing). See `lens types`. |
 | `--depth` | | Limit tree recursion depth (0 = unlimited). |
 | `--show-types` | | Annotate each node with its concrete XDR type. |
+| `--env` | | Read the payload from the named environment variable. |
 | `--select`, `--query`| | Query and extract subtrees by dotted path (e.g. `Tx.Fee`, `Signatures[0]`). |
 | `--raw` | | Output raw bytes or base64 of the selected node (used with `--select`). |
 | `--raw-format` | | Format for raw output: `auto`, `base64`, `hex`, `raw`. |
@@ -70,6 +75,7 @@ $ lens decode [base64-payload] [flags]
 | `--account` | | Filter tree nodes involving an account strkey (`G...`). |
 | `--op-type` | | Filter operations by type (e.g. `payment`, `invoke_host_function`). |
 | `--canonical` | | Enforce strict canonical XDR encoding standards. |
+| `--validate-only` | | Check syntax only: skip tree building, enrichment, and formatting. |
 
 #### Walkthrough Examples
 
@@ -103,6 +109,18 @@ $ lens decode --txrep --file tx.xdr
 $ lens decode --spec ./target/contract.wasm "$INVOKE_HOST_FUNCTION_XDR"
 ```
 
+**6. Validating Ingestion Payloads Without Building a Tree:**
+```console
+$ lens decode --validate-only "$XDR"
+valid XDR: TransactionEnvelope (1548 bytes)
+
+# Silent gate for shell pipelines and CI: no stdout, exit code only.
+$ lens decode --validate-only -q "$XDR" || exit 1
+```
+`--validate-only` skips the `Node` tree, enrichers, and formatters. Malformed
+input reports the failing stage and byte offset, for example
+`invalid XDR (TransactionEnvelope) at byte offset 40 of 40: truncated payload`.
+
 ---
 
 ### `lens diff`
@@ -113,13 +131,14 @@ Structurally compares two XDR structures, isolating exact modified paths, additi
 $ lens diff <operand-a> <operand-b> [flags]
 ```
 
-Operands can be base64 strings, file paths, or `-` for `stdin`.
+Operands can be base64 strings, file paths, or `-` for `stdin`. `--env NAME` reads
+one from an environment variable; variables fill the operands first, in flag order.
 
 #### Common Flags
 
 | Flag | Description |
 |---|---|
-| `--format` | Output format: `text`, `json`, `json-patch`, `unified`, `side-by-side`, `stats`, `summary`. |
+| `--format` | Output format: `text`, `json`, `json-patch` (`patch`), `unified`, `side-by-side`, `stats`, `summary`, `summary-detail`, `markdown` (`md`). |
 | `--unified` | Unified diff format (like `diff -u`). |
 | `--side-by-side`| Two-column terminal diff. |
 | `--stats` | Numeric breakdown of changes (additions, deletions, modifications). |
@@ -185,6 +204,49 @@ $ lens meta-diff --json meta.xdr | jq '.changes[] | select(.asset == "native")'
 
 ---
 
+### `lens inspect`
+
+Print one line of metrics per record of a payload or stream (newline-separated base64 or framed binary): index, type, bytes, transaction, operation and failed counts, fee charged and Soroban instructions.
+
+```bash
+$ lens inspect --file testdata/ledger_close_meta_batch.txt
+$ lens inspect --json --total --file records.xdr | jq .
+```
+
+`--type` forces the record type, `--json` emits NDJSON, and `--total` appends an aggregate line (its `index` is the record count).
+
+---
+
+### `lens hash`
+
+Compute a transaction hash or ledger header hash offline.
+
+```bash
+$ lens hash --file testdata/tx_success.env.txt --network testnet
+$ lens hash --file testdata/ledger_header_history.txt --json
+```
+
+Transactions require `--network` (`mainnet`, `testnet`, `futurenet` or a passphrase). For fee bumps `--json` also reports `innerHash`.
+
+---
+
+### `lens fingerprint`
+
+Print a stable, type-prefixed hash of any XDR value, for deduplication and content-addressed storage.
+
+```console
+$ lens fingerprint --file testdata/tx_success.env.txt
+TransactionEnvelope:sha256:ca08df3f5f8d1f310d4968aa9262c09ec5f223ed850efc9e3eb73b93a5156413
+$ lens fingerprint --algorithm=blake2b --file testdata/tx_success.env.txt
+TransactionEnvelope:blake2b:0d6da02e683250c77bd388146c7e26daf02dad71f8f2b87cd294070754c997f5
+```
+
+The value is re-serialized to canonical XDR before hashing, so base64 and hex spellings of one value share a fingerprint. Hex input needs `--hex` or a `0x` prefix. `blake2b` is BLAKE2b with a 256-bit digest, and `--json` emits `{type, algorithm, digest}`.
+
+Short values can match several types; pass `--type` when fingerprints are stored or compared. A fingerprint covers the signatures and is not a transaction hash; use `lens hash` for that.
+
+---
+
 ### `lens explain`
 
 Explains transactions, result codes, and execution failures in plain, actionable English.
@@ -198,6 +260,8 @@ $ lens explain <envelope> [flags]
 | Flag | Description |
 |---|---|
 | `--result`, `--result-file` | Accompanied `TransactionResult` payload to identify exact failures. |
+| `--env` | Read the envelope from the named environment variable. |
+| `--result-env` | Read the `TransactionResult` from the named environment variable. |
 | `--meta`, `--meta-file` | Accompanied `TransactionMeta` payload for diagnostic event correlation. |
 | `--isolate` | Pinpoint and output only the single failing operation index. |
 | `--resources` | Soroban resource analysis (CPU instructions, memory, read/write bytes vs limits). |
@@ -205,8 +269,10 @@ $ lens explain <envelope> [flags]
 | `--reference-time` | Reference timestamp (RFC 3339 or Unix seconds) for expiration verification. |
 | `--fail-on-error` | Exit with code 2 if the transaction failed. |
 | `--markdown` | Emit GitHub-flavored Markdown tables. |
+| `--format` | Output format: `text`, `summary`, `json`, `markdown` (`md`), `sarif`, `html`, `csv`. |
 | `--format sarif` | Emit SARIF 2.1.0 for GitHub Code Scanning or GitLab Security. |
-| `--json` | Emit diagnostic report as structured JSON. |
+| `--json` | Deprecated alias for `--format json`. |
+| `--markdown` | Deprecated alias for `--format markdown`. |
 | `--verbose`, `-v` | Include protocol constants alongside explanations. |
 | `--network` | Stellar Expert network for clickable address links: `public` (default) or `testnet`; empty disables links. |
 
@@ -250,7 +316,16 @@ $ lens tui <base64-or-path>
 | `Enter` / `Space` | Toggle expansion of selected node. |
 | `e` | Expand all nodes. |
 | `c` | Collapse all nodes. |
+| `1`–`9` | Switch to a numbered bundle view. |
+| `Tab` / `Shift-Tab` | Cycle forward / backward through bundle views. |
+| `?` | Toggle the keybinding help modal. |
 | `q` / `Ctrl+C` | Quit viewer. |
+
+When a payload bundles an envelope, result, and metadata (for example a
+`TransactionResultPair`), the viewer opens numbered tabs
+(`[ 1: Envelope ] [ 2: Result ] [ 3: Meta ]`). Each tab keeps its own scroll
+position, cursor, and expansion state, so switching views does not lose place.
+Payloads that are a single structure keep the plain tree layout with no tab bar.
 
 ---
 
@@ -276,6 +351,28 @@ ScVal                         Soroban          4
 
 ---
 
+### `lens lint`
+
+Runs offline transaction-envelope checks for invalid fees, signatures, bounds,
+operation ordering, and Soroban footprint mistakes.
+
+The footprint rules are:
+
+- `footprint-key-conflict` (ERROR): a canonical ledger key appears in both read-only and read-write sets.
+- `footprint-duplicate-key` (WARN): a canonical ledger key is repeated within one set.
+- `footprint-contract-instance-missing` (WARN): an `invoke_contract` target is missing its contract-instance key.
+
+```console
+$ lens lint "$ENVELOPE"
+$ cat tx.env | lens lint -
+$ lens lint --quiet "$ENVELOPE"
+$ lens lint --env TX_ENVELOPE
+```
+
+Exit code `0` means no findings, while `2` means findings were reported.
+
+---
+
 ### Secondary Subcommands
 
 #### `lens encode`
@@ -287,6 +384,20 @@ $ echo '{"type":"i32","value":42}' | lens encode --scval
 # Encode TransactionEnvelope with schema validation
 $ lens encode --tx --strict -f tx.json
 ```
+
+#### `lens convert`
+Converts payloads between base64, hex, and raw binary without unmarshalling the
+XDR, so it accepts arbitrary bytes as well as valid XDR.
+```console
+$ lens convert "$XDR"                     # base64 -> hex (default)
+$ lens convert --from hex --to base64 "$HEX"
+$ lens convert --hex "$XDR"                # shortcut for --to hex
+$ lens convert --base64 "$HEX"             # shortcut for --to base64
+$ cat payload.bin | lens convert --from raw --hex
+```
+Input comes from the arguments, `--file`, or stdin. Whitespace and a `0x`
+prefix in hex input are tolerated. Malformed base64 or hex is reported with its
+line, column, and byte offset, and exits with the invalid-XDR status code (3).
 
 #### `lens asset`
 Derives Soroban SAC (Stellar Asset Contract) contract IDs from classic asset identifiers across networks.
@@ -309,9 +420,23 @@ $ source <(lens completion zsh)
 ```
 
 #### `lens version`
-Displays semantic version and Git build metadata.
+Displays the version, commit, build date, and Go version. Values not stamped at
+build time are read from the module build info, with `unknown` as the fallback.
 ```console
 $ lens version
+lens v0.2.0
+commit: 1a2b3c4d5e6f
+built: 2026-12-22T10:00:00Z
+go: go1.25.0
+
+# Machine-readable output for scripts and CI
+$ lens version --json
+{
+  "version": "v0.2.0",
+  "commit": "1a2b3c4d5e6f",
+  "date": "2026-12-22T10:00:00Z",
+  "go_version": "go1.25.0"
+}
 ```
 
 ---
@@ -425,3 +550,22 @@ xdr-scval() {
   lens decode --type ScVal "$1"
 }
 ```
+
+---
+
+## Machine-readable JSON and schemas
+
+Every top-level JSON object emitted by `lens` includes `"schemaVersion": 1`.
+Additive changes keep the version; breaking changes bump it. Use the schemas
+below to validate scripts and indexers:
+
+- [decode document](../schema/decode.schema.json) (`lens decode --json`)
+- [explain summary](../schema/explain.schema.json) (`lens explain --json`)
+- [diff result](../schema/diff.schema.json) (`lens diff --json`)
+- [meta-diff result](../schema/meta-diff.schema.json) (`lens meta-diff --json`)
+
+All schemas target JSON Schema draft 2020-12. `decode --json`, `explain --json`,
+`diff --json` and `meta-diff --json` are validated against these schemas across
+the `testdata/` fixture corpus in CI. `lint --json` emits
+`{"schemaVersion":1,"issues":[...]}` and `types --json` emits
+`{"schemaVersion":1,"types":[...]}`.

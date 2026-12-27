@@ -8,27 +8,27 @@ import (
 )
 
 // FailureStage describes the phase in which a transaction failed.
-type FailureStage string
+type failureStage string
 
 const (
 	// StageNone indicates the transaction succeeded.
-	StageNone FailureStage = "none"
+	stageNone failureStage = "none"
 	// StagePreOperation indicates a failure during transaction validation or
 	// precondition checks before any operation was executed.
-	StagePreOperation FailureStage = "pre_operation"
+	stagePreOperation failureStage = "pre_operation"
 	// StageOperation indicates that pre-operation checks passed, but an operation
 	// failed during execution.
-	StageOperation FailureStage = "operation"
+	stageOperation failureStage = "operation"
 	// StageFeeBumpWrapper indicates that the outer fee-bump wrapper failed.
-	StageFeeBumpWrapper FailureStage = "fee_bump_wrapper"
+	stageFeeBumpWrapper failureStage = "fee_bump_wrapper"
 )
 
 // IsolatedFailure pinpoints the failure locus, isolating whether the failure
 // occurred in pre-operation checks or during operation execution, and identifying
 // the exact failing operation index and reason.
-type IsolatedFailure struct {
+type isolatedFailure struct {
 	// Stage identifies when the failure occurred: pre_operation, operation, or fee_bump_wrapper.
-	Stage FailureStage `json:"stage"`
+	Stage failureStage `json:"stage"`
 	// IsSuccess reports true if the transaction succeeded.
 	IsSuccess bool `json:"isSuccess"`
 	// PreOpCheck is true if the failure occurred during transaction header/precondition checks.
@@ -53,7 +53,7 @@ type IsolatedFailure struct {
 
 // IsolateFailure pinpoints the failing operation index and explains pre-operation
 // checks vs execution failures from a TransactionResult and an optional TransactionEnvelope.
-func IsolateFailure(res *xdr.TransactionResult, env *xdr.TransactionEnvelope) (*IsolatedFailure, error) {
+func isolateFailure(res *xdr.TransactionResult, env *xdr.TransactionEnvelope) (*isolatedFailure, error) {
 	if res == nil {
 		return nil, fmt.Errorf("%w: cannot isolate failure from nil TransactionResult", ErrInvalidArgument)
 	}
@@ -65,8 +65,8 @@ func IsolateFailure(res *xdr.TransactionResult, env *xdr.TransactionEnvelope) (*
 			codeName = "tx_success"
 		}
 		reason := ExplainCode(codeName)
-		return &IsolatedFailure{
-			Stage:          StageNone,
+		return &isolatedFailure{
+			Stage:          stageNone,
 			IsSuccess:      true,
 			FailingOpIndex: -1,
 			ResultCode:     reason.Code,
@@ -105,15 +105,15 @@ func IsolateFailure(res *xdr.TransactionResult, env *xdr.TransactionEnvelope) (*
 
 	// Otherwise, it was a pre-operation check failure (tx_bad_seq, tx_bad_auth, etc.)
 	reason := ExplainCode(codeName)
-	stage := StagePreOperation
+	stage := stagePreOperation
 	if res.Result.Code == xdr.TransactionResultCodeTxFeeBumpInnerFailed && !strings.HasPrefix(codeName, "TransactionResultCodeTx") {
-		stage = StageFeeBumpWrapper
+		stage = stageFeeBumpWrapper
 	}
 
 	summary := fmt.Sprintf("Pre-operation check failed before operations ran (%s): %s",
 		reason.Code, reason.Summary)
 
-	return &IsolatedFailure{
+	return &isolatedFailure{
 		Stage:            stage,
 		IsSuccess:        false,
 		PreOpCheck:       true,
@@ -127,11 +127,11 @@ func IsolateFailure(res *xdr.TransactionResult, env *xdr.TransactionEnvelope) (*
 }
 
 // isolateOperationFailure examines operation-level results to locate the failing operation.
-func isolateOperationFailure(opResults []xdr.OperationResult, env *xdr.TransactionEnvelope) (*IsolatedFailure, error) {
+func isolateOperationFailure(opResults []xdr.OperationResult, env *xdr.TransactionEnvelope) (*isolatedFailure, error) {
 	if len(opResults) == 0 {
 		reason := ExplainCode("TransactionResultCodeTxFailed")
-		return &IsolatedFailure{
-			Stage:            StageOperation,
+		return &isolatedFailure{
+			Stage:            stageOperation,
 			IsSuccess:        false,
 			PreOpCheck:       false,
 			ExecutionFailure: true,
@@ -171,8 +171,8 @@ func isolateOperationFailure(opResults []xdr.OperationResult, env *xdr.Transacti
 	}
 	summary += fmt.Sprintf(": %s", firstReason.Summary)
 
-	return &IsolatedFailure{
-		Stage:            StageOperation,
+	return &isolatedFailure{
+		Stage:            stageOperation,
 		IsSuccess:        false,
 		PreOpCheck:       false,
 		ExecutionFailure: true,
@@ -211,12 +211,12 @@ func resolveOpType(env *xdr.TransactionEnvelope, opResults []xdr.OperationResult
 }
 
 // IsolateResult isolates failure details from a TransactionResult alone.
-func IsolateResult(res *xdr.TransactionResult) (*IsolatedFailure, error) {
-	return IsolateFailure(res, nil)
+func isolateResult(res *xdr.TransactionResult) (*isolatedFailure, error) {
+	return isolateFailure(res, nil)
 }
 
 // IsolateFailureFromValue isolates failure details from decoded Value instances.
-func IsolateFailureFromValue(resultVal *Value, envelopeVal *Value) (*IsolatedFailure, error) {
+func IsolateFailureFromValue(resultVal *Value, envelopeVal *Value) (*isolatedFailure, error) {
 	if resultVal == nil {
 		return nil, fmt.Errorf("%w: result value is required", ErrInvalidArgument)
 	}
@@ -233,11 +233,11 @@ func IsolateFailureFromValue(resultVal *Value, envelopeVal *Value) (*IsolatedFai
 		}
 	}
 
-	return IsolateFailure(res, env)
+	return isolateFailure(res, env)
 }
 
 // String formats the isolated failure into a clear diagnostic log line.
-func (f *IsolatedFailure) String() string {
+func (f *isolatedFailure) String() string {
 	if f == nil {
 		return "<nil>"
 	}
@@ -245,7 +245,7 @@ func (f *IsolatedFailure) String() string {
 }
 
 // DiagnosticReport produces a multi-line diagnostic report suitable for CLI and debugging.
-func (f *IsolatedFailure) DiagnosticReport() string {
+func (f *isolatedFailure) DiagnosticReport() string {
 	if f == nil {
 		return ""
 	}

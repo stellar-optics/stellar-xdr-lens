@@ -1,10 +1,12 @@
 package lens
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -12,7 +14,7 @@ import (
 // CalculateNetBalanceDeltas is a convenience wrapper around
 // DiffTransactionMetaBalances that returns the slice of BalanceDelta values
 // directly, omitting entries where the balance did not change.
-func CalculateNetBalanceDeltas(meta *xdr.TransactionMeta) ([]BalanceDelta, error) {
+func calculateNetBalanceDeltas(meta *xdr.TransactionMeta) ([]BalanceDelta, error) {
 	result, err := DiffTransactionMetaBalances(meta)
 	if err != nil {
 		return nil, err
@@ -22,7 +24,7 @@ func CalculateNetBalanceDeltas(meta *xdr.TransactionMeta) ([]BalanceDelta, error
 
 // BatchDiffSummary summarises the aggregate differences between two
 // LedgerCloseMetaBatch values.
-type BatchDiffSummary struct {
+type batchDiffSummary struct {
 	LeftStartSequence  uint32 `json:"leftStartSequence"`
 	LeftEndSequence    uint32 `json:"leftEndSequence"`
 	RightStartSequence uint32 `json:"rightStartSequence"`
@@ -54,8 +56,8 @@ type BatchDiffSummary struct {
 // DiffLedgerBatch computes aggregate statistics across two
 // LedgerCloseMetaBatch values and returns a comparison summary. Either
 // argument may be nil, in which case its statistics are recorded as zero.
-func DiffLedgerBatch(left, right *xdr.LedgerCloseMetaBatch) *BatchDiffSummary {
-	s := &BatchDiffSummary{}
+func diffLedgerBatch(left, right *xdr.LedgerCloseMetaBatch) *batchDiffSummary {
+	s := &batchDiffSummary{}
 	if left != nil {
 		s.LeftStartSequence = uint32(left.StartSequence)
 		s.LeftEndSequence = uint32(left.EndSequence)
@@ -95,7 +97,7 @@ func ledgerCloseMetaTxStats(meta xdr.LedgerCloseMeta) (txCount, failedTxCount in
 		for _, tp := range meta.V0.TxProcessing {
 			txCount++
 			feeCharged += int64(tp.Result.Result.FeeCharged)
-			if tp.Result.Result.Result.Code != xdr.TransactionResultCodeTxSuccess {
+			if !tp.Result.Result.Successful() {
 				failedTxCount++
 			}
 		}
@@ -106,7 +108,7 @@ func ledgerCloseMetaTxStats(meta xdr.LedgerCloseMeta) (txCount, failedTxCount in
 		for _, tp := range meta.V1.TxProcessing {
 			txCount++
 			feeCharged += int64(tp.Result.Result.FeeCharged)
-			if tp.Result.Result.Result.Code != xdr.TransactionResultCodeTxSuccess {
+			if !tp.Result.Result.Successful() {
 				failedTxCount++
 			}
 		}
@@ -117,7 +119,7 @@ func ledgerCloseMetaTxStats(meta xdr.LedgerCloseMeta) (txCount, failedTxCount in
 		for _, tp := range meta.V2.TxProcessing {
 			txCount++
 			feeCharged += int64(tp.Result.Result.FeeCharged)
-			if tp.Result.Result.Result.Code != xdr.TransactionResultCodeTxSuccess {
+			if !tp.Result.Result.Successful() {
 				failedTxCount++
 			}
 		}
@@ -141,7 +143,8 @@ type BalanceDelta struct {
 // MetaBalanceDiffResult contains deterministic balance changes extracted from
 // transaction metadata.
 type MetaBalanceDiffResult struct {
-	Changes []BalanceDelta `json:"changes"`
+	SchemaVersion int            `json:"schemaVersion"`
+	Changes       []BalanceDelta `json:"changes"`
 }
 
 // DiffTransactionMetaBalances derives account, trustline and claimable-balance
@@ -228,7 +231,7 @@ func DiffTransactionMetaBalances(meta *xdr.TransactionMeta) (*MetaBalanceDiffRes
 		return nil, err
 	}
 
-	result := &MetaBalanceDiffResult{Changes: make([]BalanceDelta, 0, len(builders))}
+	result := &MetaBalanceDiffResult{SchemaVersion: 1, Changes: make([]BalanceDelta, 0, len(builders))}
 	for _, builder := range builders {
 		if !builder.afterKnown {
 			continue
@@ -483,4 +486,150 @@ func classicAssetName(asset xdr.Asset) (string, error) {
 	default:
 		return "", fmt.Errorf("%w: malformed classic asset", ErrInvalidArgument)
 	}
+}
+
+// RecordStats is the one-line summary of a single XDR record. FeeCharged and
+// SorobanInstructions are nil when the record carries no such information.
+type RecordStats struct {
+	Type                string  `json:"type"`
+	Bytes               int     `json:"bytes"`
+	TxCount             int     `json:"txCount"`
+	OpCount             int     `json:"opCount"`
+	FailedTxCount       int     `json:"failedTxCount"`
+	FeeCharged          *int64  `json:"feeCharged"`
+	SorobanInstructions *uint64 `json:"sorobanInstructions"`
+}
+
+// inspectTypes are tried in order when no type is given.
+var inspectTypes = []string{
+	"TransactionEnvelope", "LedgerCloseMetaBatch", "LedgerCloseMeta",
+	"TransactionResultPair", "TransactionResult",
+}
+
+// Add accumulates other into s.
+func (s *RecordStats) Add(other RecordStats) {
+	s.Bytes += other.Bytes
+	s.TxCount += other.TxCount
+	s.OpCount += other.OpCount
+	s.FailedTxCount += other.FailedTxCount
+	if other.FeeCharged != nil {
+		s.addFee(*other.FeeCharged)
+	}
+	if other.SorobanInstructions != nil {
+		s.addInstructions(*other.SorobanInstructions)
+	}
+}
+
+func (s *RecordStats) addFee(fee int64) {
+	if s.FeeCharged == nil {
+		s.FeeCharged = new(int64)
+	}
+	*s.FeeCharged += fee
+}
+
+func (s *RecordStats) addInstructions(n uint64) {
+	if s.SorobanInstructions == nil {
+		s.SorobanInstructions = new(uint64)
+	}
+	*s.SorobanInstructions += n
+}
+
+func (s *RecordStats) addEnvelope(env xdr.TransactionEnvelope) {
+	s.OpCount += len(env.Operations())
+	tx := env.V1
+	if env.FeeBump != nil {
+		tx = env.FeeBump.Tx.InnerTx.V1
+	}
+	if tx != nil && tx.Tx.Ext.SorobanData != nil {
+		s.addInstructions(uint64(tx.Tx.Ext.SorobanData.Resources.Instructions))
+	}
+}
+
+func (s *RecordStats) addLedger(meta xdr.LedgerCloseMeta) {
+	txs, failed, fee := ledgerCloseMetaTxStats(meta)
+	s.TxCount += txs
+	s.FailedTxCount += failed
+	s.addFee(fee)
+	for _, env := range meta.TransactionEnvelopes() {
+		s.addEnvelope(env)
+	}
+}
+
+func (s *RecordStats) addResult(result xdr.TransactionResult) {
+	s.TxCount++
+	s.addFee(int64(result.FeeCharged))
+	if !result.Successful() {
+		s.FailedTxCount++
+	}
+}
+
+// InspectXDR summarizes a binary XDR record without building a Node tree. A
+// LedgerCloseMetaBatch yields one entry per ledger (or one for the batch when it
+// is empty); every other record yields exactly one. An empty typeName tries the types that carry transaction metrics, then falls
+// back to the registry, reporting only the type and size.
+func InspectXDR(raw []byte, typeName string) ([]RecordStats, error) {
+	payload := base64.StdEncoding.EncodeToString(raw)
+	candidates := inspectTypes
+	if typeName != "" {
+		candidates = []string{typeName}
+	}
+	for _, name := range candidates {
+		var dest any
+		switch {
+		case strings.EqualFold(name, "TransactionEnvelope"):
+			dest = new(xdr.TransactionEnvelope)
+		case strings.EqualFold(name, "LedgerCloseMetaBatch"):
+			dest = new(xdr.LedgerCloseMetaBatch)
+		case strings.EqualFold(name, "LedgerCloseMeta"):
+			dest = new(xdr.LedgerCloseMeta)
+		case strings.EqualFold(name, "TransactionResultPair"):
+			dest = new(xdr.TransactionResultPair)
+		case strings.EqualFold(name, "TransactionResult"):
+			dest = new(xdr.TransactionResult)
+		default:
+			continue
+		}
+		if err := unmarshalXDR(raw, dest, name); err != nil {
+			if typeName != "" {
+				return nil, err
+			}
+			continue
+		}
+		stats := RecordStats{Bytes: len(raw)}
+		switch v := dest.(type) {
+		case *xdr.TransactionEnvelope:
+			stats.Type, stats.TxCount = "TransactionEnvelope", 1
+			stats.addEnvelope(*v)
+		case *xdr.LedgerCloseMetaBatch:
+			if len(v.LedgerCloseMetas) == 0 {
+				stats.Type = "LedgerCloseMetaBatch"
+				break
+			}
+			ledgers := make([]RecordStats, len(v.LedgerCloseMetas))
+			for i, meta := range v.LedgerCloseMetas {
+				encoded, err := meta.MarshalBinary()
+				if err != nil {
+					return nil, fmt.Errorf("encoding ledger %d: %w", i, err)
+				}
+				ledgers[i] = RecordStats{Type: "LedgerCloseMeta", Bytes: len(encoded)}
+				ledgers[i].addLedger(meta)
+			}
+			return ledgers, nil
+		case *xdr.LedgerCloseMeta:
+			stats.Type = "LedgerCloseMeta"
+			stats.addLedger(*v)
+		case *xdr.TransactionResultPair:
+			stats.Type = "TransactionResultPair"
+			stats.addResult(v.Result)
+		case *xdr.TransactionResult:
+			stats.Type = "TransactionResult"
+			stats.addResult(*v)
+		}
+		return []RecordStats{stats}, nil
+	}
+	result, err := Validate(payload, typeName)
+	if err != nil {
+		return nil, err
+	}
+	return []RecordStats{{Type: result.Type, Bytes: result.Bytes}}, nil
 }

@@ -2,6 +2,7 @@ package lens_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -273,6 +274,30 @@ func TestPathFilterRegexRejectsMalformed(t *testing.T) {
 	}
 	if !errors.Is(err, lens.ErrInvalidArgument) {
 		t.Errorf("error = %v, want it to wrap ErrInvalidArgument", err)
+	}
+}
+
+// BenchmarkPathFilterMatchesRegex measures a regex-heavy filter over a 10,000
+// change diff. Patterns are compiled once in NewPathFilter, so the cost per
+// change is the match itself and not a regexp.Compile call.
+func BenchmarkPathFilterMatchesRegex(b *testing.B) {
+	changes := make([]lens.Change, 10000)
+	for i := range changes {
+		changes[i] = lens.Change{Path: fmt.Sprintf("V1.Tx.Operations[%d].Body.Amount", i)}
+	}
+	filter, err := lens.NewPathFilter(
+		[]string{`/^V1\.Tx\.Operations\[\d+\]\.Body\.Amount$/`, `FeeCharged`},
+		[]string{`/Signature/`, `Hint`},
+	)
+	if err != nil {
+		b.Fatalf("NewPathFilter() error = %v", err)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for j := range changes {
+			filter.Matches(changes[j].Path)
+		}
 	}
 }
 

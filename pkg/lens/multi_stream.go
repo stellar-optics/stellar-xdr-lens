@@ -12,7 +12,7 @@ import (
 
 var (
 	// ErrEmptyMultiStream is returned when a stream has no XDR records.
-	ErrEmptyMultiStream = errors.New("stream contains no XDR records")
+	errEmptyMultiStream = errors.New("stream contains no XDR records")
 	// ErrCorruptMultiStreamRecord is returned when a stream record fails to decode.
 	ErrCorruptMultiStreamRecord = errors.New("corrupt record in multi-stream")
 )
@@ -35,8 +35,9 @@ type MultiStreamRecord struct {
 }
 
 // MultiStreamDecoder decodes concatenated newline-separated XDR payloads from an io.Reader.
-type MultiStreamDecoder struct {
+type multiStreamDecoder struct {
 	scanner      *bufio.Scanner
+	maxBuffer    int
 	typeName     string
 	allowHex     bool
 	stopOnError  bool
@@ -46,18 +47,22 @@ type MultiStreamDecoder struct {
 }
 
 // MultiStreamOption configures a MultiStreamDecoder.
-type MultiStreamOption func(*MultiStreamDecoder)
+//
+// Options are applied after the decoder's scanner is created and its default
+// buffer is allocated. WithMultiStreamMaxBuffer only changes the maximum size
+// and reuses that buffer, so options can be passed in any order.
+type MultiStreamOption func(*multiStreamDecoder)
 
 // WithMultiStreamType enforces decoding as a specific registered XDR type name.
 func WithMultiStreamType(typeName string) MultiStreamOption {
-	return func(d *MultiStreamDecoder) {
+	return func(d *multiStreamDecoder) {
 		d.typeName = typeName
 	}
 }
 
 // WithMultiStreamHex enables automatic hexadecimal decoding for lines in the stream.
 func WithMultiStreamHex(allowHex bool) MultiStreamOption {
-	return func(d *MultiStreamDecoder) {
+	return func(d *multiStreamDecoder) {
 		d.allowHex = allowHex
 	}
 }
@@ -65,34 +70,39 @@ func WithMultiStreamHex(allowHex bool) MultiStreamOption {
 // WithMultiStreamStopOnError dictates whether the decoder stops immediately on the
 // first malformed record or yields a record with Err set.
 func WithMultiStreamStopOnError(stop bool) MultiStreamOption {
-	return func(d *MultiStreamDecoder) {
+	return func(d *multiStreamDecoder) {
 		d.stopOnError = stop
 	}
 }
 
 // WithMultiStreamComments adds comment prefixes that will be ignored during stream scanning.
-func WithMultiStreamComments(prefixes ...string) MultiStreamOption {
-	return func(d *MultiStreamDecoder) {
+func withMultiStreamComments(prefixes ...string) MultiStreamOption {
+	return func(d *multiStreamDecoder) {
 		d.commentChars = append(d.commentChars, prefixes...)
 	}
 }
 
 // WithMultiStreamMaxBuffer sets the maximum scan buffer capacity for oversized lines.
-func WithMultiStreamMaxBuffer(maxBytes int) MultiStreamOption {
-	return func(d *MultiStreamDecoder) {
-		buf := make([]byte, 64*1024)
-		d.scanner.Buffer(buf, maxBytes)
+//
+// It reuses the buffer allocated by NewMultiStreamDecoder; the option can be
+// combined with other options in any order.
+func withMultiStreamMaxBuffer(maxBytes int) MultiStreamOption {
+	return func(d *multiStreamDecoder) {
+		d.maxBuffer = maxBytes
 	}
 }
 
 // NewMultiStreamDecoder creates a new decoder reading from r.
-func NewMultiStreamDecoder(r io.Reader, opts ...MultiStreamOption) *MultiStreamDecoder {
+//
+// Options are applied after the scanner and its default 64 KiB buffer are
+// created. WithMultiStreamMaxBuffer adjusts the maximum size of that same
+// buffer without allocating another one.
+func NewMultiStreamDecoder(r io.Reader, opts ...MultiStreamOption) *multiStreamDecoder {
 	scanner := bufio.NewScanner(r)
-	buf := make([]byte, 64*1024)
-	scanner.Buffer(buf, DefaultMaxRecordBuffer)
 
-	d := &MultiStreamDecoder{
+	d := &multiStreamDecoder{
 		scanner:      scanner,
+		maxBuffer:    DefaultMaxRecordBuffer,
 		allowHex:     true,
 		stopOnError:  true,
 		commentChars: []string{"#", "//"},
@@ -102,12 +112,15 @@ func NewMultiStreamDecoder(r io.Reader, opts ...MultiStreamOption) *MultiStreamD
 		opt(d)
 	}
 
+	buf := make([]byte, 64*1024)
+	scanner.Buffer(buf, d.maxBuffer)
+
 	return d
 }
 
 // Next reads and decodes the next valid record from the stream.
 // It returns io.EOF when the end of the stream is reached.
-func (d *MultiStreamDecoder) Next() (*MultiStreamRecord, error) {
+func (d *multiStreamDecoder) Next() (*MultiStreamRecord, error) {
 	for d.scanner.Scan() {
 		d.lineNum++
 		line := strings.TrimSpace(d.scanner.Text())
@@ -147,7 +160,7 @@ func (d *MultiStreamDecoder) Next() (*MultiStreamRecord, error) {
 }
 
 // isComment checks if a line starts with any registered comment prefix.
-func (d *MultiStreamDecoder) isComment(line string) bool {
+func (d *multiStreamDecoder) isComment(line string) bool {
 	for _, p := range d.commentChars {
 		if strings.HasPrefix(line, p) {
 			return true
@@ -157,7 +170,7 @@ func (d *MultiStreamDecoder) isComment(line string) bool {
 }
 
 // decodeLine decodes an individual line payload as base64 or hexadecimal XDR.
-func (d *MultiStreamDecoder) decodeLine(line string) (*Value, error) {
+func (d *multiStreamDecoder) decodeLine(line string) (*Value, error) {
 	isHex := strings.HasPrefix(line, "0x") || strings.HasPrefix(line, "0X") || (d.allowHex && IsHexString(line))
 
 	if isHex {
@@ -193,7 +206,7 @@ func (d *MultiStreamDecoder) decodeLine(line string) (*Value, error) {
 }
 
 // DecodeAll reads and decodes every record in the stream until EOF.
-func (d *MultiStreamDecoder) DecodeAll() ([]*MultiStreamRecord, error) {
+func (d *multiStreamDecoder) DecodeAll() ([]*MultiStreamRecord, error) {
 	var records []*MultiStreamRecord
 	for {
 		rec, err := d.Next()
@@ -207,7 +220,7 @@ func (d *MultiStreamDecoder) DecodeAll() ([]*MultiStreamRecord, error) {
 	}
 
 	if len(records) == 0 {
-		return nil, ErrEmptyMultiStream
+		return nil, errEmptyMultiStream
 	}
 
 	return records, nil
@@ -231,12 +244,12 @@ func DecodeMultiStream(r io.Reader, opts ...MultiStreamOption) ([]*Value, error)
 }
 
 // DecodeMultiStreamString decodes all records from a string of concatenated lines.
-func DecodeMultiStreamString(s string, opts ...MultiStreamOption) ([]*Value, error) {
+func decodeMultiStreamString(s string, opts ...MultiStreamOption) ([]*Value, error) {
 	return DecodeMultiStream(strings.NewReader(s), opts...)
 }
 
 // WriteMultiStream writes a series of decoded XDR values as newline-delimited base64 lines.
-func WriteMultiStream(w io.Writer, values []*Value) error {
+func writeMultiStream(w io.Writer, values []*Value) error {
 	for _, v := range values {
 		if v == nil || v.Raw == nil {
 			return errors.New("cannot write nil value to multi-stream")
@@ -253,7 +266,7 @@ func WriteMultiStream(w io.Writer, values []*Value) error {
 }
 
 // WriteMultiStreamHex writes a series of decoded XDR values as newline-delimited hex lines.
-func WriteMultiStreamHex(w io.Writer, values []*Value) error {
+func writeMultiStreamHex(w io.Writer, values []*Value) error {
 	for _, v := range values {
 		if v == nil || v.Raw == nil {
 			return errors.New("cannot write nil value to multi-stream")
@@ -276,9 +289,9 @@ func WriteMultiStreamHex(w io.Writer, values []*Value) error {
 // IterateLedgerBatch calls fn for each LedgerCloseMeta record in a batch, in
 // the order they appear. It returns ErrEmptyMultiStream when the batch is nil
 // or contains no records, and propagates any error that fn returns.
-func IterateLedgerBatch(batch *xdr.LedgerCloseMetaBatch, fn func(seq uint32, meta xdr.LedgerCloseMeta) error) error {
+func iterateLedgerBatch(batch *xdr.LedgerCloseMetaBatch, fn func(seq uint32, meta xdr.LedgerCloseMeta) error) error {
 	if batch == nil || len(batch.LedgerCloseMetas) == 0 {
-		return ErrEmptyMultiStream
+		return errEmptyMultiStream
 	}
 	for _, meta := range batch.LedgerCloseMetas {
 		seq := ledgerCloseSeq(meta)

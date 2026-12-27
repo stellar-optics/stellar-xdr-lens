@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -21,6 +23,11 @@ func init() {
 	fieldNotes["LiveUntilLedgerSeq"] = liveUntilLedgerNote
 	nodeHooks[reflect.TypeOf(xdr.TtlEntry{})] = enrichTtlEntry
 	nodeHooks[reflect.TypeOf(xdr.LedgerKeyTtl{})] = enrichTtlEntry
+	nodeHooks[reflect.TypeOf(xdr.LedgerCloseMetaV1{})] = enrichEvictionMeta
+	nodeHooks[reflect.TypeOf(xdr.LedgerCloseMetaV2{})] = enrichEvictionMeta
+
+	nodeHooks[reflect.TypeOf(xdr.SorobanTransactionData{})] = enrichSorobanTransactionData
+	nodeHooks[reflect.TypeOf(xdr.SorobanTransactionDataExt{})] = enrichSorobanTransactionDataExt
 }
 
 // LedgerCloseInterval is the protocol's target time between ledger closes.
@@ -47,7 +54,7 @@ var ttlReferenceCloseTime = time.Date(2026, time.October, 17, 11, 24, 27, 0, tim
 // should pass a reference they know is recent — EstimateTTLExpiry uses a
 // recorded Mainnet one. A zero liveUntilLedgerSeq means the entry has already
 // expired and has no future expiry to estimate; ok is false then.
-func TTLExpiryAt(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTime time.Time) (time.Time, bool) {
+func tTLExpiryAt(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTime time.Time) (time.Time, bool) {
 	if liveUntilLedgerSeq == 0 || referenceCloseTime.IsZero() {
 		return time.Time{}, false
 	}
@@ -62,8 +69,8 @@ func TTLExpiryAt(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTi
 // liveUntilLedgerSeq expires, using the Mainnet reference ledger close
 // recorded in this package. It is offline and deterministic; the result is an
 // estimate because real close intervals vary around the target.
-func EstimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
-	return TTLExpiryAt(ttlReferenceLedgerSeq, liveUntilLedgerSeq, ttlReferenceCloseTime)
+func estimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
+	return tTLExpiryAt(ttlReferenceLedgerSeq, liveUntilLedgerSeq, ttlReferenceCloseTime)
 }
 
 // FormatTtlRemaining formats the remaining life of a Soroban entry relative to
@@ -72,7 +79,7 @@ func EstimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
 // "EXPIRED / ARCHIVED" when liveUntil <= currentLedger. The duration estimate
 // uses LedgerCloseInterval (5 s per ledger) and is explicitly labelled as
 // approximate.
-func FormatTtlRemaining(liveUntil uint32, currentLedger uint32) string {
+func formatTtlRemaining(liveUntil uint32, currentLedger uint32) string {
 	if liveUntil == 0 || liveUntil <= currentLedger {
 		return "EXPIRED / ARCHIVED"
 	}
@@ -120,10 +127,95 @@ func liveUntilLedgerNote(rv reflect.Value) (string, bool) {
 		return "already expired (evict at next close)", true
 	}
 	note := fmt.Sprintf("live through ledger %d", uint64(v))
-	if expiry, ok := EstimateTTLExpiry(uint32(v)); ok {
+	if expiry, ok := estimateTTLExpiry(uint32(v)); ok {
 		note += fmt.Sprintf(" (~%s)", expiry.Format(time.RFC3339))
 	}
 	return note, true
+}
+
+// archivedFootprintIndices returns the read-write footprint indices listed in
+// SorobanTransactionDataExt for automatic restoration. It returns nil for the
+// default extension (V=0), a nil ResourceExt, or an empty list.
+func archivedFootprintIndices(data *xdr.SorobanTransactionData) []xdr.Uint32 {
+	if data == nil || data.Ext.V != 1 || data.Ext.ResourceExt == nil {
+		return nil
+	}
+	return data.Ext.ResourceExt.ArchivedSorobanEntries
+}
+
+// archivedFootprintKeyLabel names the read-write footprint entry at idx,
+// falling back to the index when it is out of range or has no known label.
+func archivedFootprintKeyLabel(data *xdr.SorobanTransactionData, idx xdr.Uint32) string {
+	if data == nil {
+		return fmt.Sprintf("read-write footprint index %d", idx)
+	}
+	keys := data.Resources.Footprint.ReadWrite
+	if uint64(idx) >= uint64(len(keys)) {
+		return fmt.Sprintf("read-write footprint index %d (outside %d-key footprint)", idx, len(keys))
+	}
+	key := keys[idx]
+	if label, ok := ledgerKeySummary(key); ok && label != "" {
+		return label
+	}
+	if label := footprintKeyNote(key); label != "" {
+		return label
+	}
+	return fmt.Sprintf("read-write footprint index %d", idx)
+}
+
+// enrichSorobanTransactionData annotates a Soroban resource declaration whose
+// Protocol 23 extension auto-restores archived entries. It resolves each
+// index against the read-write footprint so the tree names the restored keys
+// and states the rent consequence.
+func enrichSorobanTransactionData(n *Node, v any) {
+	data, ok := v.(xdr.SorobanTransactionData)
+	if !ok {
+		return
+	}
+	indices := archivedFootprintIndices(&data)
+	if len(indices) == 0 {
+		return
+	}
+	n.Note = fmt.Sprintf("auto-restores %d archived footprint entry(ies); each restoration costs rent", len(indices))
+	list := n.Find("Ext.ResourceExt.ArchivedSorobanEntries")
+	if list == nil {
+		return
+	}
+	for i, child := range list.Children {
+		if i >= len(indices) {
+			break
+		}
+		child.Note = fmt.Sprintf("auto-restores %s (costs rent)", archivedFootprintKeyLabel(&data, indices[i]))
+	}
+}
+
+// enrichSorobanTransactionDataExt annotates the extension union itself, which
+// is also useful when SorobanTransactionDataExt is decoded standalone without
+// its enclosing footprint. Full key names are resolved by the parent hook.
+func enrichSorobanTransactionDataExt(n *Node, v any) {
+	ext, ok := v.(xdr.SorobanTransactionDataExt)
+	if !ok || ext.V != 1 || ext.ResourceExt == nil {
+		return
+	}
+	entries := ext.ResourceExt.ArchivedSorobanEntries
+	if len(entries) == 0 {
+		return
+	}
+	n.Note = fmt.Sprintf("auto-restores %d archived footprint entry(ies); each restoration costs rent", len(entries))
+	resourceExt := n.Child("ResourceExt")
+	if resourceExt == nil {
+		return
+	}
+	list := resourceExt.Child("ArchivedSorobanEntries")
+	if list == nil {
+		return
+	}
+	for i, child := range list.Children {
+		if i >= len(entries) {
+			break
+		}
+		child.Note = fmt.Sprintf("auto-restores read-write footprint entry [%d] (costs rent)", entries[i])
+	}
 }
 
 // enrichTtlEntry annotates a TTL record's KeyHash leaf. The hash is the
@@ -142,7 +234,7 @@ func enrichTtlEntry(n *Node, v any) {
 
 // LedgerToDuration converts a count of ledgers to its estimated wall-clock
 // duration based on the target LedgerCloseInterval.
-func LedgerToDuration(ledgers uint32) time.Duration {
+func ledgerToDuration(ledgers uint32) time.Duration {
 	return time.Duration(ledgers) * LedgerCloseInterval
 }
 
@@ -165,7 +257,7 @@ func TTLDeltaNote(before, after any) string {
 	if absDelta < 0 {
 		absDelta = -absDelta
 	}
-	dur := LedgerToDuration(uint32(absDelta))
+	dur := ledgerToDuration(uint32(absDelta))
 	sign := "+"
 	if delta < 0 {
 		sign = ""
@@ -221,4 +313,122 @@ func ttlKeyHashNote(n *Node, hash xdr.Hash) {
 	}
 	kh.Value = hash.HexString()
 	kh.Note = "state archival key hash: contract code or contract data"
+}
+
+// enrichEvictionMeta adds the eviction summary to a LedgerCloseMeta V1 or V2
+// node and annotates each evicted key with its entry kind and, where it has
+// one, its contract address. The summary is prepended so it appears at the
+// top of the meta output; the wire fields are left untouched.
+func enrichEvictionMeta(n *Node, v any) {
+	var keys []xdr.LedgerKey
+	switch meta := v.(type) {
+	case xdr.LedgerCloseMetaV1:
+		keys = meta.EvictedKeys
+	case xdr.LedgerCloseMetaV2:
+		keys = meta.EvictedKeys
+	default:
+		return
+	}
+	if len(keys) == 0 {
+		return
+	}
+	if list := n.Child("EvictedKeys"); list != nil {
+		for i, key := range keys {
+			if i >= len(list.Children) {
+				break
+			}
+			if list.Children[i].Note == "" {
+				list.Children[i].Note = footprintKeyNote(key)
+			}
+		}
+	}
+	summary := &Node{
+		Name:  "EvictionSummary",
+		Kind:  KindScalar,
+		Value: evictionSummary(keys),
+	}
+	n.Children = append([]*Node{summary}, n.Children...)
+}
+
+// evictionSummary counts evicted keys by entry type. Contract data and
+// contract code come first because they are the Soroban state the archival
+// mechanism exists to evict; any other ledger key type follows in name order.
+func evictionSummary(keys []xdr.LedgerKey) string {
+	counts := make(map[string]int, len(keys))
+	for _, key := range keys {
+		counts[ledgerKeyKindName(key)]++
+	}
+	parts := []string{
+		fmt.Sprintf("%d contract data", counts["contract data"]),
+		fmt.Sprintf("%d contract code", counts["contract code"]),
+	}
+	others := make([]string, 0, len(counts))
+	for kind := range counts {
+		if kind != "contract data" && kind != "contract code" {
+			others = append(others, kind)
+		}
+	}
+	sort.Strings(others)
+	for _, kind := range others {
+		parts = append(parts, fmt.Sprintf("%d %s", counts[kind], kind))
+	}
+	return fmt.Sprintf("%d keys evicted (%s)", len(keys), strings.Join(parts, ", "))
+}
+
+// DiagnoseStateArchivalOp explains a failed extend_footprint_ttl or
+// restore_footprint operation. opType accepts the operation's snake_case name
+// or its XDR constant, and code accepts a short result code or its XDR
+// constant. It returns an empty string when the operation type is not a state
+// archival one, the code does not belong to it, or the code is a success.
+func diagnoseStateArchivalOp(opType string, extendTo uint32, code string) string {
+	r, ok := stateArchivalReason(code)
+	if !ok || r.Success {
+		return ""
+	}
+	name := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(strings.TrimSpace(opType)))
+	switch strings.TrimPrefix(name, "operationtype") {
+	case "extendfootprintttl":
+		if !strings.HasPrefix(r.Constant, "ExtendFootprintTtlResultCode") {
+			return ""
+		}
+		return reasonDiagnosisText(deepenExtendFootprintTtlFailure(xdr.ExtendFootprintTtlOp{ExtendTo: xdr.Uint32(extendTo)}, r))
+	case "restorefootprint":
+		if !strings.HasPrefix(r.Constant, "RestoreFootprintResultCode") {
+			return ""
+		}
+		return reasonDiagnosisText(deepenRestoreFootprintFailure(xdr.RestoreFootprintOp{}, r))
+	}
+	return ""
+}
+
+// stateArchivalReason resolves a short result code or XDR constant name.
+func stateArchivalReason(code string) (Reason, bool) {
+	if r, ok := ReasonByCode(code); ok {
+		return r, true
+	}
+	if _, ok := reasons[code]; ok {
+		return ExplainCode(code), true
+	}
+	return Reason{}, false
+}
+
+// extendFootprintMalformedDiagnosis lists what stellar-core validates before
+// applying extend_footprint_ttl. Archived entries are not among those checks:
+// they are skipped when the operation applies, as are entries that already live
+// long enough, so the hint separates live state from archived state.
+func extendFootprintMalformedDiagnosis(extendTo uint32) (summary, hint string) {
+	summary = fmt.Sprintf(
+		"The extend-footprint-TTL operation with extendTo=%d failed validation: extendTo must be below the network's maximum entry TTL, the read-write footprint must be empty, and the read-only footprint may list only contract data and contract code keys.",
+		extendTo)
+	hint = "Extending only affects live entries: extendTo must reach past an entry's current live-until ledger to change it, and archived entries are skipped until RestoreFootprint brings them back."
+	return summary, hint
+}
+
+// restoreFootprintMalformedDiagnosis lists what stellar-core validates before
+// applying restore_footprint. Entries that are still live are skipped when the
+// operation applies rather than rejected, so the hint points them at extending.
+func restoreFootprintMalformedDiagnosis() (summary, hint string) {
+	summary = "The restore-footprint operation failed validation: the read-only footprint must be empty and the read-write footprint may list only persistent contract data and contract code keys; temporary entries can never be restored."
+	hint = "Restoring only affects archived entries, meaning persistent entries past their live-until ledger. Entries that are still live are skipped, so keep those alive with ExtendFootprintTTL instead."
+	return summary, hint
 }

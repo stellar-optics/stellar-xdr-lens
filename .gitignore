@@ -7,6 +7,11 @@
 coverage.out
 coverage.html
 
+# Lint and PR artefacts (never commit build/PR output; see CONTRIBUTING.md)
+lint.out
+*.out
+pr*.md
+
 # Editor / OS
 .DS_Store
 .idea/

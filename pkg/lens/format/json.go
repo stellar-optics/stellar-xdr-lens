@@ -57,8 +57,9 @@ func NewJSONFormatter(opts ...JSONOption) *JSONFormatter {
 
 // document is the stable top-level JSON shape.
 type document struct {
-	Type  string `json:"type"`
-	Value any    `json:"value"`
+	SchemaVersion int    `json:"schemaVersion"`
+	Type          string `json:"type"`
+	Value         any    `json:"value"`
 }
 
 // Format implements Formatter.
@@ -66,7 +67,7 @@ func (j *JSONFormatter) Format(w io.Writer, v *lens.Value) error {
 	if v == nil || v.Node == nil {
 		return fmt.Errorf("format: nil value")
 	}
-	doc := document{Type: v.Type, Value: j.convert(v.Node)}
+	doc := document{SchemaVersion: 1, Type: v.Type, Value: j.convert(v.Node)}
 
 	enc := json.NewEncoder(w)
 	if j.indent != "" {
@@ -118,14 +119,14 @@ func convertNode(n *lens.Node, annotate bool) any {
 	case lens.KindBytes:
 		// Value is already a hex string; fall through to the default rendering.
 		if annotate && n.Note != "" {
-			return map[string]any{"value": n.Value, "display": n.Note}
+			return map[string]any{"value": lens.NodeJSONScalar(n), "display": n.Note}
 		}
-		return n.Value
+		return lens.NodeJSONScalar(n)
 
 	default:
 		if annotate && n.Note != "" {
-			return map[string]any{"value": n.Value, "display": n.Note}
+			return map[string]any{"value": lens.NodeJSONScalar(n), "display": n.Note}
 		}
-		return n.Value
+		return lens.NodeJSONScalar(n)
 	}
 }

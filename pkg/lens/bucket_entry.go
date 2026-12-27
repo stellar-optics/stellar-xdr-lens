@@ -17,10 +17,10 @@ import (
 // (BucketEntryTypeDeadentry). This file registers renderings in the terms the
 // protocol documentation uses, so a tombstone is recognisable at a glance.
 func init() {
-	enricherFor[reflect.TypeOf(xdr.BucketEntryType(0))] = enrichBucketEntryType
-	enricherFor[reflect.TypeOf(xdr.BucketListType(0))] = enrichBucketListType
-	enricherFor[reflect.TypeOf(xdr.HotArchiveBucketEntryType(0))] = enrichHotArchiveBucketEntryType
-	enricherFor[reflect.TypeOf(xdr.LedgerEntryChangeType(0))] = enrichLedgerEntryChangeType
+	registerEnricher(reflect.TypeOf(xdr.BucketEntryType(0)), enrichBucketEntryType)
+	registerEnricher(reflect.TypeOf(xdr.BucketListType(0)), enrichBucketListType)
+	registerEnricher(reflect.TypeOf(xdr.HotArchiveBucketEntryType(0)), enrichHotArchiveBucketEntryType)
+	registerEnricher(reflect.TypeOf(xdr.LedgerEntryChangeType(0)), enrichLedgerEntryChangeType)
 }
 
 // enrichBucketEntryType names the state each bucket entry records. DEADENTRY

@@ -29,7 +29,15 @@ type FootprintKeySetDiff struct {
 	Removed []string `json:"removed,omitempty"`
 	// Common holds keys present on both sides.
 	Common []string `json:"common,omitempty"`
+	// AddedBytes, RemovedBytes and CommonBytes are the summed XDR sizes of
+	// the keys in each group.
+	AddedBytes   int `json:"addedBytes,omitempty"`
+	RemovedBytes int `json:"removedBytes,omitempty"`
+	CommonBytes  int `json:"commonBytes,omitempty"`
 }
+
+// NetBytes is the change in serialized key bytes: added minus removed.
+func (d FootprintKeySetDiff) NetBytes() int { return d.AddedBytes - d.RemovedBytes }
 
 // Equal reports whether the two key sets were identical.
 func (d FootprintKeySetDiff) Equal() bool { return len(d.Added) == 0 && len(d.Removed) == 0 }
@@ -53,6 +61,8 @@ func (d FootprintKeySetDiff) Summary() string {
 // FootprintDiff is the read-only and read-write set differences between two
 // Soroban ledger footprints.
 type FootprintDiff struct {
+	// SchemaVersion is the version of the footprint diff JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
 	// ReadOnly is the difference between the two read-only key sets.
 	ReadOnly FootprintKeySetDiff `json:"readOnly"`
 	// ReadWrite is the difference between the two read-write key sets.
@@ -74,12 +84,13 @@ func (d FootprintDiff) Summary() string {
 type footprintKey struct {
 	key   string
 	label string
+	size  int
 }
 
 // DiffFootprintKeys computes the set difference between two ledger-key
 // collections. Order is ignored and duplicates are collapsed, so the function
 // reports membership rather than sequence.
-func DiffFootprintKeys(left, right []xdr.LedgerKey) (*FootprintKeySetDiff, error) {
+func diffFootprintKeys(left, right []xdr.LedgerKey) (*FootprintKeySetDiff, error) {
 	leftKeys, err := footprintKeys(left)
 	if err != nil {
 		return nil, fmt.Errorf("left footprint: %w", err)
@@ -102,13 +113,16 @@ func DiffFootprintKeys(left, right []xdr.LedgerKey) (*FootprintKeySetDiff, error
 	for _, key := range leftKeys {
 		if _, ok := rightSet[key.key]; ok {
 			diff.Common = append(diff.Common, key.label)
+			diff.CommonBytes += key.size
 		} else {
 			diff.Removed = append(diff.Removed, key.label)
+			diff.RemovedBytes += key.size
 		}
 	}
 	for _, key := range rightKeys {
 		if _, ok := leftSet[key.key]; !ok {
 			diff.Added = append(diff.Added, key.label)
+			diff.AddedBytes += key.size
 		}
 	}
 	return diff, nil
@@ -117,21 +131,21 @@ func DiffFootprintKeys(left, right []xdr.LedgerKey) (*FootprintKeySetDiff, error
 // DiffFootprints computes the read-only and read-write set differences between
 // two footprints.
 func DiffFootprints(left, right xdr.LedgerFootprint) (*FootprintDiff, error) {
-	readOnly, err := DiffFootprintKeys(left.ReadOnly, right.ReadOnly)
+	readOnly, err := diffFootprintKeys(left.ReadOnly, right.ReadOnly)
 	if err != nil {
 		return nil, fmt.Errorf("read-only keys: %w", err)
 	}
-	readWrite, err := DiffFootprintKeys(left.ReadWrite, right.ReadWrite)
+	readWrite, err := diffFootprintKeys(left.ReadWrite, right.ReadWrite)
 	if err != nil {
 		return nil, fmt.Errorf("read-write keys: %w", err)
 	}
-	return &FootprintDiff{ReadOnly: *readOnly, ReadWrite: *readWrite}, nil
+	return &FootprintDiff{SchemaVersion: 1, ReadOnly: *readOnly, ReadWrite: *readWrite}, nil
 }
 
 // DiffSorobanFootprints compares the footprints of two Soroban transaction
 // data values. A nil value is rejected rather than treated as an empty
 // footprint, since "no data" and "empty footprint" are different claims.
-func DiffSorobanFootprints(left, right *xdr.SorobanTransactionData) (*FootprintDiff, error) {
+func diffSorobanFootprints(left, right *xdr.SorobanTransactionData) (*FootprintDiff, error) {
 	if left == nil || right == nil {
 		return nil, fmt.Errorf("%w: two SorobanTransactionData values are required", ErrInvalidArgument)
 	}
@@ -141,7 +155,7 @@ func DiffSorobanFootprints(left, right *xdr.SorobanTransactionData) (*FootprintD
 // DiffEnvelopeFootprints compares the Soroban footprints declared by two
 // transaction envelopes. It returns an error when either envelope carries no
 // Soroban data, because there is then nothing to compare.
-func DiffEnvelopeFootprints(left, right *xdr.TransactionEnvelope) (*FootprintDiff, error) {
+func diffEnvelopeFootprints(left, right *xdr.TransactionEnvelope) (*FootprintDiff, error) {
 	if left == nil || right == nil {
 		return nil, fmt.Errorf("%w: two TransactionEnvelope values are required", ErrInvalidArgument)
 	}
@@ -237,7 +251,7 @@ func footprintKeys(keys []xdr.LedgerKey) ([]footprintKey, error) {
 		if !ok || label == "" {
 			label = "ledger key " + id
 		}
-		out = append(out, footprintKey{key: id, label: label})
+		out = append(out, footprintKey{key: id, label: label, size: len(bytes)})
 	}
 	return out, nil
 }

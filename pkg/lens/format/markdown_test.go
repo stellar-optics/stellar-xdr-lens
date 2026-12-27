@@ -24,7 +24,7 @@ func TestMarkdownFormatterCanonicalFixtures(t *testing.T) {
 			wantContain: []string{
 				"[STATUS: SUCCESS]",
 				"| Status | Succeeded |",
-				"| # | Operation | Source | Status | Details |",
+				"| # | Operation | Source | Description | Result | Status | Hint |",
 				"| Succeeded |",
 			},
 		},
@@ -157,12 +157,11 @@ func TestMarkdownFormatterFormatSummaryEscapesAndHandlesOptionalFields(t *testin
 		"| Source | source\\|account |",
 		"| Fee bid (stroops) | 100 |",
 		"| Fee charged (stroops) | 80 |",
-		"| Memo | first line<br>second \\| line |",
+		"| Memo | `first line second \\| line` |",
 		"| Precondition | valid \\| condition |",
-		"| # | Operation | Source | Status | Details |",
-		"| 0 | payment | op\\|source | Failed | send \\| funds<br>now<br>payment_underfunded: not enough \\| funds<br>Hint: add funds<br>first |",
-		"| 1 | manage_data | - | Succeeded | manage_data<br>success:  |",
-		"| 2 | unknown | - | Not reported | - |",
+		"| 0 | payment | op\\|source | send \\| funds<br>now | payment_underfunded: not enough \\| funds | Failed | add funds<br>first |",
+		"| 1 | manage_data | - | `manage_data` | success:  | Succeeded | - |",
+		"| 2 | unknown | - |  | - | Not reported | - |",
 		"| Inner result | inner_failed: inner result |",
 		"<details>\n<summary>Diagnostic Trace</summary>",
 		"[failed] diagnostic event from CABC123 topics=[panic] data=\"balance | too low\"",
@@ -221,4 +220,35 @@ func decodeFixture(t *testing.T, name string) *lens.Value {
 		t.Fatalf("decoding fixture %s: %v", name, err)
 	}
 	return value
+}
+
+func TestMarkdownFormatterNeutralisesUntrustedText(t *testing.T) {
+	tests := map[string]string{
+		"@org/team": "@\u200dorg/team",
+		"<b>x</b>":  "&lt;b&gt;x&lt;/b&gt;",
+		"a & b":     "a &amp; b",
+		"`code`":    "\\`code\\`",
+		"*bold*":    "\\*bold\\*",
+		"_em_":      "\\_em\\_",
+		"[c](u)":    "\\[c\\](u)",
+		"tx_failed": "tx_failed",
+	}
+	for in, want := range tests {
+		var out bytes.Buffer
+		if err := format.NewMarkdownFormatter().FormatSummary(&out, &lens.Summary{Headline: in}); err != nil {
+			t.Fatalf("FormatSummary() error = %v", err)
+		}
+		if row := "| Summary | " + want + " |"; !strings.Contains(out.String(), row) {
+			t.Errorf("%q: output does not contain %q:\n%s", in, row, out.String())
+		}
+	}
+
+	var out bytes.Buffer
+	memo := "text: @org/team <b>x</b> `y`"
+	if err := format.NewMarkdownFormatter().FormatSummary(&out, &lens.Summary{Memo: memo}); err != nil {
+		t.Fatalf("FormatSummary() error = %v", err)
+	}
+	if row := "| Memo | `` " + memo + " `` |"; !strings.Contains(out.String(), row) {
+		t.Errorf("output does not contain %q:\n%s", row, out.String())
+	}
 }

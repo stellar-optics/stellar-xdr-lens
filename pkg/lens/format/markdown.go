@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
 )
@@ -84,7 +85,7 @@ func (f *MarkdownFormatter) FormatSummary(w io.Writer, s *lens.Summary) error {
 		markdownRow(&b, "Fee charged (stroops)", fmt.Sprintf("%d", s.FeeCharged))
 	}
 	if s.Memo != "" {
-		markdownRow(&b, "Memo", s.Memo)
+		markdownCells(&b, "Memo", markdownCodeSpan(s.Memo))
 	}
 	if s.SignatureCt > 0 {
 		markdownRow(&b, "Signatures", fmt.Sprintf("%d", s.SignatureCt))
@@ -93,41 +94,46 @@ func (f *MarkdownFormatter) FormatSummary(w io.Writer, s *lens.Summary) error {
 		markdownRow(&b, "Precondition", precondition)
 	}
 
-	b.WriteString("\n| # | Operation | Source | Status | Details |\n")
-	b.WriteString("| ---: | --- | --- | --- | --- |\n")
+	b.WriteString("\n| # | Operation | Source | Description | Result | Status | Hint |\n")
+	b.WriteString("| ---: | --- | --- | --- | --- | --- | --- |\n")
 	if len(s.Operations) == 0 {
-		b.WriteString("| - | No operations | - | - | - |\n")
+		b.WriteString("| - | No operations | - | - | - | - | - |\n")
 	} else {
 		for _, op := range s.Operations {
 			status := "Not reported"
-			var details []string
-			if op.Detail != "" {
-				details = append(details, op.Detail)
-			}
+			result := "-"
+			hint := "-"
 			if op.Result != nil {
-				result := op.Result.Summary
+				result = op.Result.Summary
 				if op.Result.Code != "" {
 					result = op.Result.Code + ": " + result
 				}
 				if op.Result.Context != "" {
 					result += " — " + op.Result.Context
 				}
-				details = appendMarkdownDetail(details, result)
 				status = "Failed"
 				if op.Result.Success {
 					status = "Succeeded"
 				}
 				if op.Result.Hint != "" {
-					details = appendMarkdownDetail(details, "Hint: "+op.Result.Hint)
+					hint = op.Result.Hint
 				}
+			}
+			description := escapeMarkdownCell(op.Detail)
+			// Data names and values are raw on-chain bytes.
+			if op.Type == "manage_data" && op.Detail != "" {
+				description = markdownCodeSpan(op.Detail)
 			}
 			if len(op.Warnings) > 0 {
-				for _, warning := range op.Warnings {
-					details = appendMarkdownDetail(details, "Warning: "+warning)
+				warnings := escapeMarkdownCell(strings.Join(op.Warnings, "\n"))
+				if description != "" {
+					description += "<br>" + warnings
+				} else {
+					description = warnings
 				}
 			}
-			if len(details) == 0 {
-				details = append(details, "-")
+			if op.Deprecation != "" {
+				description += " — " + escapeMarkdownCell(op.Deprecation)
 			}
 			source := op.Source
 			if source == "" {
@@ -135,10 +141,12 @@ func (f *MarkdownFormatter) FormatSummary(w io.Writer, s *lens.Summary) error {
 			}
 			markdownCells(&b,
 				fmt.Sprintf("%d", op.Index),
-				op.Type,
-				source,
+				escapeMarkdownCell(op.Type),
+				escapeMarkdownCell(source),
+				description,
+				escapeMarkdownCell(result),
 				status,
-				strings.Join(details, "<br>"),
+				escapeMarkdownCell(hint),
 			)
 		}
 	}
@@ -207,27 +215,71 @@ func markdownFence(lines []string) string {
 }
 
 func markdownRow(b *strings.Builder, label, value string) {
-	markdownCells(b, label, value)
+	markdownCells(b, label, escapeMarkdownCell(value))
 }
 
+// markdownCells writes one table row. Cells must already be safe: pass
+// untrusted text through escapeMarkdownCell or markdownCodeSpan first.
 func markdownCells(b *strings.Builder, cells ...string) {
 	b.WriteString("| ")
-	for i, cell := range cells {
-		if i > 0 {
-			b.WriteString(" | ")
-		}
-		b.WriteString(escapeMarkdownCell(cell))
-	}
+	b.WriteString(strings.Join(cells, " | "))
 	b.WriteString(" |\n")
 }
 
+// escapeMarkdownCell neutralises Markdown, HTML and @mentions in text bound
+// for a table cell. It is the one escaper for every Markdown-emitting path.
 func escapeMarkdownCell(value string) string {
-	replacer := strings.NewReplacer(
-		"\\", "\\\\",
-		"|", "\\|",
-		"\r\n", "<br>",
-		"\r", "<br>",
-		"\n", "<br>",
-	)
-	return replacer.Replace(value)
+	var b strings.Builder
+	runes := []rune(strings.ReplaceAll(value, "\r\n", "\n"))
+	isWord := func(i int) bool {
+		return i >= 0 && i < len(runes) && (unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]))
+	}
+	for i, r := range runes {
+		switch r {
+		case '\\', '|', '`', '*', '[', ']':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case '_':
+			// An underscore inside a word cannot start emphasis in GFM, so
+			// codes such as tx_failed stay readable in the source.
+			if !isWord(i-1) || !isWord(i+1) {
+				b.WriteByte('\\')
+			}
+			b.WriteRune(r)
+		case '<':
+			b.WriteString("&lt;")
+		case '>':
+			b.WriteString("&gt;")
+		case '&':
+			b.WriteString("&amp;")
+		case '@':
+			// A zero-width joiner stops GitHub linking the mention.
+			b.WriteString("@\u200d")
+		case '\r', '\n':
+			b.WriteString("<br>")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// markdownCodeSpan renders value literally inside a code span whose fence is
+// longer than any backtick run it contains.
+func markdownCodeSpan(value string) string {
+	value = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "|", "\\|").Replace(value)
+	longest, run := 0, 0
+	for _, r := range value {
+		if r != '`' {
+			run = 0
+			continue
+		}
+		run++
+		longest = max(longest, run)
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") {
+		value = " " + value + " "
+	}
+	return fence + value + fence
 }

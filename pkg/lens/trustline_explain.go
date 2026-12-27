@@ -12,7 +12,7 @@ import (
 // TrustlineFailure explains a trustline-related failure.
 // This covers op_no_trust and op_not_authorized errors, and provides
 // step-by-step guidance on creating and fixing trustlines.
-type TrustlineFailure struct {
+type trustlineFailure struct {
 	// FailureType is "no_trust" or "not_authorized".
 	FailureType string
 	// OperationIndex is the index of the failing operation.
@@ -28,8 +28,8 @@ type TrustlineFailure struct {
 }
 
 // NewTrustlineFailure creates a new TrustlineFailure diagnosis.
-func NewTrustlineFailure(failureType string, operationIndex int, assetCode, assetIssuer, summary, hint string) *TrustlineFailure {
-	return &TrustlineFailure{
+func newTrustlineFailure(failureType string, operationIndex int, assetCode, assetIssuer, summary, hint string) *trustlineFailure {
+	return &trustlineFailure{
 		FailureType:    failureType,
 		OperationIndex: operationIndex,
 		AssetCode:      assetCode,
@@ -40,7 +40,7 @@ func NewTrustlineFailure(failureType string, operationIndex int, assetCode, asse
 }
 
 // String renders the diagnosis as a single line.
-func (t *TrustlineFailure) String() string {
+func (t *trustlineFailure) String() string {
 	if t == nil {
 		return "<nil>"
 	}
@@ -48,7 +48,7 @@ func (t *TrustlineFailure) String() string {
 }
 
 // DiagnosticReport renders a multi-line report suitable for CLI output.
-func (t *TrustlineFailure) DiagnosticReport() string {
+func (t *trustlineFailure) DiagnosticReport() string {
 	if t == nil {
 		return ""
 	}
@@ -84,7 +84,7 @@ var paymentResultCodes = [...]xdr.PaymentResultCode{
 func deepenPaymentFailure(o xdr.PaymentOp, r Reason) Reason {
 	for _, code := range paymentResultCodes {
 		if code.String() == r.Constant {
-			r.Context = DiagnosePaymentFailure(&o, code)
+			r.Context = diagnosePaymentFailure(&o, code)
 			break
 		}
 	}
@@ -98,7 +98,7 @@ func deepenPaymentFailure(o xdr.PaymentOp, r Reason) Reason {
 // no network call is made. It returns "" when there is nothing specific to add:
 // for a nil operation, a successful code, or a trustline failure on an asset
 // that has no trustlines.
-func DiagnosePaymentFailure(op *xdr.PaymentOp, code xdr.PaymentResultCode) string {
+func diagnosePaymentFailure(op *xdr.PaymentOp, code xdr.PaymentResultCode) string {
 	if op == nil {
 		return ""
 	}
@@ -212,7 +212,7 @@ func paymentAssetLabel(assetCode string, native bool) string {
 // It identifies two failure types:
 //  1. op_no_trust: The account has no trustline for the requested asset
 //  2. op_not_authorized: The account is not authorized to transact this asset
-func DiagnoseTrustlineFailure(opResult xdr.OperationResult, operationIndex int) *TrustlineFailure {
+func diagnoseTrustlineFailure(opResult xdr.OperationResult, operationIndex int) *trustlineFailure {
 	// Use ExplainCode to get the plain-English reason from the result code
 	reason := ExplainCode(opResult.Code.String())
 
@@ -244,7 +244,7 @@ func DiagnoseTrustlineFailure(opResult xdr.OperationResult, operationIndex int) 
 			}
 		}
 
-		return NewTrustlineFailure(
+		return newTrustlineFailure(
 			"no_trust",
 			operationIndex,
 			assetCode,
@@ -281,7 +281,7 @@ func DiagnoseTrustlineFailure(opResult xdr.OperationResult, operationIndex int) 
 			}
 		}
 
-		return NewTrustlineFailure(
+		return newTrustlineFailure(
 			"not_authorized",
 			operationIndex,
 			assetCode,
@@ -298,5 +298,72 @@ func DiagnoseTrustlineFailure(opResult xdr.OperationResult, operationIndex int) 
 
 // init registers the diagnosis function with the lens framework.
 func init() {
-	_ = TrustlineFailure{}
+	_ = trustlineFailure{}
+}
+
+// DiagnoseChangeTrustFailure explains a failed change_trust operation from the
+// operation's own parameters. It returns an empty string for a nil operation
+// or a successful code. The diagnosis is offline: the trustline's balance and
+// liabilities live on the ledger, so it names the rule that was broken rather
+// than the amounts involved.
+func diagnoseChangeTrustFailure(op *xdr.ChangeTrustOp, code xdr.ChangeTrustResultCode) string {
+	if op == nil {
+		return ""
+	}
+	r := ExplainCode(code.String())
+	if r.Success {
+		return ""
+	}
+	return reasonDiagnosisText(deepenChangeTrustFailure(*op, r))
+}
+
+// deepenChangeTrustFailure refines the limit and reserve failures of a
+// change_trust operation. stellar-core requires a limit of at least the
+// trustline's balance plus its buying liabilities, and a limit of 0 is how a
+// trustline is removed, so the two cases need different remedies.
+func deepenChangeTrustFailure(o xdr.ChangeTrustOp, r Reason) Reason {
+	asset := changeTrustAssetLabel(o.Line)
+	switch r.Constant {
+	case "ChangeTrustResultCodeChangeTrustInvalidLimit":
+		if o.Limit == 0 {
+			r.Summary = fmt.Sprintf(
+				"Setting the %s limit to 0 asks to remove the trustline, which is only possible once its balance and buying liabilities are zero; a trustline that does not exist cannot be removed either.",
+				asset)
+			r.Hint = fmt.Sprintf(
+				"Cancel open DEX offers for %s to release their liabilities and send any remaining balance away (for example back to the issuer), then retry with limit 0. Claimable balances already created hold no liabilities on this trustline, so they do not block removal.",
+				asset)
+			return r
+		}
+		r.Summary = fmt.Sprintf(
+			"The new %s limit of %s is below the trustline's minimum: its current balance plus the buying liabilities of open DEX offers.",
+			asset, amount.String(o.Limit))
+		r.Hint = "Set the limit to at least the balance plus buying liabilities, or cancel open buy offers and reduce the balance before lowering it."
+
+	case "ChangeTrustResultCodeChangeTrustLowReserve":
+		// A pool share trustline counts as two subentries, every other
+		// trustline as one.
+		subentries, added := int64(1), "one subentry"
+		if o.Line.Type == xdr.AssetTypeAssetTypePoolShare {
+			subentries, added = 2, "two subentries"
+		}
+		reserve := reserveAmountLabel(subentries * int64(DefaultBaseReserve))
+		r.Summary = fmt.Sprintf(
+			"Creating the %s trustline adds %s, raising the account's minimum balance by %s at the 0.5 XLM base reserve, and its available XLM cannot cover that.",
+			asset, added, reserve)
+		r.Hint = fmt.Sprintf(
+			"Make at least %s available above the current minimum balance, free reserve by removing an unused offer, trustline, data entry or signer, or have another account sponsor the trustline.",
+			reserve)
+	}
+	return r
+}
+
+// reserveAmountLabel renders a reserve in both stroops and XLM.
+func reserveAmountLabel(stroops int64) string {
+	return fmt.Sprintf("%d stroops (%s)", stroops, compactXLM(stroops))
+}
+
+// reasonDiagnosisText joins a Reason into the single string returned by the
+// exported per-operation diagnosis helpers.
+func reasonDiagnosisText(r Reason) string {
+	return strings.TrimSpace(r.Summary + " " + r.Hint)
 }

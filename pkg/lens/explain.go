@@ -20,6 +20,9 @@ import (
 // envelope alone cannot say what failed, and a result alone cannot say what
 // the failing operation was trying to do.
 type Summary struct {
+	// SchemaVersion is the version of the explain JSON shape. Additive
+	// changes keep the version; breaking changes bump it.
+	SchemaVersion int `json:"schemaVersion"`
 	// Kind is the sort of value summarised: "transaction_envelope",
 	// "transaction_result", or "transaction" when the two were paired.
 	Kind string `json:"kind"`
@@ -49,6 +52,40 @@ type Summary struct {
 	// DiagnosticTrace contains parsed Soroban events correlated by the CLI when
 	// transaction metadata is supplied.
 	DiagnosticTrace []DiagnosticDetail `json:"diagnosticTrace,omitempty"`
+	// AutoRestoredEntries lists archived read-write footprint entries that
+	// Protocol 23 restores automatically when the transaction applies.
+	AutoRestoredEntries []autoRestoredEntry `json:"autoRestoredEntries,omitempty"`
+	// AutoRestoreCostNote explains the rent implications of automatic
+	// restoration.
+	AutoRestoreCostNote string `json:"autoRestoreCostNote,omitempty"`
+	// Events lists transaction-level CAP-67 asset events, including fee
+	// charges and refunds, when metadata was supplied.
+	Events []AssetEvent `json:"events,omitempty"`
+	// Resources carries the Soroban resource breakdown when --resources is
+	// requested.
+	Resources *ResourceBreakdown `json:"resources,omitempty"`
+	// Explanation carries the full multi-line rendering for non-transaction
+	// types (ledger headers, Soroban resource data and SCP messages).
+	Explanation string `json:"explanation,omitempty"`
+	// LedgerHeader is populated when the explained value is a ledger header.
+	LedgerHeader *LedgerHeaderExplanation `json:"ledgerHeader,omitempty"`
+	// SorobanData is populated when the explained value is
+	// SorobanTransactionData.
+	SorobanData *SorobanTransactionDataExplanation `json:"sorobanTransactionData,omitempty"`
+	// SCP is populated when the explained value is an SCP message.
+	SCP *SCPExplanation `json:"scp,omitempty"`
+}
+
+// AutoRestoredEntry describes one archived read-write footprint entry that
+// Soroban restores automatically during transaction application.
+type autoRestoredEntry struct {
+	// FootprintIndex is the zero-based index into the read-write footprint.
+	FootprintIndex int `json:"footprintIndex"`
+	// Path is the field path of the index in SorobanTransactionDataExt.
+	Path string `json:"path"`
+	// Key is a human-readable label of the footprint ledger key being
+	// restored, or a description of the out-of-range index.
+	Key string `json:"key"`
 }
 
 // OpSummary describes one operation.
@@ -67,11 +104,16 @@ type OpSummary struct {
 	// PathPayment provides contextual diagnostics for path payment slippage.
 	PathPayment *PathPaymentSlippageDiagnosis `json:"pathPayment,omitempty"`
 	// TrustLine provides contextual diagnostics for SetTrustLineFlags failures.
-	TrustLine *SetTrustLineFlagsDiagnosis `json:"trustLine,omitempty"`
+	TrustLine *setTrustLineFlagsDiagnosis `json:"trustLine,omitempty"`
+	// Deprecation is a banner for operations the protocol has permanently
+	// retired. It is set whether or not a result was supplied.
+	Deprecation string `json:"deprecation,omitempty"`
 	// Warnings lists operation-level diagnostic warnings.
 	Warnings []string `json:"warnings,omitempty"`
 	// Auth provides contextual diagnostics for Soroban contract authorization failures.
 	Auth *AuthFailure `json:"auth,omitempty"`
+	// Events lists per-operation CAP-67 asset events when metadata was supplied.
+	Events []AssetEvent `json:"events,omitempty"`
 }
 
 // Outcome is the resolved result of a transaction.
@@ -85,25 +127,206 @@ type Outcome struct {
 	InnerReason *Reason `json:"innerReason,omitempty"`
 	// FailedOps lists the indexes of operations that did not succeed.
 	FailedOps []int `json:"failedOperations,omitempty"`
+	// Diagnostics is the Soroban diagnostic event trace of a failed
+	// transaction, present when transaction meta was supplied (see
+	// AttachDiagnosticEvents). Events with Failed set were emitted inside
+	// the contract call that failed.
+	Diagnostics []DiagnosticEventSummary `json:"diagnostics,omitempty"`
+}
+
+// AttachDiagnosticEvents adds the diagnostic events of a failed transaction
+// to its outcome, so the explanation carries the call trace that led to the
+// failure. It does nothing for a summary without an outcome, for a
+// successful transaction, or when there are no events.
+func AttachDiagnosticEvents(s *Summary, events []xdr.DiagnosticEvent) {
+	if s == nil || s.Outcome == nil || s.Outcome.Success || len(events) == 0 {
+		return
+	}
+	s.Outcome.Diagnostics = DecodeDiagnosticEvents(events)
 }
 
 // Explain summarises a single decoded value.
 //
-// It accepts a TransactionEnvelope or a TransactionResult. For any other type
-// it returns an error, since a general-purpose "exexplanation" of an arbitrary
-// XDR struct would be no better than the decoded tree.
+// It accepts a TransactionEnvelope or a TransactionResult, and the compound
+// history types that carry a result: TransactionResultPair,
+// TransactionResultMeta and TransactionHistoryResultEntry. Compound values
+// are unwrapped automatically, so operators can feed history-archive and
+// Horizon payloads straight in. For any other type it returns an error, since
+// a general-purpose explanation of an arbitrary XDR struct would be no better
+// than the decoded tree.
 func Explain(v *Value) (*Summary, error) {
 	if v == nil {
 		return nil, fmt.Errorf("%w: nil value", ErrInvalidArgument)
 	}
 	switch raw := v.Raw.(type) {
 	case *xdr.TransactionEnvelope:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil TransactionEnvelope", ErrInvalidArgument)
+		}
 		return explainEnvelope(raw, nil)
 	case *xdr.TransactionResult:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil TransactionResult", ErrInvalidArgument)
+		}
 		return explainResult(raw)
+	case *xdr.TransactionResultPair:
+		res, ok := transactionResultOf(v)
+		if !ok {
+			return nil, fmt.Errorf("%w: TransactionResultPair carries no result", ErrInvalidArgument)
+		}
+		return explainResult(res)
+	case *xdr.TransactionResultMeta:
+		res, ok := transactionResultOf(v)
+		if !ok {
+			return nil, fmt.Errorf("%w: TransactionResultMeta carries no result", ErrInvalidArgument)
+		}
+		return explainResult(res)
+	case *xdr.TransactionHistoryResultEntry:
+		if raw == nil || len(raw.TxResultSet.Results) == 0 {
+			return nil, fmt.Errorf("%w: TransactionHistoryResultEntry contains no transaction results", ErrInvalidArgument)
+		}
+		res, ok := transactionResultOf(v)
+		if !ok {
+			return nil, fmt.Errorf("%w: TransactionHistoryResultEntry carries no result", ErrInvalidArgument)
+		}
+		return explainResult(res)
+	case *xdr.LedgerHeader:
+		return explainLedgerHeaderValue(raw)
+	case *xdr.LedgerHeaderHistoryEntry:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil LedgerHeaderHistoryEntry", ErrInvalidArgument)
+		}
+		return explainLedgerHeaderValue(&raw.Header)
+	case *xdr.SorobanTransactionData:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil SorobanTransactionData", ErrInvalidArgument)
+		}
+		exp, err := ExplainSorobanTransactionData(raw, DefaultResourceLimits())
+		if err != nil {
+			return nil, err
+		}
+		return &Summary{
+			SchemaVersion: 1,
+			Kind:          "soroban_transaction_data",
+			Headline:      "Soroban transaction resource declaration",
+			Explanation:   exp.String(),
+			SorobanData:   exp,
+		}, nil
+	case *xdr.ScpStatement:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil ScpStatement", ErrInvalidArgument)
+		}
+		exp, err := ExplainSCPStatement(raw)
+		if err != nil {
+			return nil, err
+		}
+		return scpSummary(exp), nil
+	case *xdr.ScpNomination:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil ScpNomination", ErrInvalidArgument)
+		}
+		exp, err := ExplainSCPNomination(raw)
+		if err != nil {
+			return nil, err
+		}
+		return scpSummary(exp), nil
+	case *xdr.ScpBallot:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil ScpBallot", ErrInvalidArgument)
+		}
+		exp, err := ExplainSCPBallot(raw)
+		if err != nil {
+			return nil, err
+		}
+		return scpSummary(exp), nil
+	case *xdr.ScpEnvelope:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil ScpEnvelope", ErrInvalidArgument)
+		}
+		exp, err := ExplainSCPStatement(&raw.Statement)
+		if err != nil {
+			return nil, err
+		}
+		return scpSummary(exp), nil
 	default:
-		return nil, fmt.Errorf("%w: cannot explain %s; explain supports TransactionEnvelope and TransactionResult", ErrUnsupportedType, v.Type)
+		return nil, fmt.Errorf("%w: cannot explain %s; explain supports TransactionEnvelope, TransactionResult, TransactionResultPair, TransactionResultMeta, TransactionHistoryResultEntry, LedgerHeader, SorobanTransactionData, ScpStatement, ScpNomination and ScpBallot", ErrUnsupportedType, v.Type)
 	}
+}
+
+func explainLedgerHeaderValue(header *xdr.LedgerHeader) (*Summary, error) {
+	exp, err := ExplainLedgerHeader(header)
+	if err != nil {
+		return nil, err
+	}
+	return &Summary{
+		SchemaVersion: 1,
+		Kind:          "ledger_header",
+		Headline:      exp.Headline(),
+		Explanation:   exp.String(),
+		LedgerHeader:  exp,
+	}, nil
+}
+
+func scpSummary(exp *SCPExplanation) *Summary {
+	return &Summary{
+		SchemaVersion: 1,
+		Kind:          strings.ToLower(exp.Type),
+		Headline:      exp.Headline(),
+		Explanation:   exp.String(),
+		SCP:           exp,
+	}
+}
+
+// transactionResultOf extracts the TransactionResult carried by v. It
+// unwraps the compound types that embed a result: TransactionResultPair,
+// TransactionResultMeta and TransactionHistoryResultEntry. For a history
+// result entry it returns the first result in the set.
+func transactionResultOf(v *Value) (*xdr.TransactionResult, bool) {
+	if v == nil {
+		return nil, false
+	}
+	switch raw := v.Raw.(type) {
+	case *xdr.TransactionResult:
+		if raw == nil {
+			return nil, false
+		}
+		return raw, true
+	case *xdr.TransactionResultPair:
+		if raw == nil {
+			return nil, false
+		}
+		return &raw.Result, true
+	case *xdr.TransactionResultMeta:
+		if raw == nil {
+			return nil, false
+		}
+		return &raw.Result.Result, true
+	case *xdr.TransactionHistoryResultEntry:
+		if raw == nil || len(raw.TxResultSet.Results) == 0 {
+			return nil, false
+		}
+		return &raw.TxResultSet.Results[0].Result, true
+	default:
+		return nil, false
+	}
+}
+
+// ResultValue returns a Value carrying the TransactionResult inside v, or nil
+// when v does not carry one. Compound history values are unwrapped, which lets
+// callers that need a plain TransactionResult (failure isolation, diagnostic
+// event correlation) accept them without special-casing.
+func ResultValue(v *Value) *Value {
+	if v == nil {
+		return nil
+	}
+	if res, ok := v.Raw.(*xdr.TransactionResult); ok && res != nil {
+		return v
+	}
+	res, ok := transactionResultOf(v)
+	if !ok {
+		return nil
+	}
+	return &Value{Type: "TransactionResult", Raw: res}
 }
 
 // ExplainPair summarises an envelope together with its result, attributing
@@ -120,7 +343,7 @@ func ExplainPair(envelope, result *Value) (*Summary, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: first value must be a TransactionEnvelope, got %s", ErrInvalidArgument, envelope.Type)
 	}
-	res, ok := result.Raw.(*xdr.TransactionResult)
+	res, ok := transactionResultOf(result)
 	if !ok {
 		return nil, fmt.Errorf("%w: second value must be a TransactionResult, got %s", ErrInvalidArgument, result.Type)
 	}
@@ -131,25 +354,28 @@ func ExplainPair(envelope, result *Value) (*Summary, error) {
 // one is available.
 func explainEnvelope(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (*Summary, error) {
 	s := &Summary{
-		Kind:        "transaction_envelope",
-		Source:      addressOf(env.SourceAccount()),
-		Fee:         int64(env.Fee()),
-		SeqNum:      env.SeqNum(),
-		Memo:        describeMemo(env.Memo()),
-		SignatureCt: len(env.Signatures()),
+		SchemaVersion: 1,
+		Kind:          "transaction_envelope",
+		Source:        addressOf(env.SourceAccount()),
+		Fee:           int64(env.Fee()),
+		SeqNum:        env.SeqNum(),
+		Memo:          describeMemo(env.Memo()),
+		SignatureCt:   len(env.Signatures()),
 	}
 	if env.IsFeeBump() {
 		s.FeeBumpSource = addressOf(env.FeeBumpAccount())
 	}
 	s.Preconds = describePreconditions(env)
+	s.AutoRestoredEntries, s.AutoRestoreCostNote = describeAutoRestoredEntries(env)
 
 	ops := env.Operations()
 	for i, op := range ops {
 		opSum := OpSummary{
-			Index:  i,
-			Type:   operationTypeLabel(op.Body.Type),
-			Source: operationSource(op),
-			Detail: describeOperation(op),
+			Index:       i,
+			Type:        operationTypeLabel(op.Body.Type),
+			Source:      operationSource(op),
+			Detail:      describeOperation(op),
+			Deprecation: operationDeprecation(op),
 		}
 		// Diagnose operation-level warnings
 		switch op.Body.Type {
@@ -182,6 +408,12 @@ func explainEnvelope(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 						opSum.Auth = authDiag
 					}
 				}
+				if lb := env.LedgerBounds(); lb != nil {
+					if warns := AuthExpirationWarnings(hostOp.Auth, uint32(lb.MinLedger)); len(warns) > 0 {
+						opSum.Warnings = append(opSum.Warnings, warns...)
+						s.Warnings = append(s.Warnings, warns...)
+					}
+				}
 			}
 		}
 		s.Operations = append(s.Operations, opSum)
@@ -193,7 +425,7 @@ func explainEnvelope(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 	}
 
 	s.Kind = "transaction"
-	if err := attachResult(s, res, ops, s.Source); err != nil {
+	if err := attachResult(s, res, ops, s.Source, sorobanDataFromEnvelope(env)); err != nil {
 		return nil, err
 	}
 	for i, op := range env.Operations() {
@@ -229,14 +461,44 @@ func explainEnvelope(env *xdr.TransactionEnvelope, res *xdr.TransactionResult) (
 	return s, nil
 }
 
+// describeAutoRestoredEntries reports the Soroban read-write footprint entries
+// that Protocol 23 restores automatically (ArchivedSorobanEntries). Each index
+// is resolved to its ledger key so the explanation names what is restored, and
+// the cost note states that every restoration pays state-archival rent from
+// the transaction's resource fee.
+func describeAutoRestoredEntries(env *xdr.TransactionEnvelope) ([]autoRestoredEntry, string) {
+	data := sorobanDataFromEnvelope(env)
+	if data == nil {
+		return nil, ""
+	}
+	indices := archivedFootprintIndices(data)
+	if len(indices) == 0 {
+		return nil, ""
+	}
+	prefix := "V1.Tx.Ext.SorobanData.Ext.ResourceExt.ArchivedSorobanEntries"
+	if envelopeArm(env) == variantFeeBump {
+		prefix = "FeeBump.Tx.InnerTx.V1.Tx.Ext.SorobanData.Ext.ResourceExt.ArchivedSorobanEntries"
+	}
+	entries := make([]autoRestoredEntry, 0, len(indices))
+	for i, idx := range indices {
+		entries = append(entries, autoRestoredEntry{
+			FootprintIndex: int(uint32(idx)),
+			Path:           fmt.Sprintf("%s[%d]", prefix, i),
+			Key:            archivedFootprintKeyLabel(data, idx),
+		})
+	}
+	costNote := "Each automatically restored entry is fetched from the hot archive into the live ledger and pays state-archival rent from the transaction's resource fee (ResourceFee); simulation reports the exact restoration cost per entry."
+	return entries, costNote
+}
+
 // explainResult builds a Summary from a result alone. Without the envelope
 // there is nothing to say about what each operation was attempting, so only
 // the outcome is populated.
 func explainResult(res *xdr.TransactionResult) (*Summary, error) {
-	s := &Summary{Kind: "transaction_result"}
+	s := &Summary{SchemaVersion: 1, Kind: "transaction_result"}
 	// No envelope means no operation bodies, so failures keep their generic
 	// per-code explanation; deepenOperationFailure never runs.
-	if err := attachResult(s, res, nil, ""); err != nil {
+	if err := attachResult(s, res, nil, "", nil); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -248,8 +510,9 @@ func explainResult(res *xdr.TransactionResult) (*Summary, error) {
 // ops carries the envelope's operations when one was supplied. They let a
 // failed operation's explanation be deepened with the operation's own
 // parameters (see deepenOperationFailure); without them the generic per-code
-// reason stands.
-func attachResult(s *Summary, res *xdr.TransactionResult, ops []xdr.Operation, source string) error {
+// reason stands. soroban is the envelope's Soroban resource declaration, nil
+// when there is none.
+func attachResult(s *Summary, res *xdr.TransactionResult, ops []xdr.Operation, source string, soroban *xdr.SorobanTransactionData) error {
 	s.FeeCharged = int64(res.FeeCharged)
 
 	code, err := resultCodeName(res)
@@ -273,7 +536,7 @@ func attachResult(s *Summary, res *xdr.TransactionResult, ops []xdr.Operation, s
 		for i, opRes := range opResults {
 			reason := explainOperationResult(opRes)
 			if !reason.Success && i < len(ops) {
-				reason = deepenOperationFailure(source, ops[i], reason)
+				reason = deepenOperationFailure(source, s.SeqNum, ops[i], soroban, reason)
 			}
 			if !reason.Success {
 				outcome.FailedOps = append(outcome.FailedOps, i)
@@ -285,14 +548,14 @@ func attachResult(s *Summary, res *xdr.TransactionResult, ops []xdr.Operation, s
 					switch op.Body.Type {
 					case xdr.OperationTypePathPaymentStrictReceive,
 						xdr.OperationTypePathPaymentStrictSend:
-						if diag := DiagnosePathPaymentSlippage(op, i, opRes); diag != nil {
+						if diag := withPathPaymentFailureDetail(diagnosePathPaymentSlippage(op, i, opRes), op, i, opRes, &reason); diag != nil {
 							s.Operations[i].PathPayment = diag
 							if !reason.Success && diag.Hint != "" {
 								reason.Hint = diag.Hint
 							}
 						}
 					case xdr.OperationTypeSetTrustLineFlags:
-						if diag := DiagnoseSetTrustLineFlagsOperation(op, i, opRes); diag != nil {
+						if diag := diagnoseSetTrustLineFlagsOperation(op, i, opRes); diag != nil {
 							s.Operations[i].TrustLine = diag
 							if !reason.Success && diag.Hint != "" {
 								reason.Hint = diag.Hint
@@ -369,26 +632,45 @@ func explainOperationResult(opRes xdr.OperationResult) Reason {
 // anything it cannot pin down keeps the generic per-code explanation.
 // Everything here is pure analysis of supplied XDR — no network calls, no
 // ledger lookups — so output stays deterministic and offline-first.
-func deepenOperationFailure(source string, op xdr.Operation, r Reason) Reason {
+//
+// txSeq is the envelope's sequence number, which is what a bump_sequence
+// target has to be measured against.
+func deepenOperationFailure(source string, txSeq int64, op xdr.Operation, soroban *xdr.SorobanTransactionData, r Reason) Reason {
 	if r.Success {
 		return r
 	}
 	switch {
+	case op.Body.Type == xdr.OperationTypeInflation:
+		return deepenInflationFailure(r)
+	case strings.HasPrefix(r.Constant, "BumpSequenceResultCode"):
+		return deepenBumpSequenceFailure(source, txSeq, op, r)
+	case strings.HasPrefix(r.Constant, "InvokeHostFunctionResultCode"):
+		if body, ok := op.Body.GetInvokeHostFunctionOp(); ok {
+			return deepenInvokeHostFunctionFailure(body, soroban, r)
+		}
 	case strings.HasPrefix(r.Constant, "PaymentResultCode"):
 		if body, ok := op.Body.GetPaymentOp(); ok {
 			return deepenPaymentFailure(body, r)
 		}
 	case strings.HasPrefix(r.Constant, "SetOptionsResultCode"):
 		if body, ok := op.Body.GetSetOptionsOp(); ok {
-			return deepenSetOptionsFailure(operationEffectiveSource(source, op), body, r)
+			return deepenSetOptionsDiagnostics(operationEffectiveSource(source, op), body, r)
+		}
+	case strings.HasPrefix(r.Constant, "ChangeTrustResultCode"):
+		if body, ok := op.Body.GetChangeTrustOp(); ok {
+			return deepenChangeTrustFailure(body, r)
+		}
+	case strings.HasPrefix(r.Constant, "RevokeSponsorshipResultCode"):
+		if body, ok := op.Body.GetRevokeSponsorshipOp(); ok {
+			return deepenRevokeSponsorshipFailure(operationEffectiveSource(source, op), body, r)
 		}
 	case strings.HasPrefix(r.Constant, "LiquidityPoolDepositResultCode"):
 		if body, ok := op.Body.GetLiquidityPoolDepositOp(); ok {
-			return deepenLiquidityPoolDepositFailure(body, r)
+			return withPoolDepositDiagnosis(body, deepenLiquidityPoolDepositFailure(body, r))
 		}
 	case strings.HasPrefix(r.Constant, "LiquidityPoolWithdrawResultCode"):
 		if body, ok := op.Body.GetLiquidityPoolWithdrawOp(); ok {
-			return deepenLiquidityPoolWithdrawFailure(body, r)
+			return withPoolWithdrawDiagnosis(body, deepenLiquidityPoolWithdrawFailure(body, r))
 		}
 	case strings.HasPrefix(r.Constant, "AccountMergeResultCode"):
 		return deepenAccountMergeFailure(operationEffectiveSource(source, op), op, r)
@@ -408,6 +690,11 @@ func deepenOperationFailure(source string, op xdr.Operation, r Reason) Reason {
 		if body, ok := op.Body.GetRestoreFootprintOp(); ok {
 			return deepenRestoreFootprintFailure(body, r)
 		}
+	case strings.HasPrefix(r.Constant, "CreateAccountResultCode"):
+		return deepenCreateAccountFailure(op, r)
+	case strings.HasPrefix(r.Constant, "ManageSellOfferResultCode"),
+		strings.HasPrefix(r.Constant, "ManageBuyOfferResultCode"):
+		return deepenManageOfferFailure(op, r)
 	case strings.HasPrefix(r.Constant, "ManageDataResultCode"):
 		return withOperationContext(r, op, source)
 	case strings.HasPrefix(r.Constant, "CreateClaimableBalanceResultCode"):
@@ -416,12 +703,79 @@ func deepenOperationFailure(source string, op xdr.Operation, r Reason) Reason {
 	return r
 }
 
+// deepenInvokeHostFunctionFailure names the host function, contract and
+// function behind a failed Soroban invocation, and for a resource-limit
+// failure says which declared resource is to blame when the envelope proves
+// it.
+func deepenInvokeHostFunctionFailure(o xdr.InvokeHostFunctionOp, soroban *xdr.SorobanTransactionData, r Reason) Reason {
+	inv := DescribeHostFunctionInvocation(o)
+	r.Context = inv.Context()
+
+	switch r.Constant {
+	case "InvokeHostFunctionResultCodeInvokeHostFunctionTrapped":
+		r.Summary = fmt.Sprintf("The %s trapped: it panicked, returned an error, or failed a host check.", inv.Target())
+		if inv.Kind == HostFunctionInvokeContract {
+			r.Hint = fmt.Sprintf("The trap's cause is in the diagnostic events (lens explain --meta, or simulate the call). "+
+				"Error(WasmVm, MissingValue) means contract %s does not export a function named %q: "+
+				"check the name against the contract interface. Error(Auth, ...) means an authorization entry "+
+				"failed verification: it is missing, signed for other arguments, expired, or reuses a nonce. "+
+				"Error(Contract, #n) is the contract's own error code n.",
+				inv.ContractID, inv.FunctionName)
+		}
+	case "InvokeHostFunctionResultCodeInvokeHostFunctionResourceLimitExceeded":
+		summary, hint := resourceLimitExplanation(inv, soroban)
+		r.Summary = summary
+		if hint != "" {
+			r.Hint = hint
+		}
+	}
+	return r
+}
+
+// resourceLimitExplanation distinguishes a declaration above the Protocol 27
+// per-transaction limits, which the envelope proves, from execution running
+// past declared values that are within them, which only the result reports.
+func resourceLimitExplanation(inv HostFunctionInvocation, soroban *xdr.SorobanTransactionData) (string, string) {
+	if soroban == nil {
+		return fmt.Sprintf("The %s used more resources than the transaction declared.", inv.Target()), ""
+	}
+	limits := DefaultResourceLimits()
+	declared := []struct {
+		name        string
+		used, limit int64
+	}{
+		{"CPU instructions", int64(soroban.Resources.Instructions), limits.Instructions},
+		{"disk read bytes", int64(soroban.Resources.DiskReadBytes), limits.DiskReadBytes},
+		{"write bytes", int64(soroban.Resources.WriteBytes), limits.WriteBytes},
+	}
+
+	var over, within []string
+	for _, d := range declared {
+		text := fmt.Sprintf("%s %s of %s", d.name, formatResourceNumber(d.used), formatResourceNumber(d.limit))
+		if d.used > d.limit {
+			over = append(over, text)
+		} else {
+			within = append(within, text)
+		}
+	}
+	if len(over) > 0 {
+		return fmt.Sprintf("The %s declared more than the Protocol 27 per-transaction limit allows: %s.",
+				inv.Target(), strings.Join(over, ", ")),
+			"Lower the declared value to the network limit; if the call genuinely needs more, split the work across transactions or reduce the contract's computation or storage access."
+	}
+	return fmt.Sprintf("The %s ran past its declared resources; the declared values are within the Protocol 27 limits (%s).",
+			inv.Target(), strings.Join(within, ", ")),
+		"Execution consumed more than one of the declared values. Re-run simulation and declare the instructions, read bytes and write bytes it returns, with headroom."
+}
+
 func deepenExtendFootprintTtlFailure(o xdr.ExtendFootprintTtlOp, r Reason) Reason {
 	switch r.Constant {
 	case "ExtendFootprintTtlResultCodeExtendFootprintTtlMalformed":
 		if o.ExtendTo == 0 {
 			r.Summary = "the operation asks to extend entries to 0 ledgers; a TTL extension must target a positive lifetime"
 			r.Hint = "Set extendTo to a positive number of ledgers and retry. A value of zero does not preserve any lifetime."
+		} else {
+			r.Summary, r.Hint = extendFootprintMalformedDiagnosis(uint32(o.ExtendTo))
 		}
 	case "ExtendFootprintTtlResultCodeExtendFootprintTtlResourceLimitExceeded":
 		r.Summary = "the operation tries to extend the TTL of more ledger entries than the transaction's declared resource budget allows"
@@ -435,6 +789,8 @@ func deepenExtendFootprintTtlFailure(o xdr.ExtendFootprintTtlOp, r Reason) Reaso
 
 func deepenRestoreFootprintFailure(o xdr.RestoreFootprintOp, r Reason) Reason {
 	switch r.Constant {
+	case "RestoreFootprintResultCodeRestoreFootprintMalformed":
+		r.Summary, r.Hint = restoreFootprintMalformedDiagnosis()
 	case "RestoreFootprintResultCodeRestoreFootprintResourceLimitExceeded":
 		r.Summary = "the operation tries to restore more archived entries than the transaction's declared resource budget allows"
 		r.Hint = "Reduce the footprint or split the restore into smaller operations so the declared resource limits fit the work."
@@ -756,16 +1112,16 @@ func liquidityPoolDepositMalformedReason(o xdr.LiquidityPoolDepositOp) (string, 
 // Exact integer arithmetic avoids the rounding that would make a boundary
 // case lie.
 func depositAmountsVsWindow(o xdr.LiquidityPoolDepositOp) int {
-	a := new(big.Int).SetInt64(int64(o.MaxAmountA))
-	b := new(big.Int).SetInt64(int64(o.MaxAmountB))
+	a := big.NewInt(int64(o.MaxAmountA))
+	b := big.NewInt(int64(o.MaxAmountB))
 	minN, minD := big.NewInt(int64(o.MinPrice.N)), big.NewInt(int64(o.MinPrice.D))
 	maxN, maxD := big.NewInt(int64(o.MaxPrice.N)), big.NewInt(int64(o.MaxPrice.D))
-	// ratio is B per A: below the window when b/a < minN/minD, above it
-	// when b/a > maxN/maxD.
-	if b.Mul(b, minD).Cmp(a.Mul(a, minN)) < 0 {
+	// The protocol prices a deposit as A per B: below the window when
+	// a/b < minN/minD, above it when a/b > maxN/maxD.
+	if new(big.Int).Mul(a, minD).Cmp(new(big.Int).Mul(b, minN)) < 0 {
 		return -1
 	}
-	if b.Mul(b, maxD).Cmp(a.Mul(a, maxN)) > 0 {
+	if new(big.Int).Mul(a, maxD).Cmp(new(big.Int).Mul(b, maxN)) > 0 {
 		return 1
 	}
 	return 0
@@ -879,7 +1235,7 @@ const claimableBalanceBaseReserve int64 = int64(DefaultBaseReserve)
 // each claimant, so the requirement is baseReserve * (2 + claimantCount). With
 // the mainnet default of 0.5 XLM per base reserve, a balance with two claimants
 // therefore locks 2 XLM. A negative claimantCount is treated as zero.
-func ClaimableBalanceReserve(claimantCount int) int64 {
+func claimableBalanceReserve(claimantCount int) int64 {
 	if claimantCount < 0 {
 		claimantCount = 0
 	}
@@ -952,7 +1308,7 @@ func withCreateClaimableBalanceContext(r Reason, op xdr.CreateClaimableBalanceOp
 		r.Context = malformedClaimableBalanceContext(op, asset, amountText)
 
 	case "CreateClaimableBalanceResultCodeCreateClaimableBalanceLowReserve":
-		reserve := ClaimableBalanceReserve(len(op.Claimants))
+		reserve := claimableBalanceReserve(len(op.Claimants))
 		r.Context = fmt.Sprintf(
 			"the claimable balance of %s %s has %d claimant(s) (%s), so it locks %s of native reserve: two base reserves for the entry plus one per claimant, at 0.5 XLM each ((2 + %d) × 0.5 XLM). %s must hold that on top of its existing reserve; add XLM or shorten the claimant list before retrying.",
 			amountText, asset, len(op.Claimants), claimants, compactXLM(reserve), len(op.Claimants), sourceLabel)
@@ -1442,9 +1798,27 @@ func describeHostFunction(o xdr.InvokeHostFunctionOp) string {
 		fn := string(inv.FunctionName)
 		return fmt.Sprintf("call %s on contract %s with %d argument(s)", fn, contract, len(inv.Args))
 
-	case xdr.HostFunctionTypeHostFunctionTypeCreateContract,
-		xdr.HostFunctionTypeHostFunctionTypeCreateContractV2:
-		return "create a contract instance"
+	case xdr.HostFunctionTypeHostFunctionTypeCreateContract:
+		args := o.HostFunction.CreateContract
+		if args == nil {
+			break
+		}
+		return "create a contract instance (" + formatContractIdPreimage(args.ContractIdPreimage) + ")"
+
+	case xdr.HostFunctionTypeHostFunctionTypeCreateContractV2:
+		args := o.HostFunction.CreateContractV2
+		if args == nil {
+			break
+		}
+		rendered := make([]string, 0, len(args.ConstructorArgs))
+		for _, arg := range args.ConstructorArgs {
+			rendered = append(rendered, FormatScValShort(arg))
+		}
+		if len(rendered) == 0 {
+			return "create a contract instance (" + formatContractIdPreimage(args.ContractIdPreimage) + ") with no constructor arguments"
+		}
+		return fmt.Sprintf("create a contract instance (%s) with %d constructor argument(s): %s",
+			formatContractIdPreimage(args.ContractIdPreimage), len(rendered), strings.Join(rendered, ", "))
 
 	case xdr.HostFunctionTypeHostFunctionTypeUploadContractWasm:
 		wasm, ok := o.HostFunction.GetWasm()
@@ -1588,12 +1962,6 @@ func contextualizeChangeTrustFailure(op xdr.Operation, reason Reason) Reason {
 		}
 		reason.Summary = fmt.Sprintf("The trustline for %s cannot be created because the issuer account %s does not exist on-chain.", asset, issuer)
 		reason.Hint = fmt.Sprintf("Create or fund the issuer account %s on the target network before retrying with %s.", issuer, asset)
-	case "change_trust_invalid_limit":
-		reason.Summary = fmt.Sprintf("The new limit for %s is below the current liabilities or balance already held, so the trustline would shrink beneath existing obligations.", asset)
-		reason.Hint = "Increase the limit to at least the current liabilities or balance, or reduce the existing balance and liabilities before resubmitting."
-	case "change_trust_low_reserve":
-		reason.Summary = fmt.Sprintf("Opening or updating a trustline for %s would leave the account below the minimum XLM reserve required for another trustline.", asset)
-		reason.Hint = "Fund the source account with enough XLM to cover the network reserve requirement for this additional trustline, then retry."
 	}
 	return reason
 }
@@ -1713,6 +2081,10 @@ type PathPaymentSlippageDiagnosis struct {
 	Summary        string           `json:"summary"`
 	Explanation    string           `json:"explanation"`
 	Hint           string           `json:"hint"`
+	// StrictReceive carries the route and limits of a failed strict-receive payment.
+	StrictReceive *PathPaymentDiagnosis `json:"strictReceive,omitempty"`
+	// StrictSend carries the route and limits of a failed strict-send payment.
+	StrictSend *PathPaymentStrictSendDiagnosis `json:"strictSend,omitempty"`
 }
 
 func (d *PathPaymentSlippageDiagnosis) String() string {
@@ -1772,7 +2144,7 @@ func buildPathPaymentHops(sendAsset xdr.Asset, path []xdr.Asset, destAsset xdr.A
 
 // DiagnosePathPaymentStrictReceive diagnoses a strict receive path payment failure,
 // detailing intermediate conversion hops and slippage past the sendMax limit.
-func DiagnosePathPaymentStrictReceive(op xdr.PathPaymentStrictReceiveOp, opIndex int, code string) *PathPaymentSlippageDiagnosis {
+func diagnosePathPaymentStrictReceive(op xdr.PathPaymentStrictReceiveOp, opIndex int, code string) *PathPaymentSlippageDiagnosis {
 	hops := buildPathPaymentHops(op.SendAsset, op.Path, op.DestAsset)
 	dest := shortAddr(addressOf(op.Destination))
 	sendAssetStr := assetLabel(op.SendAsset)
@@ -1816,7 +2188,7 @@ func DiagnosePathPaymentStrictReceive(op xdr.PathPaymentStrictReceiveOp, opIndex
 
 // DiagnosePathPaymentStrictSend diagnoses a strict send path payment failure,
 // detailing intermediate conversion hops and slippage delivering below destMin.
-func DiagnosePathPaymentStrictSend(op xdr.PathPaymentStrictSendOp, opIndex int, code string) *PathPaymentSlippageDiagnosis {
+func diagnosePathPaymentStrictSend(op xdr.PathPaymentStrictSendOp, opIndex int, code string) *PathPaymentSlippageDiagnosis {
 	hops := buildPathPaymentHops(op.SendAsset, op.Path, op.DestAsset)
 	dest := shortAddr(addressOf(op.Destination))
 	sendAssetStr := assetLabel(op.SendAsset)
@@ -1860,16 +2232,16 @@ func DiagnosePathPaymentStrictSend(op xdr.PathPaymentStrictSendOp, opIndex int, 
 
 // DiagnosePathPaymentSlippage extracts and diagnoses a path payment slippage failure
 // from an operation and its corresponding operation result.
-func DiagnosePathPaymentSlippage(op xdr.Operation, opIndex int, opRes xdr.OperationResult) *PathPaymentSlippageDiagnosis {
+func diagnosePathPaymentSlippage(op xdr.Operation, opIndex int, opRes xdr.OperationResult) *PathPaymentSlippageDiagnosis {
 	reason := explainOperationResult(opRes)
 	switch op.Body.Type {
 	case xdr.OperationTypePathPaymentStrictReceive:
 		if pOp, ok := op.Body.GetPathPaymentStrictReceiveOp(); ok {
-			return DiagnosePathPaymentStrictReceive(pOp, opIndex, reason.Code)
+			return diagnosePathPaymentStrictReceive(pOp, opIndex, reason.Code)
 		}
 	case xdr.OperationTypePathPaymentStrictSend:
 		if pOp, ok := op.Body.GetPathPaymentStrictSendOp(); ok {
-			return DiagnosePathPaymentStrictSend(pOp, opIndex, reason.Code)
+			return diagnosePathPaymentStrictSend(pOp, opIndex, reason.Code)
 		}
 	}
 	return nil
@@ -1877,7 +2249,7 @@ func DiagnosePathPaymentSlippage(op xdr.Operation, opIndex int, opRes xdr.Operat
 
 // SetTrustLineFlagsDiagnosis provides explicit diagnosis for SetTrustLineFlags failures,
 // specifically detailing revocation violations and AUTH_REVOCABLE_FLAG issuer requirements.
-type SetTrustLineFlagsDiagnosis struct {
+type setTrustLineFlagsDiagnosis struct {
 	OperationIndex int      `json:"operationIndex"`
 	Asset          string   `json:"asset"`
 	Trustor        string   `json:"trustor"`
@@ -1890,14 +2262,14 @@ type SetTrustLineFlagsDiagnosis struct {
 	Hint           string   `json:"hint"`
 }
 
-func (d *SetTrustLineFlagsDiagnosis) String() string {
+func (d *setTrustLineFlagsDiagnosis) String() string {
 	if d == nil {
 		return "<nil>"
 	}
 	return d.Summary
 }
 
-func (d *SetTrustLineFlagsDiagnosis) DiagnosticReport() string {
+func (d *setTrustLineFlagsDiagnosis) DiagnosticReport() string {
 	if d == nil {
 		return ""
 	}
@@ -1920,7 +2292,7 @@ func (d *SetTrustLineFlagsDiagnosis) DiagnosticReport() string {
 
 // DiagnoseSetTrustLineFlags diagnoses a SetTrustLineFlags operation failure,
 // detailing revocation violations and issuer AUTH_REVOCABLE_FLAG requirements.
-func DiagnoseSetTrustLineFlags(op xdr.SetTrustLineFlagsOp, opIndex int, code string) *SetTrustLineFlagsDiagnosis {
+func diagnoseSetTrustLineFlags(op xdr.SetTrustLineFlagsOp, opIndex int, code string) *setTrustLineFlagsDiagnosis {
 	assetStr := assetLabel(op.Asset)
 	trustorStr := op.Trustor.Address()
 
@@ -1972,7 +2344,7 @@ func DiagnoseSetTrustLineFlags(op xdr.SetTrustLineFlagsOp, opIndex int, code str
 		hint = "Check trustline existence, issuer permissions, and flag parameters."
 	}
 
-	return &SetTrustLineFlagsDiagnosis{
+	return &setTrustLineFlagsDiagnosis{
 		OperationIndex: opIndex,
 		Asset:          assetStr,
 		Trustor:        trustorStr,
@@ -1988,7 +2360,7 @@ func DiagnoseSetTrustLineFlags(op xdr.SetTrustLineFlagsOp, opIndex int, code str
 
 // DiagnoseSetTrustLineFlagsOperation extracts and diagnoses a SetTrustLineFlags failure
 // from an operation and its corresponding operation result.
-func DiagnoseSetTrustLineFlagsOperation(op xdr.Operation, opIndex int, opRes xdr.OperationResult) *SetTrustLineFlagsDiagnosis {
+func diagnoseSetTrustLineFlagsOperation(op xdr.Operation, opIndex int, opRes xdr.OperationResult) *setTrustLineFlagsDiagnosis {
 	if op.Body.Type != xdr.OperationTypeSetTrustLineFlags {
 		return nil
 	}
@@ -1997,7 +2369,7 @@ func DiagnoseSetTrustLineFlagsOperation(op xdr.Operation, opIndex int, opRes xdr
 		return nil
 	}
 	reason := explainOperationResult(opRes)
-	return DiagnoseSetTrustLineFlags(sOp, opIndex, reason.Code)
+	return diagnoseSetTrustLineFlags(sOp, opIndex, reason.Code)
 }
 
 // deepenAccountMergeFailure rewrites the summary and hint for the

@@ -2753,3 +2753,88 @@ func TestVerifyPreconditionExpiry(t *testing.T) {
 		t.Error("CheckPreconditionExpiry(TransactionResult) error = nil, want error")
 	}
 }
+
+// TestExplainUnwrapsCompoundTypes verifies that the compound history types
+// carrying a TransactionResult are unwrapped automatically, with no --result.
+func TestExplainUnwrapsCompoundTypes(t *testing.T) {
+	t.Parallel()
+
+	resVal, err := lens.Decode(loadFixture(t, "tx_success.res"))
+	if err != nil {
+		t.Fatalf("Decode(tx_success.res) error = %v", err)
+	}
+	res, ok := resVal.Raw.(*xdr.TransactionResult)
+	if !ok {
+		t.Fatalf("Raw = %T, want *xdr.TransactionResult", resVal.Raw)
+	}
+
+	pair := xdr.TransactionResultPair{
+		TransactionHash: xdr.Hash{1, 2, 3, 4},
+		Result:          *res,
+	}
+	meta := xdr.TransactionResultMeta{
+		Result:            pair,
+		TxApplyProcessing: xdr.TransactionMeta{V: 0, Operations: &[]xdr.OperationMeta{}},
+	}
+	entry := xdr.TransactionHistoryResultEntry{
+		LedgerSeq:   42,
+		TxResultSet: xdr.TransactionResultSet{Results: []xdr.TransactionResultPair{pair}},
+		Ext:         xdr.TransactionHistoryResultEntryExt{V: 0},
+	}
+
+	tests := []struct {
+		name     string
+		raw      any
+		decodeAs string
+	}{
+		{"TransactionResultPair", &pair, "TransactionResultPair"},
+		{"TransactionResultMeta", &meta, "TransactionResultMeta"},
+		{"TransactionHistoryResultEntry", &entry, "TransactionHistoryResultEntry"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			payload, err := xdr.MarshalBase64(tc.raw)
+			if err != nil {
+				t.Fatalf("MarshalBase64() error = %v", err)
+			}
+			v, err := lens.DecodeAs(payload, tc.decodeAs)
+			if err != nil {
+				t.Fatalf("DecodeAs(%s) error = %v", tc.decodeAs, err)
+			}
+			got, err := lens.Explain(v)
+			if err != nil {
+				t.Fatalf("Explain(%s) error = %v", tc.decodeAs, err)
+			}
+			if got.Kind != "transaction_result" {
+				t.Errorf("Kind = %q, want transaction_result", got.Kind)
+			}
+			if got.Outcome == nil {
+				t.Fatal("Outcome is nil, want the unwrapped transaction outcome")
+			}
+			if !got.Outcome.Success {
+				t.Error("Outcome.Success = false, want true for the success fixture")
+			}
+			if got.Outcome.Reason.Code == "" {
+				t.Error("Outcome.Reason.Code is empty")
+			}
+			if got.FeeCharged == 0 {
+				t.Error("FeeCharged = 0, want the fee from the unwrapped result")
+			}
+			if got.Outcome.Reason.Code != "tx_success" {
+				t.Errorf("Outcome.Reason.Code = %q, want tx_success", got.Outcome.Reason.Code)
+			}
+		})
+	}
+}
+
+func TestExplainEmptyHistoryResultEntry(t *testing.T) {
+	t.Parallel()
+
+	v := &lens.Value{Type: "TransactionHistoryResultEntry", Raw: &xdr.TransactionHistoryResultEntry{}}
+	if _, err := lens.Explain(v); err == nil {
+		t.Error("Explain(empty TransactionHistoryResultEntry) error = nil, want an error")
+	}
+}

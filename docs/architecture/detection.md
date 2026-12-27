@@ -116,16 +116,22 @@ The curated priorities in `pkg/lens/decode.go` break the tie:
 
 ### The 32-Byte Payload Ambiguity
 
-A raw 32-byte binary payload can be validly decoded as:
-- `Hash` (SHA-256 hash or contract ID)
-- `AccountID` (Ed25519 public key)
-- `SignerKey` (Ed25519 signer key)
-- `DontHave` (Overlay message payload)
-- `LedgerKey` or `TTLEntry` (under certain discriminants)
+A bare 32-byte binary payload is an untyped 256-bit opaque value, and every
+32-byte type has the same wire layout. No scoring branch can tell a random
+hash from a raw 32-byte Ed25519 public key.
 
-**Resolution:**
-- `AccountID` is assigned priority 30, ranking it above bare `SignerKey` (4) and `Hash` (3).
-- When a user intends to decode an opaque 32-byte string as a cryptographic hash, they supply `--type Hash` explicitly.
+`LedgerKeyTtl` (priority 38) is the registered type that decodes these bytes,
+because its wire form is a single `KeyHash` field. A random hash and a raw
+Ed25519 public key therefore both detect as `LedgerKeyTtl`. There is no
+separate `Hash` registry entry; a dead 32-byte boost that targeted an
+unregistered `Hash` type has been removed. A test parses `scoreCandidate` and
+fails if any string literal in it names a type absent from `TypeNames()`.
+
+`AccountId`, `SignerKey`, and `ClaimableBalanceId` are XDR unions: their
+encoding starts with a 4-byte discriminant and is 36 bytes (or more), so they
+do not match a bare 32-byte payload. When a user has one of those encodings,
+they supply `--type AccountId`, `--type SignerKey`, or `--type ClaimableBalanceId`
+explicitly.
 
 ### Wire-Identical Aliases (Bucket Entries & Soroban)
 
@@ -220,4 +226,8 @@ func TestDetectNewFeatureEntry(t *testing.T) {
 | **80 – 89** | Ledger & History | `LedgerCloseMeta`, `LedgerHeaderHistoryEntry`, `TransactionHistoryEntry` |
 | **50 – 79** | Operations & State | `Operation`, `LedgerEntry`, `ScVal`, `ContractCodeEntry` |
 | **20 – 49** | Sub-components | `Memo`, `AccountID`, `ClaimableBalanceEntry`, `ConfigSettingEntry` |
-| **1 – 19** | Primitives & Keys | `SignerKey`, `Hash`, `Signature`, `PoolId`, `Auth` |
+| **1 – 19** | Primitives & Keys | `SignerKey`, `Signature`, `PoolId`, `Auth` |
+
+`LedgerKeyTtl` (priority 38) is the type that decodes a bare 32-byte payload.
+`AccountId`, `SignerKey` and `ClaimableBalanceId` are not part of the 32-byte
+detection path; their union encoding includes a 4-byte discriminant.

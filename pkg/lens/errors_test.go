@@ -35,6 +35,7 @@ func TestErrorKindsSupportIsAndAs(t *testing.T) {
 		{"type not found", lens.ErrTypeNotFound, lens.ErrorKindTypeNotFound},
 		{"function not found", lens.ErrFunctionNotFound, lens.ErrorKindFunctionNotFound},
 		{"invalid contract spec", lens.ErrInvalidContractSpec, lens.ErrorKindInvalidContractSpec},
+		{"node not found", lens.ErrNodeNotFound, lens.ErrorKindNodeNotFound},
 	}
 
 	for _, tc := range tests {

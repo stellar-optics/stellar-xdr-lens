@@ -42,29 +42,17 @@ If you are consuming `pkg/lens` inside a web server, gRPC service, or worker dae
 
 ### 2.1 Enforce Context Deadlines & Timeouts
 
-XDR decoding is synchronous and CPU-bound. When accepting payloads over HTTP or RPC, always enforce timeouts using Go's `context.Context`:
+XDR decoding and diffing are synchronous and CPU-bound. When accepting payloads over HTTP or RPC, pass a `context.Context` with a deadline to the context-aware API: `DecodeContext`, `DecodeAsContext`, `DetectContext`, `DiffContext` and `DiffWithOptionsContext`.
 
 ```go
 func SafeDecodeWithTimeout(ctx context.Context, payload, typeName string) (*lens.Value, error) {
-    type result struct {
-        val *lens.Value
-        err error
-    }
-
-    ch := make(chan result, 1)
-    go func() {
-        val, err := lens.DecodeAs(payload, typeName)
-        ch <- result{val: val, err: err}
-    }()
-
-    select {
-    case <-ctx.Done():
-        return nil, ctx.Err() // Timeout or client disconnect
-    case res := <-ch:
-        return res.val, res.err
-    }
+    ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+    defer cancel()
+    return lens.DecodeAsContext(ctx, payload, typeName)
 }
 ```
+
+The returned error wraps `ctx.Err()`. Do not run the context-free functions in a goroutine and abandon it on timeout: the goroutine keeps consuming CPU. A single XDR unmarshal is not interruptible, so still cap the payload size (below).
 
 ### 2.2 Limit Inbound Request Body Sizes
 

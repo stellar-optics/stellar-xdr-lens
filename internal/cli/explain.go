@@ -17,20 +17,24 @@ import (
 
 func newExplainCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Command {
 	var (
-		resultArg   string
-		resultFile  string
-		metaArg     string
-		metaFile    string
-		asJSON      bool
-		asMarkdown  bool
-		verbose     bool
-		failOnErr   bool
-		isolate     bool
-		resources   bool
-		checkExpiry bool
-		refTimeStr  string
-		formatName  string
-		network     string
+		resultArg      string
+		resultFile     string
+		metaArg        string
+		metaFile       string
+		asJSON         bool
+		asMarkdown     bool
+		verbose        bool
+		failOnErr      bool
+		isolate        bool
+		resources      bool
+		checkExpiry    bool
+		refTimeStr     string
+		formatName     string
+		network        string
+		simulationFile string
+		typeName       string
+		envName        string
+		resultEnv      string
 	)
 
 	cmd := &cobra.Command{
@@ -63,6 +67,9 @@ lumen buying liabilities behind dest_full.`,
   # Both: which operation failed, and why
   lens explain "$ENVELOPE" --result "$RESULT"
 
+  # Both, from environment variables
+  lens explain --env TX_ENVELOPE --result-env TX_RESULT
+
   # GitHub-flavored Markdown tables for a report or pull request
   lens explain "$ENVELOPE" --result "$RESULT" --markdown
 
@@ -83,12 +90,32 @@ lumen buying liabilities behind dest_full.`,
   lens explain "$ENVELOPE" --meta "$META" --resources`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			payload, err := resolveInput(firstArg(args), g.file, stdin)
+			if simulationFile != "" {
+				return runSimulationExplain(stdout, simulationFile, asJSON, asMarkdown)
+			}
+			arg, err := payloadArg(cmd, args, g.file, envName)
+			if err != nil {
+				return err
+			}
+			if cmd.Flags().Changed("result-env") {
+				if resultArg != "" || resultFile != "" {
+					return fmt.Errorf("%w: --result-env cannot be combined with --result or --result-file", lens.ErrInvalidArgument)
+				}
+				if resultArg, err = envPayload("result-env", resultEnv); err != nil {
+					return err
+				}
+			}
+			payload, err := resolveInput(arg, g.file, stdin)
 			if err != nil {
 				return err
 			}
 
-			primary, err := lens.Decode(payload)
+			var primary *lens.Value
+			if typeName != "" {
+				primary, err = lens.DecodeAs(payload, typeName)
+			} else {
+				primary, err = lens.Decode(payload)
+			}
 			if err != nil {
 				return err
 			}
@@ -109,6 +136,11 @@ lumen buying liabilities behind dest_full.`,
 				if err != nil {
 					return fmt.Errorf("decoding --meta: %w", err)
 				}
+			}
+
+			if metaVal != nil {
+				lens.AttachDiagnosticEvents(summary, lens.DiagnosticEventsFromValue(metaVal))
+				lens.AttachAssetEvents(summary, lens.AssetEventsFromValue(metaVal))
 			}
 
 			var breakdown *lens.ResourceBreakdown
@@ -160,8 +192,6 @@ lumen buying liabilities behind dest_full.`,
 						summary.DiagnosticTrace = trap.DiagnosticTrace
 					}
 				}
-			if formatName != "" && formatName != "sarif" {
-				return fmt.Errorf("%w: unsupported --format %q; explain supports \"sarif\"", lens.ErrInvalidArgument, formatName)
 			}
 
 			if formatName == "sarif" {
@@ -174,10 +204,65 @@ lumen buying liabilities behind dest_full.`,
 				return nil
 			}
 
-			if asMarkdown {
-				if err := format.NewMarkdownFormatter().FormatSummary(stdout, summary); err != nil {
-					return err
+			if summary.Explanation != "" {
+				switch {
+				case asJSON:
+					enc := json.NewEncoder(stdout)
+					enc.SetIndent("", "  ")
+					if err := enc.Encode(summary); err != nil {
+						return fmt.Errorf("encoding explanation: %w", err)
+					}
+				case asMarkdown:
+					if _, err := fmt.Fprintf(stdout, "## %s\n\n```\n%s```\n", summary.Headline, summary.Explanation); err != nil {
+						return fmt.Errorf("writing explanation: %w", err)
+					}
+				default:
+					if _, err := fmt.Fprint(stdout, summary.Explanation); err != nil {
+						return fmt.Errorf("writing explanation: %w", err)
+					}
 				}
+				if breakdown != nil {
+					if _, err := fmt.Fprintf(stdout, "\n%s", breakdown.String()); err != nil {
+						return fmt.Errorf("writing resource breakdown: %w", err)
+					}
+				}
+				return nil
+			}
+
+			if asMarkdown {
+				if formatName == "" {
+					formatName = "markdown"
+				}
+			} else if asJSON && formatName == "" {
+				formatName = "json"
+			}
+			if formatName == "" {
+				formatName = "text"
+			}
+			entry, ok := format.DefaultRegistry.Lookup(formatName)
+			if !ok || !entry.Capabilities.Supports(format.CapSummary) || entry.NewSummary == nil {
+				return fmt.Errorf("%w: unsupported --format %q; explain supports %s",
+					lens.ErrInvalidArgument, formatName, format.DefaultRegistry.QuotedNames(format.CapSummary))
+			}
+			if breakdown != nil {
+				summary.Resources = breakdown
+			}
+			palette, err := paletteForOutput(stdout, g.color)
+			if err != nil {
+				return err
+			}
+			f := entry.NewSummary(format.SummaryOptions{
+				Palette:    palette,
+				Verbose:    verbose,
+				Hyperlinks: explorerBaseURL(network),
+				Indent:     "  ",
+			})
+			if err := f.FormatSummary(stdout, summary); err != nil {
+				return err
+			}
+			formatName = entry.Name
+
+			if formatName == "markdown" {
 				if breakdown != nil {
 					if _, err := fmt.Fprintf(stdout, "\n## Soroban Resources\n\n```\n%s```\n", breakdown.String()); err != nil {
 						return fmt.Errorf("writing resource breakdown: %w", err)
@@ -194,36 +279,9 @@ lumen buying liabilities behind dest_full.`,
 						fmt.Fprintf(stdout, "- %s\n", d)
 					}
 				}
-				return nil
 			}
 
-			if asJSON {
-				doc := any(summary)
-				if breakdown != nil {
-					doc = struct {
-						*lens.Summary
-						Resources *lens.ResourceBreakdown `json:"resources,omitempty"`
-					}{Summary: summary, Resources: breakdown}
-				}
-				enc := json.NewEncoder(stdout)
-				enc.SetIndent("", "  ")
-				if err := enc.Encode(doc); err != nil {
-					return fmt.Errorf("encoding summary: %w", err)
-				}
-			} else {
-				palette, err := paletteForOutput(stdout, g.color)
-				if err != nil {
-					return err
-				}
-				f := format.NewSummaryFormatter(
-					format.WithSummaryPalette(palette),
-					format.WithVerbose(verbose),
-					format.WithSummaryHyperlinks(explorerBaseURL(network)),
-				)
-				if err := f.Format(stdout, summary); err != nil {
-					return err
-				}
-
+			if formatName == "text" {
 				if breakdown != nil {
 					if _, err := fmt.Fprintf(stdout, "\n%s", breakdown.String()); err != nil {
 						return fmt.Errorf("writing resource breakdown: %w", err)
@@ -247,13 +305,13 @@ lumen buying liabilities behind dest_full.`,
 
 				// If failure isolation requested, print the report
 				if isolate && summary.Outcome != nil {
-					var resVal *lens.Value
 					var envVal *lens.Value
-					if primary.Type == "TransactionResult" {
-						resVal = primary
-					} else {
+					if primary.Type == "TransactionEnvelope" {
 						envVal = primary
-						resVal = resultVal
+					}
+					resVal := resultVal
+					if resVal == nil {
+						resVal = lens.ResultValue(primary)
 					}
 					if resVal != nil {
 						if isolated, err := lens.IsolateFailureFromValue(resVal, envVal); err == nil {
@@ -265,11 +323,9 @@ lumen buying liabilities behind dest_full.`,
 
 				// If meta is supplied and transaction had trapped operations, display trap reason
 				if metaVal != nil && summary.Outcome != nil {
-					var resVal *lens.Value
-					if primary.Type == "TransactionResult" {
-						resVal = primary
-					} else {
-						resVal = resultVal
+					resVal := resultVal
+					if resVal == nil {
+						resVal = lens.ResultValue(primary)
 					}
 					if resVal != nil {
 						if trap, err := lens.CorrelateTrapFromValues(resVal, metaVal); err == nil && trap.Trapped {
@@ -295,19 +351,23 @@ lumen buying liabilities behind dest_full.`,
 		},
 	}
 
+	cmd.Flags().StringVar(&envName, "env", "",
+		"read the XDR payload from this environment variable")
 	cmd.Flags().StringVar(&resultArg, "result", "",
 		"the base64 TransactionResult that accompanies the envelope")
 	cmd.Flags().StringVar(&resultFile, "result-file", "",
 		"read the TransactionResult from a file")
+	cmd.Flags().StringVar(&resultEnv, "result-env", "",
+		"read the TransactionResult from this environment variable")
 	cmd.Flags().StringVar(&metaArg, "meta", "",
 		"the base64 TransactionMeta to correlate diagnostic events")
 	cmd.Flags().StringVar(&metaFile, "meta-file", "",
 		"read the TransactionMeta from a file")
 	cmd.Flags().BoolVar(&isolate, "isolate", false,
 		"isolate and pinpoint the exact failing operation index")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the summary as JSON")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "deprecated alias for --format json")
 	cmd.Flags().BoolVar(&asMarkdown, "markdown", false,
-		"emit GitHub-flavored Markdown tables for transaction details and operations")
+		"deprecated alias for --format markdown")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false,
 		"include the underlying XDR result-code constants")
 	cmd.Flags().BoolVar(&failOnErr, "fail-on-error", false,
@@ -318,12 +378,50 @@ lumen buying liabilities behind dest_full.`,
 		"verify transaction precondition expiration (TimeBounds and LedgerBounds)")
 	cmd.Flags().StringVar(&refTimeStr, "reference-time", "",
 		"optional reference timestamp (RFC 3339 or Unix seconds) for --check-expiry")
+	cmd.Flags().StringVar(&simulationFile, "simulation", "",
+		"explain a simulateTransaction RPC response JSON from this file")
 	cmd.Flags().StringVar(&formatName, "format", "",
-		`output format: "sarif" emits SARIF 2.1.0 for GitHub Code Scanning and GitLab Security`)
+		fmt.Sprintf("output format: %s", format.DefaultRegistry.QuotedNames(format.CapSummary)))
 	cmd.Flags().StringVar(&network, "network", "public",
-		`Stellar Expert network for clickable address links: "public" or "testnet" (empty disables)`)
+		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
+	cmd.Flags().StringVarP(&typeName, "type", "t", "",
+		"decode the input as this XDR type before explaining (e.g. LedgerHeader, SorobanTransactionData, ScpStatement)")
 
 	return cmd
+}
+
+// runSimulationExplain loads a simulateTransaction RPC response JSON and
+// renders its outcome, refundable fee, resource usage and restore preamble.
+func runSimulationExplain(stdout io.Writer, path string, asJSON, asMarkdown bool) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading simulation response: %w", err)
+	}
+	var resp lens.SimulationResponse
+	if err := json.Unmarshal(b, &resp); err != nil {
+		return fmt.Errorf("parsing simulation response JSON: %w", err)
+	}
+	exp, err := lens.SummarizeSimulationResponse(&resp)
+	if err != nil {
+		return err
+	}
+	switch {
+	case asJSON:
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(exp); err != nil {
+			return fmt.Errorf("encoding simulation explanation: %w", err)
+		}
+	case asMarkdown:
+		if _, err := fmt.Fprintf(stdout, "## Soroban Simulation\n\n```\n%s\n```\n", exp.String()); err != nil {
+			return err
+		}
+	default:
+		if _, err := fmt.Fprintln(stdout, exp.String()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // errTransactionFailed lives in exitcodes.go along with the strict exit-code

@@ -189,128 +189,6 @@ func TestRoundTripFixturesJSON(t *testing.T) {
 	}
 }
 
-func TestRoundtripAll(t *testing.T) {
-	t.Parallel()
-
-	cases := manifestRoundTripFixtures(t)
-	suite := lens.RunRoundTripSuite(lens.RoundTripJSON, cases)
-	t.Log(suite.Summary())
-
-	knownLossy := map[string]string{
-		"claimable_balance_entry":        "claim predicate renders as an expression",
-		"claimable_balance_entry_simple": "claim predicate renders as an expression",
-		"overlay_peer_address_v6":        "peer failure counters are carried as notes",
-		"overlay_peers":                  "peer failure counters are carried as notes",
-	}
-	for _, report := range suite.Reports {
-		if reason, lossy := knownLossy[report.Name]; lossy {
-			if report.OK() {
-				t.Errorf("%s: expected the documented JSON loss (%s) but the trip passed", report, reason)
-			}
-			if report.Err != nil && !report.Skipped {
-				t.Errorf("%s: unexpected round-trip error for documented JSON loss", report)
-			}
-			continue
-		}
-		if !report.OK() {
-			t.Errorf("%s", report)
-			for _, change := range report.Changes {
-				t.Errorf("  %s", change)
-			}
-		}
-	}
-}
-
-func manifestRoundTripFixtures(t *testing.T) []lens.RoundTripCase {
-	t.Helper()
-
-	type fixtureInfo struct {
-		Type         string `json:"type"`
-		ResultType   string `json:"result_type"`
-		EnvelopeFile string `json:"envelope_file"`
-		ResultFile   string `json:"result_file"`
-	}
-	var manifest struct {
-		Fixtures map[string]fixtureInfo `json:"fixtures"`
-		SyntheticFixtures struct {
-			Fixtures map[string]struct {
-				Type string `json:"type"`
-			} `json:"fixtures"`
-		} `json:"synthetic_fixtures"`
-	}
-	data, err := os.ReadFile(filepath.Join(fixtureDir, "manifest.json"))
-	if err != nil {
-		t.Fatalf("reading fixture manifest: %v", err)
-	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		t.Fatalf("decoding fixture manifest: %v", err)
-	}
-
-	byFile := make(map[string]lens.RoundTripCase)
-	add := func(file, typeName string) {
-		t.Helper()
-		if file == "" {
-			return
-		}
-		if filepath.Base(file) != file || filepath.Ext(file) != ".txt" {
-			t.Fatalf("manifest fixture path %q must be a .txt file in testdata", file)
-		}
-		if typeName == "" {
-			t.Fatalf("manifest fixture %q has no registered XDR type", file)
-		}
-		if previous, exists := byFile[file]; exists {
-			if previous.Type != typeName {
-				t.Fatalf("manifest fixture %q has conflicting types %q and %q", file, previous.Type, typeName)
-			}
-			return
-		}
-		name := strings.TrimSuffix(file, ".txt")
-		payload, err := readFixture(name)
-		if err != nil {
-			t.Fatalf("loading manifest fixture %q: %v", file, err)
-		}
-		byFile[file] = lens.RoundTripCase{Name: name, Type: typeName, Payload: payload}
-	}
-
-	for name, fixture := range manifest.SyntheticFixtures.Fixtures {
-		add(name+".txt", fixture.Type)
-	}
-	fixtureNames := make([]string, 0, len(manifest.Fixtures))
-	for name := range manifest.Fixtures {
-		fixtureNames = append(fixtureNames, name)
-	}
-	sort.Strings(fixtureNames)
-	for _, name := range fixtureNames {
-		fixture := manifest.Fixtures[name]
-		add(fixture.EnvelopeFile, fixture.Type)
-		add(fixture.ResultFile, fixture.ResultType)
-	}
-
-	entries, err := os.ReadDir(fixtureDir)
-	if err != nil {
-		t.Fatalf("reading testdata directory: %v", err)
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".txt" {
-			continue
-		}
-		if _, ok := byFile[entry.Name()]; !ok {
-			t.Errorf("testdata fixture %q is missing from manifest type registration", entry.Name())
-		}
-	}
-
-	files := make([]string, 0, len(byFile))
-	for file := range byFile {
-		files = append(files, file)
-	}
-	sort.Strings(files)
-	cases := make([]lens.RoundTripCase, 0, len(files))
-	for _, file := range files {
-		cases = append(cases, byFile[file])
-	}
-	return cases
-}
-
 func TestRoundTripBase64ReproducesFixture(t *testing.T) {
 	t.Parallel()
 
@@ -526,4 +404,118 @@ func TestRoundTripReportString(t *testing.T) {
 	if got := mismatch.String(); !strings.Contains(got, "mismatch") {
 		t.Errorf("mismatch report = %q", got)
 	}
+}
+
+// TestRoundtripAll runs the decode -> encode round trip over every fixture in
+// testdata/manifest.json and fails if a .txt file in testdata/ is not covered
+// by it, so a new fixture cannot be added without a registered type.
+//
+// The binary route must reproduce the original XDR byte for byte. The JSON
+// route (decode -> JSON -> encode) must too, except for the documented lossy
+// renderings in jsonLossyFixtures, which are asserted rather than skipped.
+func TestRoundtripAll(t *testing.T) {
+	t.Parallel()
+
+	cases := manifestRoundTripCases(t)
+
+	files, err := filepath.Glob(filepath.Join(fixtureDir, "*.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) != len(files) {
+		t.Errorf("manifest registers %d fixtures but testdata has %d .txt files", len(cases), len(files))
+	}
+
+	binary := lens.RunRoundTripSuite(lens.RoundTripBinary, cases)
+	t.Log(binary.Summary())
+	for _, report := range binary.Reports {
+		if !report.OK() {
+			t.Errorf("%s", report)
+			for _, change := range report.Changes {
+				t.Errorf("  %s", change)
+			}
+		}
+	}
+
+	jsonSuite := lens.RunRoundTripSuite(lens.RoundTripJSON, cases)
+	t.Log(jsonSuite.Summary())
+	for _, report := range jsonSuite.Reports {
+		reason, lossy := jsonLossyFiles[report.Name]
+		switch {
+		case !lossy && !report.OK():
+			t.Errorf("%s", report)
+			for _, change := range report.Changes {
+				t.Errorf("  %s", change)
+			}
+		case lossy && report.OK():
+			t.Errorf("%s: expected the documented loss (%s) but the trip passed", report, reason)
+		}
+	}
+}
+
+// manifestRoundTripCases builds one round-trip case per fixture file listed in
+// testdata/manifest.json. A captured transaction is an envelope/result pair; a
+// captured entry that records a "type" holds a single payload of that type in
+// its envelope_file. Synthetic fixtures carry their own type.
+func manifestRoundTripCases(t *testing.T) []lens.RoundTripCase {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join(fixtureDir, "manifest.json"))
+	if err != nil {
+		t.Fatalf("reading manifest: %v", err)
+	}
+	var manifest struct {
+		Fixtures map[string]struct {
+			Type         string `json:"type"`
+			EnvelopeFile string `json:"envelope_file"`
+			ResultFile   string `json:"result_file"`
+		} `json:"fixtures"`
+		Synthetic struct {
+			Fixtures map[string]struct {
+				Type string `json:"type"`
+			} `json:"fixtures"`
+		} `json:"synthetic_fixtures"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("parsing manifest: %v", err)
+	}
+
+	var cases []lens.RoundTripCase
+	add := func(name, typeName string) {
+		if typeName == "" {
+			t.Errorf("manifest fixture %q has no registered type", name)
+			return
+		}
+		payload, err := readFixture(name)
+		if err != nil {
+			t.Errorf("%v", err)
+			return
+		}
+		cases = append(cases, lens.RoundTripCase{Name: name, Type: typeName, Payload: payload})
+	}
+	for _, rec := range manifest.Fixtures {
+		if rec.EnvelopeFile != "" {
+			typeName := rec.Type
+			if typeName == "" {
+				typeName = "TransactionEnvelope"
+			}
+			add(strings.TrimSuffix(rec.EnvelopeFile, ".txt"), typeName)
+		}
+		if rec.ResultFile != "" {
+			add(strings.TrimSuffix(rec.ResultFile, ".txt"), "TransactionResult")
+		}
+	}
+	for name, rec := range manifest.Synthetic.Fixtures {
+		add(name, rec.Type)
+	}
+	sort.Slice(cases, func(i, j int) bool { return cases[i].Name < cases[j].Name })
+	return cases
+}
+
+// jsonLossyFiles is jsonLossyFixtures keyed by fixture file name.
+var jsonLossyFiles = map[string]string{
+	"claimable_balance_entry":        jsonLossyFixtures["claimable balance"],
+	"claimable_balance_entry_simple": jsonLossyFixtures["claimable balance simple"],
+	"overlay_peer_address_v6":        jsonLossyFixtures["overlay peer address v6"],
+	"overlay_peers":                  jsonLossyFixtures["overlay peers"],
 }

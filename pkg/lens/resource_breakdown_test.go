@@ -167,3 +167,124 @@ func TestExplainResourcesErrors(t *testing.T) {
 		t.Errorf("result error = %v, want ErrUnsupportedType", err)
 	}
 }
+
+func contractDataFootprintKey(t *testing.T, sym string) xdr.LedgerKey {
+	t.Helper()
+	contract := testScAddress(t, fixtureContract)
+	return xdr.LedgerKey{
+		Type: xdr.LedgerEntryTypeContractData,
+		ContractData: &xdr.LedgerKeyContractData{
+			Contract:   contract,
+			Key:        makeSymbolScVal(sym),
+			Durability: xdr.ContractDataDurabilityPersistent,
+		},
+	}
+}
+
+func accountFootprintKey() xdr.LedgerKey {
+	return xdr.LedgerKey{
+		Type:    xdr.LedgerEntryTypeAccount,
+		Account: &xdr.LedgerKeyAccount{AccountId: xdr.MustAddress("GAPB7YMUQ6MPQ23PTFDNBZP7HGGTZPI2DT5JJURUOIXNPLGHW2O3WYXZ")},
+	}
+}
+
+func TestFootprintByteCalculatorExactSizes(t *testing.T) {
+	t.Parallel()
+
+	fp := xdr.LedgerFootprint{
+		ReadOnly:  []xdr.LedgerKey{accountFootprintKey()},
+		ReadWrite: []xdr.LedgerKey{contractDataFootprintKey(t, "Counter")},
+	}
+	got, err := lens.FootprintByteCalculator{}.Calculate(fp)
+	if err != nil {
+		t.Fatalf("Calculate() error = %v", err)
+	}
+
+	// Account key: type(4) + account id type(4) + ed25519(32) = 40 bytes.
+	// Contract data key: type(4) + address type(4) + contract id(32) +
+	// ScVal type(4) + symbol length(4) + padded symbol(8) + durability(4) = 60.
+	if got.ReadOnlyBytes != 40 || got.ReadWriteBytes != 60 || got.TotalBytes != 100 {
+		t.Errorf("sizes = %+v, want 40/60/100", got)
+	}
+	if got.ReadOnlyKeys != 1 || got.ReadWriteKeys != 1 {
+		t.Errorf("key counts = %+v", got)
+	}
+	if len(got.Keys) != 2 || got.Keys[0].Access != "readOnly" || got.Keys[0].Bytes != 40 ||
+		got.Keys[1].Access != "readWrite" || got.Keys[1].Bytes != 60 {
+		t.Errorf("Keys = %+v", got.Keys)
+	}
+
+	empty, err := lens.FootprintByteCalculator{}.Calculate(xdr.LedgerFootprint{})
+	if err != nil || empty.TotalBytes != 0 {
+		t.Errorf("empty footprint = %+v, %v", empty, err)
+	}
+}
+
+func TestExplainResourcesReportsFootprintBytes(t *testing.T) {
+	t.Parallel()
+
+	fp := xdr.LedgerFootprint{
+		ReadOnly:  []xdr.LedgerKey{accountFootprintKey()},
+		ReadWrite: []xdr.LedgerKey{contractDataFootprintKey(t, "Counter")},
+	}
+	build := func(diskRead, write uint32) *lens.Value {
+		return &lens.Value{Type: "SorobanTransactionData", Raw: &xdr.SorobanTransactionData{
+			Resources: xdr.SorobanResources{Footprint: fp, DiskReadBytes: xdr.Uint32(diskRead), WriteBytes: xdr.Uint32(write)},
+		}}
+	}
+
+	ok, err := lens.ExplainResources(build(5_000, 2_000), lens.ResourceLimits{})
+	if err != nil {
+		t.Fatalf("ExplainResources() error = %v", err)
+	}
+	if ok.Footprint == nil || ok.Footprint.TotalBytes != 100 {
+		t.Fatalf("Footprint = %+v, want 100 total bytes", ok.Footprint)
+	}
+	if len(ok.Warnings) != 0 {
+		t.Errorf("Warnings = %v, want none when declared limits cover the keys", ok.Warnings)
+	}
+	text := ok.String()
+	for _, want := range []string{"Footprint key size: read-only 40 bytes (1 keys), read-write 60 bytes (1 keys), total 100 bytes", "readWrite[0] 60 bytes"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("breakdown text missing %q:\n%s", want, text)
+		}
+	}
+
+	low, err := lens.ExplainResources(build(99, 59), lens.ResourceLimits{})
+	if err != nil {
+		t.Fatalf("ExplainResources() error = %v", err)
+	}
+	if len(low.Warnings) != 2 ||
+		!strings.Contains(low.Warnings[0], "disk read bytes (99)") || !strings.Contains(low.Warnings[1], "write bytes (59)") {
+		t.Fatalf("Warnings = %v, want a read and a write warning", low.Warnings)
+	}
+	if !strings.Contains(low.String(), "WARNING: declared disk read bytes (99)") {
+		t.Errorf("text output does not surface the warning:\n%s", low.String())
+	}
+}
+
+func TestDiffFootprintKeysReportsByteSizes(t *testing.T) {
+	t.Parallel()
+
+	a := contractDataFootprintKey(t, "A")
+	b := contractDataFootprintKey(t, "B")
+	c := contractDataFootprintKey(t, "CCCCCCCCC") // longer symbol, larger key
+	size := func(k xdr.LedgerKey) int {
+		raw, err := k.MarshalBinary()
+		if err != nil {
+			t.Fatalf("MarshalBinary() error = %v", err)
+		}
+		return len(raw)
+	}
+	diff, err := lens.DiffFootprintKeys([]xdr.LedgerKey{a, b}, []xdr.LedgerKey{b, c})
+	if err != nil {
+		t.Fatalf("DiffFootprintKeys() error = %v", err)
+	}
+	if diff.RemovedBytes != size(a) || diff.AddedBytes != size(c) || diff.CommonBytes != size(b) {
+		t.Errorf("bytes = removed %d added %d common %d, want %d/%d/%d",
+			diff.RemovedBytes, diff.AddedBytes, diff.CommonBytes, size(a), size(c), size(b))
+	}
+	if diff.NetBytes() != size(c)-size(a) || diff.NetBytes() <= 0 {
+		t.Errorf("NetBytes() = %d", diff.NetBytes())
+	}
+}

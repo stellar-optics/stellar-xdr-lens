@@ -11,7 +11,9 @@ import (
 // identifiers a caller needs to work with it. ContractID is the Stellar Asset
 // Contract address of the asset on Network; it is deterministic, so the same
 // asset on a different network yields a different contract address.
-type AssetDetails struct {
+type assetDetails struct {
+	// SchemaVersion is the version of the asset JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
 	// Type is the XDR asset type: "native", "credit_alphanum4" or
 	// "credit_alphanum12".
 	Type string `json:"type"`
@@ -33,17 +35,17 @@ type AssetDetails struct {
 
 // DescribeAsset decodes a base64-encoded classic Asset and derives its
 // Stellar Asset Contract id for the supplied network passphrase.
-func DescribeAsset(payload, networkPassphrase string) (*AssetDetails, error) {
+func DescribeAsset(payload, networkPassphrase string) (*assetDetails, error) {
 	v, err := DecodeAs(payload, "Asset")
 	if err != nil {
 		return nil, fmt.Errorf("decoding classic asset: %w", err)
 	}
-	return DescribeAssetValue(v, networkPassphrase)
+	return describeAssetValue(v, networkPassphrase)
 }
 
 // DescribeAssetValue derives the details of a classic asset from an already
 // decoded Value. It returns ErrNotAsset when v does not hold an xdr.Asset.
-func DescribeAssetValue(v *Value, networkPassphrase string) (*AssetDetails, error) {
+func describeAssetValue(v *Value, networkPassphrase string) (*assetDetails, error) {
 	if v == nil {
 		return nil, ErrNotAsset
 	}
@@ -79,7 +81,7 @@ func SACContractID(asset xdr.Asset, networkPassphrase string) (string, error) {
 // helpers used here dereference union arms without checking the discriminant,
 // so the body runs behind a recover: a malformed value becomes an error rather
 // than taking the process down.
-func describeAsset(asset xdr.Asset, networkPassphrase string) (details *AssetDetails, err error) {
+func describeAsset(asset xdr.Asset, networkPassphrase string) (details *assetDetails, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			details, err = nil, fmt.Errorf("%w: %v", ErrMalformedAsset, r)
@@ -91,11 +93,12 @@ func describeAsset(asset xdr.Asset, networkPassphrase string) (details *AssetDet
 		return nil, fmt.Errorf("%w: unknown asset type %d", ErrNotAsset, asset.Type)
 	}
 
-	details = &AssetDetails{
-		Type:      typeName,
-		Canonical: asset.StringCanonical(),
-		Native:    asset.IsNative(),
-		Network:   networkPassphrase,
+	details = &assetDetails{
+		SchemaVersion: 1,
+		Type:          typeName,
+		Canonical:     asset.StringCanonical(),
+		Native:        asset.IsNative(),
+		Network:       networkPassphrase,
 	}
 	if !details.Native {
 		details.Code = asset.GetCode()

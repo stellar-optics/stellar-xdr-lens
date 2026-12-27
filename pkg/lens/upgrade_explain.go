@@ -10,7 +10,7 @@ import (
 // ProtocolUpgradeDiagnosis correlates a rejected transaction with a protocol
 // version change between adjacent ledgers. A correlation is not proof that the
 // upgrade caused the rejection.
-type ProtocolUpgradeDiagnosis struct {
+type protocolUpgradeDiagnosis struct {
 	BoundaryLedger       uint32 `json:"boundaryLedger"`
 	PreviousProtocol     uint32 `json:"previousProtocol"`
 	CurrentProtocol      uint32 `json:"currentProtocol"`
@@ -24,7 +24,7 @@ type ProtocolUpgradeDiagnosis struct {
 // a protocol-version change between adjacent ledger headers. It returns
 // (nil, nil) for unchanged protocol versions or successful transactions. No
 // network lookups are performed.
-func DiagnoseProtocolUpgrade(previous, current *xdr.LedgerHeader, result *xdr.TransactionResult) (*ProtocolUpgradeDiagnosis, error) {
+func diagnoseProtocolUpgrade(previous, current *xdr.LedgerHeader, result *xdr.TransactionResult) (*protocolUpgradeDiagnosis, error) {
 	if previous == nil || current == nil || result == nil {
 		return nil, fmt.Errorf("%w: previous header, current header, and transaction result are required", ErrInvalidArgument)
 	}
@@ -65,7 +65,7 @@ func DiagnoseProtocolUpgrade(previous, current *xdr.LedgerHeader, result *xdr.Tr
 			likelyRelated = true
 		}
 	}
-	d := &ProtocolUpgradeDiagnosis{
+	d := &protocolUpgradeDiagnosis{
 		BoundaryLedger:       uint32(current.LedgerSeq),
 		PreviousProtocol:     uint32(previous.LedgerVersion),
 		CurrentProtocol:      uint32(current.LedgerVersion),

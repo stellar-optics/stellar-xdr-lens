@@ -330,6 +330,40 @@ All decoder and enricher tests should leverage canonical fixtures in `testdata/`
 - When introducing a new XDR type or feature, add a `.xdr` base64 file to `testdata/` and document its provenance in `testdata/manifest.json`.
 - **Never add tests that make network calls.** All unit tests must execute 100% offline.
 
+### Regenerating Fixtures
+
+Constructed fixtures (synthetic XDR that never arrives as a standalone Horizon payload) are produced by a single generator:
+
+```sh
+go run ./cmd/gen-fixtures
+```
+
+It writes deterministic base64 fixtures into `testdata/`. The generator is intentional about determinism: every address, hash and sequence number is a fixed test vector, so regenerating on a clean tree produces no diff:
+
+```sh
+make fixtures && git diff --exit-code testdata
+```
+
+`make fixtures` runs the generator and then the corpus synchroniser check
+(`TestCorpusManifestAnchorsEveryFileToProvenance`), which asserts that every
+fixture on disk is referenced in `testdata/manifest.json`, decodes with this
+library, and declares a type.
+
+#### Adding a fixture for a new registry type
+
+1. Register the type in `pkg/lens/decode.go` (one line in the registry) and add
+   any enricher it needs in `pkg/lens/enrich.go`.
+2. Add a generation block to `cmd/gen-fixtures/main.go` that builds the value
+   with fixed addresses/keys and marshals it with `xdr.MarshalBase64`. Keep the
+   seeds fixed so output is deterministic.
+3. Run `make fixtures` to write `testdata/<name>.txt`.
+4. Add an entry to the `synthetic_fixtures.fixtures` map in
+   `testdata/manifest.json` keyed by `<name>`, with its `type` and a
+   `description`, then run `make fixtures` again to confirm the corpus check
+   passes.
+5. Add a test (see `TestDecodeNewRegistryTypes` in `pkg/lens/decode_test.go`)
+   that decodes the new fixture and asserts its type.
+
 ### Table-Driven Unit Tests
 
 Follow the project convention of table-driven testing with `t.Parallel()`:

@@ -63,7 +63,7 @@ type ContractCode struct {
 // version 1, and an ErrMalformedWASM-wrapping error when the section structure
 // or an embedded XDR stream is corrupt. A valid module with no metadata
 // sections parses successfully and yields empty slices.
-func ParseContractCode(code []byte) (parsed *ContractCode, err error) {
+func parseContractCode(code []byte) (parsed *ContractCode, err error) {
 	defer func() {
 		// The section walk indexes attacker-controlled offsets and the
 		// embedded streams go through the SDK decoder; a bug or a hostile
@@ -215,10 +215,10 @@ func readU32(b []byte) (uint32, int, error) {
 
 func init() {
 	nodeHooks[reflect.TypeOf(xdr.ContractCodeEntry{})] = decorateContractCode
-	// Spec, EnvMeta, Meta and WASMExports are parsed from the Code bytes and
+	// Interface, Spec, EnvMeta and Meta are parsed from the Code bytes and
 	// appended to the decoded tree; they are not XDR fields, so the JSON
 	// encoder ignores them rather than treating them as unknown keys.
-	registerDerivedNodeFields(reflect.TypeOf(xdr.ContractCodeEntry{}), "Spec", "EnvMeta", "Meta", "WASMExports")
+	registerDerivedNodeFields(reflect.TypeOf(xdr.ContractCodeEntry{}), "Interface", "Spec", "EnvMeta", "Meta", "WASMExports")
 }
 
 // decorateContractCode attaches the parsed metadata to a decoded
@@ -230,13 +230,16 @@ func decorateContractCode(n *Node, v any) {
 	if !ok {
 		return
 	}
-	parsed, err := ParseContractCode(entry.Code)
+	parsed, err := parseContractCode(entry.Code)
 
 	if code := n.Child("Code"); code != nil {
 		code.Note = contractCodeNote(entry.Code, err)
 	}
 	if err != nil {
 		return
+	}
+	if list := interfaceListNode(parsed.Spec); list != nil {
+		n.Children = append(n.Children, list)
 	}
 	if list := specListNode(parsed.Spec); list != nil {
 		n.Children = append(n.Children, list)
@@ -328,6 +331,23 @@ func contractCodeNote(code []byte, err error) string {
 	default:
 		return fmt.Sprintf("WASM module, %d byte(s)", len(code))
 	}
+}
+
+// interfaceListNode builds the Interface child: one human-readable signature
+// per declaration, so the contract's functions and types can be read at a
+// glance before the full ScSpecEntry trees under Spec.
+func interfaceListNode(entries []xdr.ScSpecEntry) *Node {
+	if len(entries) == 0 {
+		return nil
+	}
+	list := &Node{Name: "Interface", Kind: KindList}
+	for _, entry := range entries {
+		list.Children = append(list.Children, &Node{
+			Kind:  KindScalar,
+			Value: FormatSpecEntrySignature(entry),
+		})
+	}
+	return list
 }
 
 // specListNode builds the Spec child: one entry per declaration, named by the
