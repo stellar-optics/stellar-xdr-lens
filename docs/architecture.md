@@ -87,6 +87,7 @@ pkg/lens/              the library; this is the reusable surface
                        byte-offset DecodeDiagnostic failures
   registry_index.go    introspection: RegistryIndex, categories, min sizes
   node.go              the neutral Node tree — the only file using reflection
+  select.go            decoding one path without building the rest of the tree
   enrich.go            per-type human rendering (strkey, amounts, timestamps)
   contract_data.go     contract data storage: durability and special storage keys
   ledger_header.go     ledger-header field notes, LP flags and upgrade votes
@@ -136,6 +137,7 @@ pkg/lens/              the library; this is the reusable surface
   envelope_result_diff.go  aligned envelope/result operation pairing
   meta_diff.go         transaction metadata balance deltas (offline)
   canonical.go         deterministic canonical XDR validation (RFC 4506) and serialization
+  fingerprint.go       type-prefixed hash of the canonical encoding
   encode_errors.go     malformed input diagnostics, line/column tracking and error pointers
   stream_parser.go     stream-oriented XDR reader and chunk parser (RFC 5531, length-prefixed, base64)
   stdin_pipe.go        stdin framing probe: text (base64/hex) vs binary streams

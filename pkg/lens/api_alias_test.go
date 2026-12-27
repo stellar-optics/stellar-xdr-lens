@@ -134,10 +134,6 @@ func DecodeAsContext(ctx context.Context, payload, typeName string) (*Value, err
 	return decodeAsContext(ctx, payload, typeName)
 }
 
-func DecodeContext(ctx context.Context, payload string) (*Value, error) {
-	return decodeContext(ctx, payload)
-}
-
 type DecodeDiagnostic = decodeDiagnostic
 
 func DecodeMultiStreamString(s string, opts ...MultiStreamOption) ([]*Value, error) {
@@ -527,6 +523,8 @@ const ErrorKindTypeNotFound = errorKindTypeNotFound
 const ErrorKindUnknownType = errorKindUnknownType
 
 const ErrorKindUnsupportedType = errorKindUnsupportedType
+
+const ErrorKindNodeNotFound = errorKindNodeNotFound
 
 func EstimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
 	return estimateTTLExpiry(liveUntilLedgerSeq)

@@ -53,6 +53,8 @@ func ValidateCanonicalXDR(data []byte) error {
 		return fmt.Errorf("%w: got %d bytes", errMisalignedXDR, len(data))
 	}
 
+	// Only the decoded value of the top-ranked type is needed, so skip
+	// building Node trees for any of the candidates.
 	b64 := base64.StdEncoding.EncodeToString(data)
 	cands, err := Detect(b64)
 	if err == nil && len(cands) > 0 {

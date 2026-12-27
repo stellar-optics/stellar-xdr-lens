@@ -41,6 +41,8 @@ func newDiffCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comman
 		diffThreshold     float64
 		normalizeVersions []string
 		baseXDR           string
+		timeSeries        bool
+		envNames          []string
 	)
 
 	cmd := &cobra.Command{
@@ -56,6 +58,11 @@ Each argument is resolved in this order:
   path    an existing file is read, so no flag is needed to mix files and XDR
   other   base64 XDR
 
+--env NAME reads an operand from an environment variable instead. Repeat it for
+both values. The variables fill the operands first, in the order given, and
+arguments fill the rest, so "lens diff --env BEFORE after.xdr" compares $BEFORE
+with after.xdr.
+
 Unlike a byte comparison, this names the fields that changed — so a one-line
 answer to "why does my rebuilt transaction not match" is the field, not a
 mismatched hash.
@@ -67,7 +74,9 @@ Three modes change what is compared rather than how it is printed:
   --footprint          compare the Soroban ledger footprints of two
                         envelopes (or SorobanTransactionData) as sets;
   --stats              print only the statistical summary of the diff;
-  --summary-detail     print JSON statistics of changes by kind, depth, section and operation.
+  --summary-detail     print JSON statistics of changes by kind, depth, section and operation;
+  --time-series        compare a sequence of values and show each changed field's
+                        evolution over time (ledger by ledger).
 
 --include-paths and --exclude-paths narrow which changed paths are reported.
 A pattern is a dot-separated field path; * and ? are glob metacharacters within
@@ -102,6 +111,7 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 		Example: `  lens diff "$XDR_A" "$XDR_B"
   lens diff --base BASE_XDR LEFT_XDR RIGHT_XDR
   lens diff before.xdr after.xdr
+  lens diff --env BEFORE --env AFTER
   lens diff --type TransactionEnvelope a.xdr b.xdr
   lens diff --align before.xdr after.xdr
   lens diff --semantic before.xdr after.xdr
@@ -121,8 +131,19 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
   lens diff --summary-detail before.xdr after.xdr
   lens diff --diff-threshold 5 before.xdr after.xdr
   lens diff --exit-code a.xdr b.xdr   # non-zero when they differ`,
-		Args: cobra.MaximumNArgs(3),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if timeSeries {
+				return nil
+			}
+			return cobra.MaximumNArgs(3)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if timeSeries {
+				if baseXDR != "" || jsonPatch || unified || sideBySide || markdownOnly || footprintMode || statsOnly || summaryOnly || summaryDetail {
+					return fmt.Errorf("%w: --time-series cannot be combined with --base or other diff output modes", lens.ErrInvalidArgument)
+				}
+				return runTimeSeriesDiff(stdout, args, typeName, asJSON, g.quiet, exitDiff, includePaths, excludePaths, maskPaths, redact, redactFields, diffThreshold, alignLists, alignOps, semantic, unorderedSigners, normalizeVersions, stdin)
+			}
 			if diffThreshold < 0 {
 				return fmt.Errorf("%w: --diff-threshold must be non-negative", lens.ErrInvalidArgument)
 			}
@@ -176,16 +197,20 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 			if err := validateDiffModes(asJSON, statsOnly, summaryOnly, summaryDetail, jsonPatch, unified, sideBySide, footprintMode, markdownOnly); err != nil {
 				return err
 			}
+			operands, err := diffOperands(args, envNames)
+			if err != nil {
+				return err
+			}
 			if baseXDR != "" {
-				if len(args) != 2 {
+				if len(operands) != 2 {
 					return fmt.Errorf("%w: --base takes LEFT and RIGHT as its two operands", lens.ErrInvalidArgument)
 				}
 				if jsonPatch || unified || sideBySide || statsOnly || summaryOnly || footprintMode {
 					return fmt.Errorf("%w: --base supports only the text and --json output formats", lens.ErrInvalidArgument)
 				}
-				return runThreeWayDiff(stdout, baseXDR, args[0], args[1], typeName, asJSON, g.quiet, exitDiff, stdin)
+				return runThreeWayDiff(stdout, baseXDR, operands[0], operands[1], typeName, asJSON, g.quiet, exitDiff, stdin)
 			}
-			if len(args) != 2 {
+			if len(operands) != 2 {
 				return fmt.Errorf("%w: diff needs two values; use --base BASE for a three-way diff", lens.ErrInvalidArgument)
 			}
 			if footprintMode && (len(includePaths) > 0 || len(excludePaths) > 0) {
@@ -199,7 +224,7 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 				return fmt.Errorf("%w: --mask-paths does not apply to --footprint", lens.ErrInvalidArgument)
 			}
 
-			left, right, err := readOperandPair(args[0], args[1], stdin)
+			left, right, err := readOperandPair(operands[0], operands[1], stdin)
 			if err != nil {
 				return err
 			}
@@ -368,24 +393,28 @@ These are mutually exclusive with each other and with --json/--stats/--summary.`
 		"normalize compatible transaction version pairs before diffing (e.g. V0_ENVELOPE,V1_ENVELOPE)")
 	cmd.Flags().BoolVar(&exitDiff, "exit-code", false,
 		"exit with a non-zero status when the values differ")
+	cmd.Flags().StringArrayVar(&envNames, "env", nil,
+		"read an operand from this environment variable (repeatable; fills operands before arguments)")
 	cmd.Flags().StringVar(&baseXDR, "base", "",
 		"common ancestor XDR for a three-way diff: --base BASE LEFT RIGHT")
+	cmd.Flags().BoolVar(&timeSeries, "time-series", false,
+		"compare a sequence of XDR values and show each changed field over time")
 
 	return cmd
 }
 
 // runThreeWayDiff compares left and right against a common base and reports
 // each changed path as left-only, right-only, both-same, or conflict.
-func runThreeWayDiff(stdout io.Writer, baseArg, leftArg, rightArg, typeName string, asJSON, quietMode, exitDiff bool, stdin io.Reader) error {
+func runThreeWayDiff(stdout io.Writer, baseArg string, leftOperand, rightOperand diffOperand, typeName string, asJSON, quietMode, exitDiff bool, stdin io.Reader) error {
 	basePayload, err := readOperand(baseArg, stdin)
 	if err != nil {
 		return fmt.Errorf("reading base value: %w", err)
 	}
-	leftPayload, err := readOperand(leftArg, stdin)
+	leftPayload, err := leftOperand.read(stdin)
 	if err != nil {
 		return fmt.Errorf("reading left value: %w", err)
 	}
-	rightPayload, err := readOperand(rightArg, stdin)
+	rightPayload, err := rightOperand.read(stdin)
 	if err != nil {
 		return fmt.Errorf("reading right value: %w", err)
 	}
@@ -560,15 +589,92 @@ func writeKeySet(b *strings.Builder, set lens.FootprintKeySetDiff) {
 	}
 }
 
+func runTimeSeriesDiff(stdout io.Writer, args []string, typeName string, asJSON, quietMode, exitDiff bool, includePaths, excludePaths, maskPaths, redact, redactFields []string, diffThreshold float64, alignLists, alignOps, semantic, unorderedSigners bool, normalizeVersions []string, stdin io.Reader) error {
+	if diffThreshold < 0 {
+		return fmt.Errorf("%w: --diff-threshold must be non-negative", lens.ErrInvalidArgument)
+	}
+	if len(args) < 2 {
+		return fmt.Errorf("%w: --time-series needs at least two values", lens.ErrInvalidArgument)
+	}
+	payloads := make([]string, 0, len(args))
+	stdinUsed := false
+	for _, arg := range args {
+		if arg == stdinMarker {
+			if stdinUsed {
+				return fmt.Errorf("%w: stdin can only be read once", lens.ErrInvalidArgument)
+			}
+			stdinUsed = true
+		}
+		payload, err := readOperand(arg, stdin)
+		if err != nil {
+			return err
+		}
+		payloads = append(payloads, payload)
+	}
+
+	filter, err := lens.NewPathFilter(includePaths, excludePaths)
+	if err != nil {
+		return err
+	}
+	maskFilter, err := lens.NewPathFilter(maskPaths, nil)
+	if err != nil {
+		return err
+	}
+	redaction, err := lens.RedactionPolicyFromNames(redact)
+	if err != nil {
+		return err
+	}
+	for _, fields := range redactFields {
+		for _, field := range strings.Split(fields, ",") {
+			if field = strings.TrimSpace(field); field != "" {
+				redaction.Fields = append(redaction.Fields, field)
+			}
+		}
+	}
+	result, err := lens.DiffTimeSeriesBase64(payloads, typeName, lens.DiffOptions{
+		AlignLists:        alignLists,
+		AlignOps:          alignOps,
+		Semantic:          semantic,
+		UnorderedSigners:  unorderedSigners,
+		Filter:            filter,
+		Mask:              maskFilter,
+		Threshold:         diffThreshold,
+		Redaction:         redaction,
+		NormalizeVersions: len(normalizeVersions) > 0,
+	})
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case quietMode:
+		// Print nothing; the exit code carries the answer.
+	case asJSON:
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			return fmt.Errorf("encoding time-series diff: %w", err)
+		}
+	default:
+		if _, err := io.WriteString(stdout, result.String()); err != nil {
+			return fmt.Errorf("writing time-series diff: %w", err)
+		}
+	}
+	if (exitDiff || quietMode) && !result.Equal() {
+		return errValuesDiffer
+	}
+	return nil
+}
+
 // errValuesDiffer now lives in exitcodes.go with the strict exit-code policy:
 // a detected difference is a "diff found" condition, not a generic error, so
 // it exits with ExitDiffFound (2).
 
 // readOperandPair resolves both diff operands. When both are "-", stdin is read
 // once and must hold exactly two non-empty lines.
-func readOperandPair(a, b string, stdin io.Reader) (left, right string, err error) {
-	if a == stdinMarker && b == stdinMarker {
-		all, err := readOperand(a, stdin)
+func readOperandPair(a, b diffOperand, stdin io.Reader) (left, right string, err error) {
+	if a.value == stdinMarker && b.value == stdinMarker {
+		all, err := a.read(stdin)
 		if err != nil {
 			return "", "", err
 		}
@@ -584,10 +690,10 @@ func readOperandPair(a, b string, stdin io.Reader) (left, right string, err erro
 		}
 		return records[0], records[1], nil
 	}
-	if left, err = readOperand(a, stdin); err != nil {
+	if left, err = a.read(stdin); err != nil {
 		return "", "", fmt.Errorf("reading first value: %w", err)
 	}
-	if right, err = readOperand(b, stdin); err != nil {
+	if right, err = b.read(stdin); err != nil {
 		return "", "", fmt.Errorf("reading second value: %w", err)
 	}
 	return left, right, nil

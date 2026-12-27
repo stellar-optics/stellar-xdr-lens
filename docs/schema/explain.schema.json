@@ -7,7 +7,7 @@
   "required": ["schemaVersion", "kind", "headline"],
   "properties": {
     "schemaVersion": { "type": "integer", "const": 1 },
-    "kind": { "type": "string", "enum": ["transaction_envelope", "transaction_result", "transaction"] },
+    "kind": { "type": "string", "enum": ["transaction_envelope", "transaction_result", "transaction", "ledger_header", "soroban_transaction_data", "scpstatement", "scpnomination", "scpballot"] },
     "headline": { "type": "string" },
     "source": { "type": "string" },
     "feeBumpSource": { "type": "string" },
@@ -63,7 +63,11 @@
     },
     "autoRestoreCostNote": { "type": "string" },
     "events": { "type": "array", "items": { "$ref": "#/$defs/assetEvent" } },
-    "resources": { "type": "object" }
+    "resources": { "type": "object" },
+    "explanation": { "type": "string" },
+    "ledgerHeader": { "type": "object" },
+    "sorobanTransactionData": { "type": "object" },
+    "scp": { "type": "object" }
   },
   "$defs": {
     "assetEvent": {

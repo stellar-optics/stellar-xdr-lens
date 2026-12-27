@@ -8,7 +8,7 @@ import (
 )
 
 func init() {
-	enricherFor[reflect.TypeOf(xdr.Price{})] = enrichPrice
+	registerEnricher(reflect.TypeOf(xdr.Price{}), enrichPrice)
 	nodeHooks[reflect.TypeOf(xdr.ClaimOfferAtom{})] = func(n *Node, v any) { decorateClaimOfferAtom(n, v) }
 	nodeHooks[reflect.TypeOf(xdr.ClaimOfferAtomV0{})] = func(n *Node, v any) { decorateClaimOfferAtomV0(n, v) }
 }

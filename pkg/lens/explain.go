@@ -61,6 +61,16 @@ type Summary struct {
 	// Resources carries the Soroban resource breakdown when --resources is
 	// requested.
 	Resources *ResourceBreakdown `json:"resources,omitempty"`
+	// Explanation carries the full multi-line rendering for non-transaction
+	// types (ledger headers, Soroban resource data and SCP messages).
+	Explanation string `json:"explanation,omitempty"`
+	// LedgerHeader is populated when the explained value is a ledger header.
+	LedgerHeader *LedgerHeaderExplanation `json:"ledgerHeader,omitempty"`
+	// SorobanData is populated when the explained value is
+	// SorobanTransactionData.
+	SorobanData *SorobanTransactionDataExplanation `json:"sorobanTransactionData,omitempty"`
+	// SCP is populated when the explained value is an SCP message.
+	SCP *SCPExplanation `json:"scp,omitempty"`
 }
 
 // AutoRestoredEntry describes one archived read-write footprint entry that
@@ -177,8 +187,90 @@ func Explain(v *Value) (*Summary, error) {
 			return nil, fmt.Errorf("%w: TransactionHistoryResultEntry carries no result", ErrInvalidArgument)
 		}
 		return explainResult(res)
+	case *xdr.LedgerHeader:
+		return explainLedgerHeaderValue(raw)
+	case *xdr.LedgerHeaderHistoryEntry:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil LedgerHeaderHistoryEntry", ErrInvalidArgument)
+		}
+		return explainLedgerHeaderValue(&raw.Header)
+	case *xdr.SorobanTransactionData:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil SorobanTransactionData", ErrInvalidArgument)
+		}
+		exp, err := ExplainSorobanTransactionData(raw, DefaultResourceLimits())
+		if err != nil {
+			return nil, err
+		}
+		return &Summary{
+			SchemaVersion: 1,
+			Kind:          "soroban_transaction_data",
+			Headline:      "Soroban transaction resource declaration",
+			Explanation:   exp.String(),
+			SorobanData:   exp,
+		}, nil
+	case *xdr.ScpStatement:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil ScpStatement", ErrInvalidArgument)
+		}
+		exp, err := ExplainSCPStatement(raw)
+		if err != nil {
+			return nil, err
+		}
+		return scpSummary(exp), nil
+	case *xdr.ScpNomination:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil ScpNomination", ErrInvalidArgument)
+		}
+		exp, err := ExplainSCPNomination(raw)
+		if err != nil {
+			return nil, err
+		}
+		return scpSummary(exp), nil
+	case *xdr.ScpBallot:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil ScpBallot", ErrInvalidArgument)
+		}
+		exp, err := ExplainSCPBallot(raw)
+		if err != nil {
+			return nil, err
+		}
+		return scpSummary(exp), nil
+	case *xdr.ScpEnvelope:
+		if raw == nil {
+			return nil, fmt.Errorf("%w: nil ScpEnvelope", ErrInvalidArgument)
+		}
+		exp, err := ExplainSCPStatement(&raw.Statement)
+		if err != nil {
+			return nil, err
+		}
+		return scpSummary(exp), nil
 	default:
-		return nil, fmt.Errorf("%w: cannot explain %s; explain supports TransactionEnvelope, TransactionResult, TransactionResultPair, TransactionResultMeta and TransactionHistoryResultEntry", ErrUnsupportedType, v.Type)
+		return nil, fmt.Errorf("%w: cannot explain %s; explain supports TransactionEnvelope, TransactionResult, TransactionResultPair, TransactionResultMeta, TransactionHistoryResultEntry, LedgerHeader, SorobanTransactionData, ScpStatement, ScpNomination and ScpBallot", ErrUnsupportedType, v.Type)
+	}
+}
+
+func explainLedgerHeaderValue(header *xdr.LedgerHeader) (*Summary, error) {
+	exp, err := ExplainLedgerHeader(header)
+	if err != nil {
+		return nil, err
+	}
+	return &Summary{
+		SchemaVersion: 1,
+		Kind:          "ledger_header",
+		Headline:      exp.Headline(),
+		Explanation:   exp.String(),
+		LedgerHeader:  exp,
+	}, nil
+}
+
+func scpSummary(exp *SCPExplanation) *Summary {
+	return &Summary{
+		SchemaVersion: 1,
+		Kind:          strings.ToLower(exp.Type),
+		Headline:      exp.Headline(),
+		Explanation:   exp.String(),
+		SCP:           exp,
 	}
 }
 

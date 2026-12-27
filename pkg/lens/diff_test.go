@@ -1680,3 +1680,53 @@ func TestDiffThresholdPreservesLargeChange(t *testing.T) {
 		t.Fatal("expected diff to be preserved when delta exceeds threshold")
 	}
 }
+
+// TestDiffOperationListsOrdersByRightIndex pins the output order of the
+// operation matcher when a matched pair and an unmatched removal report the
+// same index. Changes come out ordered by index, and within one index in the
+// order reorders, matched pairs, removals, additions.
+func TestDiffOperationListsOrdersByRightIndex(t *testing.T) {
+	t.Parallel()
+
+	op := func(amount int64) *lens.Node {
+		return &lens.Node{Kind: lens.KindStruct, TypeName: "Operation", Children: []*lens.Node{
+			{Name: "Amount", Kind: lens.KindScalar, TypeName: "Int64", Value: amount},
+		}}
+	}
+	tx := func(ops ...*lens.Node) *lens.Value {
+		list := &lens.Node{Name: "Operations", Kind: lens.KindList, TypeName: "Operation", Children: ops}
+		return &lens.Value{Type: "Transaction", Node: &lens.Node{Kind: lens.KindStruct, TypeName: "Transaction", Children: []*lens.Node{list}}}
+	}
+
+	// Left [A B C D], right [C X]: C moves from 2 to 0, A pairs with X at
+	// index 1, and B (index 1) and D (index 3) are removed. The pair and the
+	// removal of B share index 1.
+	left := tx(op(1), op(2), op(3), op(4))
+	right := tx(op(3), op(9))
+
+	result, err := lens.Diff(left, right)
+	if err != nil {
+		t.Fatalf("Diff() error = %v", err)
+	}
+	want := []struct {
+		path string
+		op   lens.ChangeOp
+	}{
+		{"Operations[0]", lens.ChangeReordered},
+		{"Operations[1].Amount", lens.ChangeModified},
+		{"Operations[1]", lens.ChangeRemoved},
+		{"Operations[3]", lens.ChangeRemoved},
+	}
+	if len(result.Changes) != len(want) {
+		t.Fatalf("got %d changes, want %d: %v", len(result.Changes), len(want), result.Changes)
+	}
+	for i, w := range want {
+		got := result.Changes[i]
+		if got.Path != w.path || got.Op != w.op {
+			t.Errorf("change %d = %s %s, want %s %s", i, got.Op, got.Path, w.op, w.path)
+		}
+	}
+	if got := result.Changes[0]; got.Before != 2 || got.After != 0 {
+		t.Errorf("reorder = %v -> %v, want 2 -> 0", got.Before, got.After)
+	}
+}
