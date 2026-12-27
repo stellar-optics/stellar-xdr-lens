@@ -248,10 +248,8 @@ func valueRecord(v *lens.Value) ([]string, error) {
 	rec[colType] = v.Type
 
 	s, err := lens.Explain(v)
-	if err != nil {
-		if isTransactionType(v.Type) {
-			// A transaction that cannot be summarised is a real failure,
-			// not something to paper over with a half-filled row.
+	if err != nil || !isTransactionType(v.Type) {
+		if err != nil && isTransactionType(v.Type) {
 			return nil, fmt.Errorf("format: explain %s: %w", v.Type, err)
 		}
 		rec[colDetail] = NewCompactFormatter().FormatNode(v.Node)

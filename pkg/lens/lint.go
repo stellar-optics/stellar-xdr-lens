@@ -109,7 +109,7 @@ type LintConfig struct {
 }
 
 // LintOptions is an alias for backward compatibility.
-type LintOptions = LintConfig
+type lintOptions = LintConfig
 
 // Validate checks that the configuration names only registered rules and
 // uses valid severity values. It returns ErrInvalidArgument on any mistake.
@@ -157,7 +157,7 @@ func (cfg LintConfig) normalize() LintConfig {
 }
 
 // HasErrors reports whether any finding is an error.
-func HasLintErrors(issues []LintIssue) bool {
+func hasLintErrors(issues []LintIssue) bool {
 	for _, issue := range issues {
 		if issue.Severity == LintError {
 			return true
@@ -274,7 +274,7 @@ func LintRules() []LintRule {
 // RegisterLintRule adds a rule to the registry. It is intended for init-time
 // extension, like the enricher registry, and panics on an empty or duplicate
 // name so a wiring mistake fails loudly at startup rather than silently.
-func RegisterLintRule(rule LintRule) {
+func registerLintRule(rule LintRule) {
 	if rule.Name == "" {
 		panic("lens: RegisterLintRule called with an empty name")
 	}
@@ -295,7 +295,7 @@ func RegisterLintRule(rule LintRule) {
 // in deterministic order: by line, then severity, then rule name. An optional
 // LintConfig selects rules, overrides severity and sets the base fee; calls
 // without a config keep the defaults.
-func LintEnvelope(env *xdr.TransactionEnvelope, configs ...LintConfig) []LintIssue {
+func internalLintEnvelope(env *xdr.TransactionEnvelope, configs ...LintConfig) []LintIssue {
 	cfg := LintConfig{}
 	if len(configs) > 0 {
 		cfg = configs[0]
@@ -304,7 +304,7 @@ func LintEnvelope(env *xdr.TransactionEnvelope, configs ...LintConfig) []LintIss
 }
 
 // LintEnvelopeWithOptions is the backward-compatible form.
-func LintEnvelopeWithOptions(env *xdr.TransactionEnvelope, opts LintOptions) []LintIssue {
+func lintEnvelopeWithOptions(env *xdr.TransactionEnvelope, opts lintOptions) []LintIssue {
 	return LintEnvelopeWithConfig(env, opts)
 }
 
@@ -932,13 +932,13 @@ func authEntryAddressCredentials(c xdr.SorobanCredentials) (xdr.SorobanAddressCr
 // lintAuthEntryTTL applies the default threshold. It is the Check entry point
 // so direct callers and rule introspection see the same behaviour.
 func lintAuthEntryTTL(env *xdr.TransactionEnvelope) []LintIssue {
-	return lintAuthEntryTTLWithOptions(env, LintOptions{AuthEntryTTLThreshold: DefaultAuthEntryTTLThreshold})
+	return lintAuthEntryTTLWithOptions(env, lintOptions{AuthEntryTTLThreshold: DefaultAuthEntryTTLThreshold})
 }
 
 // lintAuthEntryTTLWithOptions flags Soroban authorization entries whose
 // signatureExpirationLedger is already past or too close to the current-ledger
 // hint. A tight TTL fails as soon as inclusion is delayed by a few ledgers.
-func lintAuthEntryTTLWithOptions(env *xdr.TransactionEnvelope, opts LintOptions) []LintIssue {
+func lintAuthEntryTTLWithOptions(env *xdr.TransactionEnvelope, opts lintOptions) []LintIssue {
 	if envelopeArm(env) == variantInvalid {
 		return nil
 	}

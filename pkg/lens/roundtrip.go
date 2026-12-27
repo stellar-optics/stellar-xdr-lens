@@ -26,13 +26,13 @@ import (
 // sockets, and never mutates the value it is given.
 
 // RoundTripRoute identifies the encode path a report verifies.
-type RoundTripRoute string
+type roundTripRoute string
 
 const (
 	// RoundTripBinary re-serializes the decoded xdr value directly.
-	RoundTripBinary RoundTripRoute = "binary"
+	roundTripBinary roundTripRoute = "binary"
 	// RoundTripJSON rounds the value through its stable JSON document first.
-	RoundTripJSON RoundTripRoute = "json"
+	roundTripJSON roundTripRoute = "json"
 )
 
 // RoundTripReport records the outcome of one decode/encode/decode trip.
@@ -40,14 +40,14 @@ const (
 // The zero value is not meaningful. A report is produced even when the trip
 // cannot run: Err carries the failure, and Skipped marks an input the route
 // deliberately does not support (for example a lossy enriched rendering).
-type RoundTripReport struct {
+type roundTripReport struct {
 	// Name is the suite case name, when the report came from a suite. It is
 	// empty for a single value or payload.
 	Name string
 	// Type is the registered XDR type name that was verified.
 	Type string
 	// Route is the encode path that was exercised.
-	Route RoundTripRoute
+	Route roundTripRoute
 	// Original is the base64 XDR the trip started from.
 	Original string
 	// Reencoded is the base64 XDR produced by the encoder.
@@ -69,12 +69,12 @@ type RoundTripReport struct {
 
 // OK reports whether the property held: the trip completed, the bytes match,
 // and the trees are structurally identical.
-func (r *RoundTripReport) OK() bool {
+func (r *roundTripReport) OK() bool {
 	return r != nil && !r.Skipped && r.Err == nil && r.BytesEqual && r.TreeEqual
 }
 
 // String renders a one-line summary suitable for test output.
-func (r *RoundTripReport) String() string {
+func (r *roundTripReport) String() string {
 	if r == nil {
 		return "round trip: <nil>"
 	}
@@ -96,17 +96,17 @@ func (r *RoundTripReport) String() string {
 }
 
 // RoundTripValue verifies the binary property for an already decoded value.
-func RoundTripValue(v *Value) (*RoundTripReport, error) {
-	return RoundTripRouteValue(v, RoundTripBinary)
+func roundTripValue(v *Value) (*roundTripReport, error) {
+	return roundTripRouteValue(v, roundTripBinary)
 }
 
 // RoundTripJSONValue verifies the JSON property for an already decoded value.
-func RoundTripJSONValue(v *Value) (*RoundTripReport, error) {
-	return RoundTripRouteValue(v, RoundTripJSON)
+func roundTripJSONValue(v *Value) (*roundTripReport, error) {
+	return roundTripRouteValue(v, roundTripJSON)
 }
 
 // RoundTripRouteValue verifies v using the requested route.
-func RoundTripRouteValue(v *Value, route RoundTripRoute) (*RoundTripReport, error) {
+func roundTripRouteValue(v *Value, route roundTripRoute) (*roundTripReport, error) {
 	if v == nil || v.Raw == nil {
 		return nil, fmt.Errorf("%w: round trip requires a decoded value", ErrInvalidArgument)
 	}
@@ -120,17 +120,17 @@ func RoundTripRouteValue(v *Value, route RoundTripRoute) (*RoundTripReport, erro
 // RoundTripBase64 verifies the binary property for a base64 payload. When
 // typeName is empty the type is detected, which is the same behavior as
 // `lens decode`.
-func RoundTripBase64(payload, typeName string) (*RoundTripReport, error) {
-	return RoundTripRouteBase64(payload, typeName, RoundTripBinary)
+func roundTripBase64(payload, typeName string) (*roundTripReport, error) {
+	return roundTripRouteBase64(payload, typeName, roundTripBinary)
 }
 
 // RoundTripJSONBase64 verifies the JSON property for a base64 payload.
-func RoundTripJSONBase64(payload, typeName string) (*RoundTripReport, error) {
-	return RoundTripRouteBase64(payload, typeName, RoundTripJSON)
+func roundTripJSONBase64(payload, typeName string) (*roundTripReport, error) {
+	return roundTripRouteBase64(payload, typeName, roundTripJSON)
 }
 
 // RoundTripRouteBase64 decodes payload and verifies the requested route.
-func RoundTripRouteBase64(payload, typeName string, route RoundTripRoute) (*RoundTripReport, error) {
+func roundTripRouteBase64(payload, typeName string, route roundTripRoute) (*roundTripReport, error) {
 	v, err := decodeMaybeTyped(payload, typeName)
 	if err != nil {
 		return nil, err
@@ -140,31 +140,31 @@ func RoundTripRouteBase64(payload, typeName string, route RoundTripRoute) (*Roun
 
 // RoundTripCase is one named input for a suite. Type is required unless the
 // caller has already chosen a payload that the detector resolves unambiguously.
-type RoundTripCase struct {
+type roundTripCase struct {
 	Name    string
 	Type    string
 	Payload string
 }
 
 // RoundTripSuiteReport aggregates the reports from one suite.
-type RoundTripSuiteReport struct {
+type roundTripSuiteReport struct {
 	// Route is the path every case was verified with.
-	Route RoundTripRoute
+	Route roundTripRoute
 	// Reports is in the same order as the supplied cases.
-	Reports []*RoundTripReport
+	Reports []*roundTripReport
 }
 
 // OK reports whether every case either passed or was deliberately skipped.
-func (s *RoundTripSuiteReport) OK() bool {
+func (s *roundTripSuiteReport) OK() bool {
 	return s != nil && len(s.Failures()) == 0
 }
 
 // Failures returns the reports that neither passed nor were skipped.
-func (s *RoundTripSuiteReport) Failures() []*RoundTripReport {
+func (s *roundTripSuiteReport) Failures() []*roundTripReport {
 	if s == nil {
 		return nil
 	}
-	out := make([]*RoundTripReport, 0)
+	out := make([]*roundTripReport, 0)
 	for _, r := range s.Reports {
 		if r != nil && !r.OK() && !r.Skipped {
 			out = append(out, r)
@@ -174,11 +174,11 @@ func (s *RoundTripSuiteReport) Failures() []*RoundTripReport {
 }
 
 // Skipped returns the reports that the route could not verify.
-func (s *RoundTripSuiteReport) Skipped() []*RoundTripReport {
+func (s *roundTripSuiteReport) Skipped() []*roundTripReport {
 	if s == nil {
 		return nil
 	}
-	out := make([]*RoundTripReport, 0)
+	out := make([]*roundTripReport, 0)
 	for _, r := range s.Reports {
 		if r != nil && r.Skipped {
 			out = append(out, r)
@@ -188,7 +188,7 @@ func (s *RoundTripSuiteReport) Skipped() []*RoundTripReport {
 }
 
 // Summary renders one line with the case counts, for test logs.
-func (s *RoundTripSuiteReport) Summary() string {
+func (s *roundTripSuiteReport) Summary() string {
 	passed, skipped := 0, 0
 	for _, r := range s.Reports {
 		if r != nil && r.OK() {
@@ -205,12 +205,12 @@ func (s *RoundTripSuiteReport) Summary() string {
 // RunRoundTripSuite verifies every case with the requested route. A decode
 // failure is recorded on the case's report instead of aborting the suite, so a
 // single malformed fixture does not hide the results for the others.
-func RunRoundTripSuite(route RoundTripRoute, cases []RoundTripCase) *RoundTripSuiteReport {
-	suite := &RoundTripSuiteReport{Route: route}
+func runRoundTripSuite(route roundTripRoute, cases []roundTripCase) *roundTripSuiteReport {
+	suite := &roundTripSuiteReport{Route: route}
 	for _, tc := range cases {
-		report, err := RoundTripRouteBase64(tc.Payload, tc.Type, route)
+		report, err := roundTripRouteBase64(tc.Payload, tc.Type, route)
 		if err != nil {
-			report = &RoundTripReport{
+			report = &roundTripReport{
 				Name:  tc.Name,
 				Type:  tc.Type,
 				Route: route,
@@ -233,8 +233,8 @@ func RunRoundTripSuite(route RoundTripRoute, cases []RoundTripCase) *RoundTripSu
 // is a limitation of the synthesized value, not a failure of the encoder.
 // Likewise, the JSON route skips values that a lossy enricher cannot invert,
 // such as a claim predicate.
-func RoundTripRegistry(route RoundTripRoute) *RoundTripSuiteReport {
-	suite := &RoundTripSuiteReport{Route: route}
+func roundTripRegistry(route roundTripRoute) *roundTripSuiteReport {
+	suite := &roundTripSuiteReport{Route: route}
 	entries := registryEntries()
 	for _, t := range entries {
 		suite.Reports = append(suite.Reports, roundTripRegistryType(t, route))
@@ -242,8 +242,8 @@ func RoundTripRegistry(route RoundTripRoute) *RoundTripSuiteReport {
 	return suite
 }
 
-func roundTripRegistryType(t xdrType, route RoundTripRoute) (report *RoundTripReport) {
-	report = &RoundTripReport{Name: t.name, Type: t.name, Route: route}
+func roundTripRegistryType(t xdrType, route roundTripRoute) (report *roundTripReport) {
+	report = &roundTripReport{Name: t.name, Type: t.name, Route: route}
 	defer func() {
 		if r := recover(); r != nil {
 			report.Skipped = true
@@ -285,15 +285,15 @@ func roundTripRegistryType(t xdrType, route RoundTripRoute) (report *RoundTripRe
 
 // roundTripFrom runs the actual property check. original must be canonical
 // base64 for the byte comparison to mean anything.
-func roundTripFrom(v *Value, original string, route RoundTripRoute) (*RoundTripReport, error) {
-	report := &RoundTripReport{Type: v.Type, Route: route, Original: original}
+func roundTripFrom(v *Value, original string, route roundTripRoute) (*roundTripReport, error) {
+	report := &roundTripReport{Type: v.Type, Route: route, Original: original}
 
 	var encoded string
 	var err error
 	switch route {
-	case RoundTripBinary:
+	case roundTripBinary:
 		encoded, err = Encode(v)
-	case RoundTripJSON:
+	case roundTripJSON:
 		var document []byte
 		document, err = stableJSONDocument(v)
 		if err == nil {

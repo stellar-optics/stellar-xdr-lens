@@ -12,8 +12,8 @@ import (
 
 // Sentinel errors for JSON encoding diagnostics.
 var (
-	ErrMalformedJSON = errors.New("malformed JSON input")
-	ErrPathNotFound  = errors.New("specified JSON path not found")
+	errMalformedJSON = errors.New("malformed JSON input")
+	errPathNotFound  = errors.New("specified JSON path not found")
 )
 
 // FieldValidationError reports a schema violation at a specific JSON field path.
@@ -92,14 +92,14 @@ func FormatActualValue(val any) string {
 }
 
 // JSONPosition records a location within a JSON source.
-type JSONPosition struct {
+type jSONPosition struct {
 	Line   int   // 1-based line number
 	Column int   // 1-based column number
 	Offset int64 // 0-based byte offset
 }
 
 // String returns a human-readable representation of the position.
-func (p JSONPosition) String() string {
+func (p jSONPosition) String() string {
 	if p.Line <= 0 && p.Column <= 0 {
 		return fmt.Sprintf("offset %d", p.Offset)
 	}
@@ -107,8 +107,8 @@ func (p JSONPosition) String() string {
 }
 
 // DiagnosticError represents a richly annotated JSON error with location and code snippet pointers.
-type DiagnosticError struct {
-	Pos        JSONPosition
+type diagnosticError struct {
+	Pos        jSONPosition
 	Path       string
 	Snippet    string
 	Message    string
@@ -116,7 +116,7 @@ type DiagnosticError struct {
 }
 
 // Error implements the error interface.
-func (e *DiagnosticError) Error() string {
+func (e *diagnosticError) Error() string {
 	var b strings.Builder
 	b.WriteString("JSON encode error")
 	if e.Path != "" {
@@ -142,13 +142,13 @@ func (e *DiagnosticError) Error() string {
 }
 
 // Unwrap returns the underlying error for errors.Is and errors.As.
-func (e *DiagnosticError) Unwrap() error {
+func (e *diagnosticError) Unwrap() error {
 	return e.Underlying
 }
 
 // Is reports whether e matches target.
-func (e *DiagnosticError) Is(target error) bool {
-	if errors.Is(target, ErrMalformedJSON) {
+func (e *diagnosticError) Is(target error) bool {
+	if errors.Is(target, errMalformedJSON) {
 		return true
 	}
 	if e.Underlying != nil {
@@ -158,7 +158,7 @@ func (e *DiagnosticError) Is(target error) bool {
 }
 
 // FindOffsetPosition calculates the 1-based Line and Column for a byte offset in data.
-func FindOffsetPosition(data []byte, offset int64) JSONPosition {
+func findOffsetPosition(data []byte, offset int64) jSONPosition {
 	if offset < 0 {
 		offset = 0
 	}
@@ -177,7 +177,7 @@ func FindOffsetPosition(data []byte, offset int64) JSONPosition {
 		}
 	}
 
-	return JSONPosition{
+	return jSONPosition{
 		Line:   line,
 		Column: col,
 		Offset: offset,
@@ -186,16 +186,16 @@ func FindOffsetPosition(data []byte, offset int64) JSONPosition {
 
 // FindJSONPathLocation searches the JSON byte slice for the token at the given dot/bracket path.
 // Examples of path: "operations[0].amount", "memo.value", "fee".
-func FindJSONPathLocation(data []byte, path string) (JSONPosition, error) {
+func findJSONPathLocation(data []byte, path string) (jSONPosition, error) {
 	segments := parsePathSegments(path)
 	if len(segments) == 0 {
-		return JSONPosition{Line: 1, Column: 1, Offset: 0}, nil
+		return jSONPosition{Line: 1, Column: 1, Offset: 0}, nil
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(data))
 	pos, found := searchPath(dec, data, segments, 0)
 	if !found {
-		return JSONPosition{}, fmt.Errorf("%w: %q", ErrPathNotFound, path)
+		return jSONPosition{}, fmt.Errorf("%w: %q", errPathNotFound, path)
 	}
 	return pos, nil
 }
@@ -217,16 +217,16 @@ func parsePathSegments(path string) []string {
 	return segments
 }
 
-func searchPath(dec *json.Decoder, data []byte, segments []string, segIdx int) (JSONPosition, bool) {
+func searchPath(dec *json.Decoder, data []byte, segments []string, segIdx int) (jSONPosition, bool) {
 	if segIdx >= len(segments) {
-		pos := FindOffsetPosition(data, dec.InputOffset())
+		pos := findOffsetPosition(data, dec.InputOffset())
 		return pos, true
 	}
 
 	targetSegment := segments[segIdx]
 	tok, err := dec.Token()
 	if err != nil {
-		return JSONPosition{}, false
+		return jSONPosition{}, false
 	}
 
 	switch delim := tok.(type) {
@@ -237,26 +237,26 @@ func searchPath(dec *json.Decoder, data []byte, segments []string, segIdx int) (
 		case '[':
 			targetIdx, err := strconv.Atoi(targetSegment)
 			if err != nil {
-				return JSONPosition{}, false
+				return jSONPosition{}, false
 			}
 			return searchArray(dec, data, segments, segIdx, targetIdx)
 		}
 	}
 
-	return JSONPosition{}, false
+	return jSONPosition{}, false
 }
 
-func searchObject(dec *json.Decoder, data []byte, segments []string, segIdx int) (JSONPosition, bool) {
+func searchObject(dec *json.Decoder, data []byte, segments []string, segIdx int) (jSONPosition, bool) {
 	targetKey := segments[segIdx]
 	for dec.More() {
 		keyOffset := dec.InputOffset()
 		keyTok, err := dec.Token()
 		if err != nil {
-			return JSONPosition{}, false
+			return jSONPosition{}, false
 		}
 		keyStr, ok := keyTok.(string)
 		if !ok {
-			return JSONPosition{}, false
+			return jSONPosition{}, false
 		}
 
 		if keyStr == targetKey {
@@ -270,48 +270,48 @@ func searchObject(dec *json.Decoder, data []byte, segments []string, segIdx int)
 
 		// Skip unmatched value
 		if err := skipJSONValue(dec); err != nil {
-			return JSONPosition{}, false
+			return jSONPosition{}, false
 		}
 	}
 
 	// Consume closing delimiter '}'
 	if _, err := dec.Token(); err != nil {
-		return JSONPosition{}, false
+		return jSONPosition{}, false
 	}
-	return JSONPosition{}, false
+	return jSONPosition{}, false
 }
 
-func searchArray(dec *json.Decoder, data []byte, segments []string, segIdx int, targetIdx int) (JSONPosition, bool) {
+func searchArray(dec *json.Decoder, data []byte, segments []string, segIdx int, targetIdx int) (jSONPosition, bool) {
 	curIdx := 0
 	for dec.More() {
 		elemOffset := dec.InputOffset()
 		if curIdx == targetIdx {
 			if segIdx == len(segments)-1 {
-				pos := FindOffsetPosition(data, elemOffset)
+				pos := findOffsetPosition(data, elemOffset)
 				return pos, true
 			}
 			return searchPath(dec, data, segments, segIdx+1)
 		}
 		if err := skipJSONValue(dec); err != nil {
-			return JSONPosition{}, false
+			return jSONPosition{}, false
 		}
 		curIdx++
 	}
 
 	// Consume closing delimiter ']'
 	if _, err := dec.Token(); err != nil {
-		return JSONPosition{}, false
+		return jSONPosition{}, false
 	}
-	return JSONPosition{}, false
+	return jSONPosition{}, false
 }
 
-func findKeyInSource(data []byte, searchFrom int64, key string) JSONPosition {
+func findKeyInSource(data []byte, searchFrom int64, key string) jSONPosition {
 	quoted := `"` + key + `"`
 	idx := bytes.Index(data[searchFrom:], []byte(quoted))
 	if idx != -1 {
-		return FindOffsetPosition(data, searchFrom+int64(idx)+1)
+		return findOffsetPosition(data, searchFrom+int64(idx)+1)
 	}
-	return FindOffsetPosition(data, searchFrom)
+	return findOffsetPosition(data, searchFrom)
 }
 
 func skipJSONValue(dec *json.Decoder) error {
@@ -340,7 +340,7 @@ func skipJSONValue(dec *json.Decoder) error {
 }
 
 // GenerateSnippet produces a source-code style diagnostic box with line numbers and a caret pointer.
-func GenerateSnippet(data []byte, pos JSONPosition, pointerLen int) string {
+func generateSnippet(data []byte, pos jSONPosition, pointerLen int) string {
 	if len(data) == 0 {
 		return ""
 	}
@@ -390,21 +390,21 @@ func GenerateSnippet(data []byte, pos JSONPosition, pointerLen int) string {
 }
 
 // FormatDiagnostic turns any JSON-related error into a comprehensive line-and-column diagnostic string.
-func FormatDiagnostic(data []byte, err error) string {
+func formatDiagnostic(data []byte, err error) string {
 	if err == nil {
 		return ""
 	}
 
-	var diagErr *DiagnosticError
+	var diagErr *diagnosticError
 	if errors.As(err, &diagErr) {
 		return diagErr.Error()
 	}
 
 	var synErr *json.SyntaxError
 	if errors.As(err, &synErr) {
-		pos := FindOffsetPosition(data, synErr.Offset)
-		snippet := GenerateSnippet(data, pos, 1)
-		diag := &DiagnosticError{
+		pos := findOffsetPosition(data, synErr.Offset)
+		snippet := generateSnippet(data, pos, 1)
+		diag := &diagnosticError{
 			Pos:        pos,
 			Message:    synErr.Error(),
 			Snippet:    snippet,
@@ -415,10 +415,10 @@ func FormatDiagnostic(data []byte, err error) string {
 
 	var unmarshalErr *json.UnmarshalTypeError
 	if errors.As(err, &unmarshalErr) {
-		pos := FindOffsetPosition(data, unmarshalErr.Offset)
-		snippet := GenerateSnippet(data, pos, 1)
+		pos := findOffsetPosition(data, unmarshalErr.Offset)
+		snippet := generateSnippet(data, pos, 1)
 		msg := fmt.Sprintf("cannot unmarshal %s into Go value of type %s", unmarshalErr.Value, unmarshalErr.Type)
-		diag := &DiagnosticError{
+		diag := &diagnosticError{
 			Pos:        pos,
 			Path:       unmarshalErr.Field,
 			Message:    msg,
@@ -431,10 +431,10 @@ func FormatDiagnostic(data []byte, err error) string {
 	// General error: check if it carries a path
 	path := extractPathFromError(err)
 	if path != "" {
-		pos, findErr := FindJSONPathLocation(data, path)
+		pos, findErr := findJSONPathLocation(data, path)
 		if findErr == nil {
-			snippet := GenerateSnippet(data, pos, 1)
-			diag := &DiagnosticError{
+			snippet := generateSnippet(data, pos, 1)
+			diag := &diagnosticError{
 				Pos:        pos,
 				Path:       path,
 				Message:    err.Error(),
@@ -469,18 +469,18 @@ func extractPathFromError(err error) string {
 }
 
 // AnnotateJSONError inspects err and returns a DiagnosticError with source coordinates if possible.
-func AnnotateJSONError(data []byte, path string, err error) error {
+func annotateJSONError(data []byte, path string, err error) error {
 	if err == nil {
 		return nil
 	}
 
-	pos, locErr := FindJSONPathLocation(data, path)
+	pos, locErr := findJSONPathLocation(data, path)
 	if locErr != nil {
-		pos = JSONPosition{Line: 1, Column: 1, Offset: 0}
+		pos = jSONPosition{Line: 1, Column: 1, Offset: 0}
 	}
 
-	snippet := GenerateSnippet(data, pos, 1)
-	return &DiagnosticError{
+	snippet := generateSnippet(data, pos, 1)
+	return &diagnosticError{
 		Pos:        pos,
 		Path:       path,
 		Message:    err.Error(),
@@ -490,11 +490,11 @@ func AnnotateJSONError(data []byte, path string, err error) error {
 }
 
 // WrapWithDiagnostics wraps an error with detailed source diagnostics if applicable.
-func WrapWithDiagnostics(data []byte, err error) error {
+func wrapWithDiagnostics(data []byte, err error) error {
 	if err == nil {
 		return nil
 	}
-	formatted := FormatDiagnostic(data, err)
+	formatted := formatDiagnostic(data, err)
 	if formatted == err.Error() {
 		return err
 	}
@@ -503,7 +503,7 @@ func WrapWithDiagnostics(data []byte, err error) error {
 
 // ReadAndValidateJSON validates that input bytes form a well-formed JSON object or value,
 // providing an annotated diagnostic on syntax failure.
-func ReadAndValidateJSON(r io.Reader) ([]byte, error) {
+func readAndValidateJSON(r io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, fmt.Errorf("reading JSON input: %w", err)
@@ -511,7 +511,7 @@ func ReadAndValidateJSON(r io.Reader) ([]byte, error) {
 
 	var js json.RawMessage
 	if err := json.Unmarshal(data, &js); err != nil {
-		return nil, fmt.Errorf("%w:\n%s", ErrMalformedJSON, FormatDiagnostic(data, err))
+		return nil, fmt.Errorf("%w:\n%s", errMalformedJSON, formatDiagnostic(data, err))
 	}
 
 	return data, nil

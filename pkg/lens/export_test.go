@@ -7,40 +7,40 @@ import (
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
 
-// TestMarshalBinary marshals an XDR value to binary for testing.
-func TestMarshalBinary(v interface{ MarshalBinary() ([]byte, error) }) []byte {
+// MarshalBinaryForTest marshals an XDR value to binary for testing.
+func MarshalBinaryForTest(v interface{ MarshalBinary() ([]byte, error) }) []byte {
 	b, _ := v.MarshalBinary() //nolint:errcheck // test helper, error ignored
 	return b
 }
 
-// GetEnricherForTest returns the enricher registered for a type, for testing.
-func GetEnricherForTest(t reflect.Type) Enricher {
+// EnricherForTest returns the enricher registered for a type, for testing.
+func EnricherForTest(t reflect.Type) Enricher {
 	return enricherFor[t]
 }
 
-// TestFieldNote applies the field-note lookup for a field name and value.
-func TestFieldNote(fieldName string, rv reflect.Value) (string, bool) {
+// FieldNoteForTest applies the field-note lookup for a field name and value.
+func FieldNoteForTest(fieldName string, rv reflect.Value) (string, bool) {
 	return enrichField(fieldName, rv)
 }
 
-// TestLedgerKeySummary returns the ledger key summary for testing.
-func TestLedgerKeySummary(key xdr.LedgerKey) (string, bool) {
+// LedgerKeySummaryForTest returns the ledger key summary for testing.
+func LedgerKeySummaryForTest(key xdr.LedgerKey) (string, bool) {
 	return ledgerKeySummary(key)
 }
 
-// TestScvalShortKey returns the short key representation for testing.
-func TestScvalShortKey(v xdr.ScVal) string {
+// ScvalShortKeyForTest returns the short key representation for testing.
+func ScvalShortKeyForTest(v xdr.ScVal) string {
 	return scvalShortKey(v)
 }
 
-// TestConfigSettingShortName returns the short config setting name for testing.
-func TestConfigSettingShortName(id xdr.ConfigSettingId) string {
+// ConfigSettingShortNameForTest returns the short config setting name for testing.
+func ConfigSettingShortNameForTest(id xdr.ConfigSettingId) string {
 	return configSettingShortName(id)
 }
 
-// TestBuildConfigSettingEntry builds a minimal ConfigSettingEntry for testing.
+// BuildConfigSettingEntryForTest builds a minimal ConfigSettingEntry for testing.
 // This is a convenience for tests that want to construct entries.
-func TestBuildConfigSettingEntry(settingID xdr.ConfigSettingId, value interface{}) *xdr.ConfigSettingEntry {
+func BuildConfigSettingEntryForTest(settingID xdr.ConfigSettingId, value interface{}) *xdr.ConfigSettingEntry {
 	entry := &xdr.ConfigSettingEntry{
 		ConfigSettingId: settingID,
 	}
@@ -66,8 +66,8 @@ func TestBuildConfigSettingEntry(settingID xdr.ConfigSettingId, value interface{
 	return entry
 }
 
-// TestMarshalBase64 marshals an XDR value to base64 for testing.
-func TestMarshalBase64(v interface{ MarshalBinary() ([]byte, error) }) string {
+// MarshalBase64ForTest marshals an XDR value to base64 for testing.
+func MarshalBase64ForTest(v interface{ MarshalBinary() ([]byte, error) }) string {
 	b, _ := v.MarshalBinary() //nolint:errcheck // test helper, error ignored
 	return base64.StdEncoding.EncodeToString(b)
 }

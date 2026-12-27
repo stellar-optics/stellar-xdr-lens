@@ -14,6 +14,8 @@ import (
 )
 
 type inspectLine struct {
+	// SchemaVersion is the version of the inspect JSON line shape.
+	SchemaVersion int `json:"schemaVersion"`
 	// Index is the record position; the --total line carries the record count.
 	Index int `json:"index"`
 	lens.RecordStats
@@ -48,6 +50,7 @@ fee charged and Soroban instructions. "-" means not available.`,
 			}
 
 			write := func(line inspectLine) error {
+				line.SchemaVersion = 1
 				if asJSON {
 					return json.NewEncoder(stdout).Encode(line)
 				}
