@@ -21,6 +21,35 @@ var errNoInput = errors.New("no XDR input given: pass a base64 value, use --file
 // stdinMarker is the conventional argument meaning "read from stdin".
 const stdinMarker = "-"
 
+const defaultMaxInputSize int64 = 256 * 1024 * 1024
+
+func inputSizeLimit(limit []int64) int64 {
+	if len(limit) == 0 || limit[0] <= 0 {
+		return defaultMaxInputSize
+	}
+	return limit[0]
+}
+
+func readAllLimited(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("input exceeds maximum size of %d bytes", limit)
+	}
+	return b, nil
+}
+
+func readFileLimited(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readAllLimited(f, limit)
+}
+
 // resolveInput returns an XDR payload from, in order of precedence:
 //
 //  1. the --file flag, when set;
@@ -31,29 +60,37 @@ const stdinMarker = "-"
 // having a CLI rather than a web form:
 //
 //	curl ... | jq -r .envelope_xdr | lens explain
-func resolveInput(arg, file string, stdin io.Reader) (string, error) {
+func resolveInput(arg, file string, stdin io.Reader, maxInputSize ...int64) (string, error) {
+	limit := inputSizeLimit(maxInputSize)
 	if file != "" {
-		b, err := readFilePayload(file)
+		b, err := readFileLimited(file, limit)
 		if err != nil {
 			return "", err
+		}
+		if isGzip(b) {
+			b, err = gunzip(file, bytes.NewReader(b))
+			if err != nil {
+				return "", err
+			}
 		}
 		return textPayload(file, b)
 	}
 
 	if arg != "" && arg != stdinMarker {
+		if int64(len(arg)) > limit {
+			return "", fmt.Errorf("input exceeds maximum size of %d bytes", limit)
+		}
 		return strings.TrimSpace(arg), nil
 	}
 
 	if arg == stdinMarker || stdinIsPiped(stdin) {
-		// lens.ReadStdinPayload is the buffered stdin pipe: one pre-sized
-		// pass over the stream, no second copy. Its ErrEmptyInput models
-		// "the pipeline handed us nothing", which stays errNoInput.
-		payload, err := lens.ReadStdinPayload(stdin)
-		if errors.Is(err, lens.ErrEmptyInput) {
-			return "", errNoInput
-		}
+		b, err := readAllLimited(stdin, limit)
 		if err != nil {
 			return "", fmt.Errorf("reading stdin: %w", err)
+		}
+		payload := strings.TrimSpace(string(b))
+		if payload == "" {
+			return "", errNoInput
 		}
 		return payload, nil
 	}

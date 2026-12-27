@@ -78,9 +78,13 @@ func diffOperands(args, envNames []string) ([]diffOperand, error) {
 	return operands, nil
 }
 
-func (o diffOperand) read(stdin io.Reader) (string, error) {
+func (o diffOperand) read(stdin io.Reader, maxInputSize ...int64) (string, error) {
 	if o.fromEnv {
+		limit := inputSizeLimit(maxInputSize)
+		if int64(len(o.value)) > limit {
+			return "", fmt.Errorf("input exceeds maximum size of %d bytes", limit)
+		}
 		return o.value, nil
 	}
-	return readOperand(o.value, stdin)
+	return readOperand(o.value, stdin, maxInputSize...)
 }

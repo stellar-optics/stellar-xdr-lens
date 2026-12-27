@@ -397,7 +397,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 			resolve := func() (string, error) {
 				switch {
 				case fileData == nil:
-					return resolveInput(arg, g.file, stdin)
+					return resolveInput(arg, g.file, stdin, g.maxInputSize)
 				case fileIsBinary:
 					return base64.StdEncoding.EncodeToString(fileData), nil
 				default:
@@ -427,7 +427,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				}
 				switch {
 				case batchPattern != "":
-					return runBatchDecode(stdout, batchPattern, sink, render)
+					return runBatchDecode(stdout, batchPattern, sink, render, g.maxInputSize)
 				case isMulti:
 					return runMultiToDir(g, arg, stdin, typeName, isHex, emit)
 				case stream:
@@ -444,7 +444,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 			}
 
 			if batchPattern != "" {
-				return runBatchDecode(stdout, batchPattern, dirSink, render)
+				return runBatchDecode(stdout, batchPattern, dirSink, render, g.maxInputSize)
 			}
 
 			payload, err := resolve()
@@ -574,7 +574,7 @@ Use arrow keys or j/k to navigate, Enter or Space to toggle node expansion,
   lens explore --spec contract.wasm "$XDR"`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			payload, err := resolveInput(firstArg(args), g.file, stdin)
+			payload, err := resolveInput(firstArg(args), g.file, stdin, g.maxInputSize)
 			if err != nil {
 				return err
 			}
@@ -682,7 +682,7 @@ func runStreamToDir(g *globalFlags, arg string, stdin io.Reader, emit func(index
 // file gets a header; failures are listed both in place and in an aggregated
 // summary returned as an error. When dirSink is non-nil, each decoded element
 // is written to its own file inside the target directory.
-func runBatchDecode(stdout io.Writer, pattern string, dirSink *DirectoryOutputSink, render func(io.Writer, string) (string, error)) error {
+func runBatchDecode(stdout io.Writer, pattern string, dirSink *DirectoryOutputSink, render func(io.Writer, string) (string, error), maxInputSize ...int64) error {
 	files, err := resolveBatchFiles(pattern)
 	if err != nil {
 		return err
@@ -702,7 +702,7 @@ func runBatchDecode(stdout io.Writer, pattern string, dirSink *DirectoryOutputSi
 			}
 		}
 
-		data, readErr := os.ReadFile(path)
+		data, readErr := readFileLimited(path, inputSizeLimit(maxInputSize))
 		payload := strings.TrimSpace(string(data))
 		if readErr == nil && payload == "" {
 			readErr = fmt.Errorf("file is empty")
@@ -1003,7 +1003,7 @@ func decodeValueContext(ctx context.Context, payload, typeName string) (*lens.Va
 
 // runMultiStream decodes and formats multiple concatenated records.
 func runMultiStream(r io.Reader, stdout io.Writer, g *globalFlags, typeName, formatName, fieldsExpr, columnsExpr string, isHex, asJSON, asYAML, compactOut, annotate bool, maxDepth int, showTypes bool, hyperlinks string) error {
-	data, err := io.ReadAll(r)
+	data, err := readAllLimited(r, inputSizeLimit([]int64{g.maxInputSize}))
 	if err != nil {
 		return fmt.Errorf("reading multi-stream: %w", err)
 	}

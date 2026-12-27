@@ -34,7 +34,7 @@ ledger or network lookups are performed.`,
 			if operand == "" {
 				operand = args[0]
 			}
-			payload, err := readOperand(operand, stdin)
+			payload, err := readOperand(operand, stdin, g.maxInputSize)
 			if err != nil {
 				return fmt.Errorf("reading transaction metadata: %w", err)
 			}

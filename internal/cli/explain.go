@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -125,7 +124,7 @@ when a previous ConfigUpgradeSet is supplied with --previous or
 				decodeCtx = lens.WithEnrichOptions(decodeCtx, enrichOpts)
 			}
 			if simulationFile != "" {
-				return runSimulationExplain(stdout, simulationFile, asJSON, asMarkdown)
+				return runSimulationExplain(stdout, simulationFile, asJSON, asMarkdown, g.maxInputSize)
 			}
 			arg, err := payloadArg(cmd, args, g.file, envName)
 			if err != nil {
@@ -161,13 +160,13 @@ when a previous ConfigUpgradeSet is supplied with --previous or
 				return fmt.Errorf("%w: --previous and --previous-file apply only to ConfigUpgradeSet", lens.ErrInvalidArgument)
 			}
 
-			summary, resultVal, err := buildSummary(decodeCtx, primary, resultArg, resultFile)
+			summary, resultVal, err := buildSummary(decodeCtx, primary, resultArg, resultFile, g.maxInputSize)
 			if err != nil {
 				return err
 			}
 
 			// Handle optional metadata correlation for Soroban trapped host calls
-			metaPayload, err := readOptional(metaArg, metaFile)
+			metaPayload, err := readOptional(metaArg, metaFile, g.maxInputSize)
 			if err != nil {
 				return err
 			}
@@ -479,8 +478,8 @@ func resolveEnvelopePayload(arg, envelope, envelopeFile string, g *globalFlags, 
 
 // runSimulationExplain loads a simulateTransaction RPC response JSON and
 // renders its outcome, refundable fee, resource usage and restore preamble.
-func runSimulationExplain(stdout io.Writer, path string, asJSON, asMarkdown bool) error {
-	b, err := os.ReadFile(path)
+func runSimulationExplain(stdout io.Writer, path string, asJSON, asMarkdown bool, maxInputSize ...int64) error {
+	b, err := readFileLimited(path, inputSizeLimit(maxInputSize))
 	if err != nil {
 		return fmt.Errorf("reading simulation response: %w", err)
 	}
@@ -567,8 +566,8 @@ func runConfigUpgradeExplain(stdout io.Writer, primary *lens.Value, previousArg,
 
 // buildSummary decides whether to explain one value or a pair, based on what
 // the user supplied and what the primary payload turned out to be.
-func buildSummary(ctx context.Context, primary *lens.Value, resultArg, resultFile string) (*lens.Summary, *lens.Value, error) {
-	resultPayload, err := readOptional(resultArg, resultFile)
+func buildSummary(ctx context.Context, primary *lens.Value, resultArg, resultFile string, maxInputSize ...int64) (*lens.Summary, *lens.Value, error) {
+	resultPayload, err := readOptional(resultArg, resultFile, maxInputSize...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -592,9 +591,9 @@ func buildSummary(ctx context.Context, primary *lens.Value, resultArg, resultFil
 }
 
 // readOptional resolves an optional payload from an inline value or a file.
-func readOptional(inline, file string) (string, error) {
+func readOptional(inline, file string, maxInputSize ...int64) (string, error) {
 	if file != "" {
-		b, err := os.ReadFile(file)
+		b, err := readFileLimited(file, inputSizeLimit(maxInputSize))
 		if err != nil {
 			return "", fmt.Errorf("reading %s: %w", file, err)
 		}

@@ -37,11 +37,11 @@ the two supplied blobs.`,
   lens result-diff --exit-code envelope.xdr result.xdr   # non-zero on mismatch`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			envelopePayload, err := readOperand(args[0], stdin)
+			envelopePayload, err := readOperand(args[0], stdin, g.maxInputSize)
 			if err != nil {
 				return fmt.Errorf("reading envelope: %w", err)
 			}
-			resultPayload, err := readOperand(args[1], stdin)
+			resultPayload, err := readOperand(args[1], stdin, g.maxInputSize)
 			if err != nil {
 				return fmt.Errorf("reading result: %w", err)
 			}

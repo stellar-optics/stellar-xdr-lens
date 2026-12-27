@@ -61,7 +61,7 @@ The input can be passed as a positional argument, read from a file with
 			if len(args) > 0 {
 				arg = args[0]
 			}
-			raw, err := resolveInput(arg, g.file, stdin)
+			raw, err := resolveInput(arg, g.file, stdin, g.maxInputSize)
 			if err != nil {
 				return err
 			}
