@@ -114,6 +114,10 @@ type OpSummary struct {
 	Auth *AuthFailure `json:"auth,omitempty"`
 	// Events lists per-operation CAP-67 asset events when metadata was supplied.
 	Events []AssetEvent `json:"events,omitempty"`
+	// Effects lists the ledger entries this operation created, updated,
+	// removed or restored. It is populated only when transaction metadata was
+	// supplied (see AttachOperationEffects).
+	Effects []LedgerEntryEffect `json:"effects,omitempty"`
 }
 
 // Outcome is the resolved result of a transaction.
