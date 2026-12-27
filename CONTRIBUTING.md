@@ -21,29 +21,80 @@ every run.
 
 ## Running the checks CI runs
 
-Before opening a pull request, run what CI will run:
+The fastest way to reproduce local CI is:
 
 ```sh
-gofmt -l .                  # must print nothing
-go vet ./...
-go test -race ./...
-golangci-lint run ./...     # see below to install
+make ci
 ```
 
-Install the linter if you do not have it:
+`make ci` runs the module tidy check, the `gofmt` check, `go vet`, the
+linter, and the test suite (with `-race` on Linux and macOS, without it on
+Windows). It only runs on the current operating system; the full matrix of
+Linux, macOS and Windows is validated by GitHub Actions.
+
+You can also run each target separately:
 
 ```sh
-go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+make tidy        # go mod tidy; leaves go.mod/go.sum tidy
+make tidy-check  # go mod tidy then git diff --exit-code -- go.mod go.sum
+make fmt-check   # gofmt -l . must print nothing
+make vet         # go vet ./...
+make test        # go test -v -race ./...
+make test-ci     # go test -race ./... (no -race on Windows)
+make cover       # race coverage profile in coverage.out
+make fuzz        # short fuzz smoke runs used by CI
 ```
 
-For coverage:
+### Local lint setup
+
+The linter is pinned to the version CI uses (`GOLANGCI_LINT_VERSION` in the
+Makefile and `.github/workflows/ci.yml`). You do not need a global
+`golangci-lint` binary:
 
 ```sh
-go test -race -covermode=atomic -coverprofile=coverage.out \
-  -coverpkg=./pkg/...,./internal/... ./...
-go tool cover -html=coverage.out
+make lint
+# equivalent to:
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2 run ./...
 ```
 
+`go run` downloads the pinned linter on first use and caches it. That version
+is the newest release that supports the project's Go 1.25 floor.
+
+### Go version
+
+Use **Go 1.25 or later**. This is the minimum required by
+`github.com/stellar/go-stellar-sdk`, and it is the version CI configures.
+
+### Cross-platform expectations
+
+CI runs the tests on Linux, macOS and Windows, with the race detector on Linux
+and macOS only. It also runs PowerShell-based CLI smoke tests on Windows. Avoid
+Bash-only assumptions in scripts and use `filepath` (not hard-coded `/`) for
+paths. Keep stdin, CRLF input files, batch globs and `--output` working on
+Windows.
+
+The E2E suite builds the `lens` binary once in `TestMain` and reuses it for all
+tests. Set `LENS_E2E_BINARY` to an existing executable to skip that build (for
+example when smoke-testing a downloaded release binary):
+
+```sh
+LENS_E2E_BINARY=/path/to/lens go test ./cmd/lens
+```
+
+### Platform-specific troubleshooting
+
+- **Windows: `make` not found.** Run the underlying `go` commands directly
+  (`go vet ./...`, `go test ./...`) or run Make from Git Bash. The race
+detector is not used for the Windows test job.
+- **Windows: glob pattern matches no files.** Use forward or back slashes in
+  `--batch`; the CLI normalises forward slashes before `filepath.Glob`.
+- **Windows: stdin looks empty.** PowerShell text pipes add newlines; pass
+  `-Raw` (`Get-Content -Raw file | lens decode -`) to pipe the exact payload.
+- **macOS/Linux: `-race` build fails.** The race detector needs CGO and a C
+  compiler; the CI runners provide one. Without it, run `go test ./...`.
+- **Lint version mismatch.** Run `make lint` instead of a globally installed
+  `golangci-lint`; the target uses the pinned version. If `go run` switches Go
+  toolchains, check that you are on Go 1.25 or later.
 ## Good first contributions
 
 These are designed to be one-file changes. See

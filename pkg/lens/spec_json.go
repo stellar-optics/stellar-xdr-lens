@@ -211,7 +211,8 @@ func specEntryFromJSON(raw json.RawMessage) (xdr.ScSpecEntry, error) {
 		if err := json.Unmarshal(body, &ev); err != nil {
 			return xdr.ScSpecEntry{}, err
 		}
-		out := xdr.ScSpecEventV0{Doc: ev.Doc, Lib: ev.Lib, Name: xdr.ScSymbol(ev.Name)}
+		out := xdr.ScSpecEventV0{Doc: ev.Doc, Lib: ev.Lib}
+		setXDRString(&out.Name, ev.Name)
 		for _, topic := range ev.PrefixTopics {
 			out.PrefixTopics = append(out.PrefixTopics, xdr.ScSymbol(topic))
 		}
@@ -397,4 +398,11 @@ func specTypeFromJSON(raw json.RawMessage) (xdr.ScSpecTypeDef, error) {
 		return xdr.ScSpecTypeDef{Type: xdr.ScSpecTypeScSpecTypeUdt, Udt: &xdr.ScSpecTypeUdt{Name: c.Name}}, nil
 	}
 	return xdr.ScSpecTypeDef{}, fmt.Errorf("unknown type %q", kind)
+}
+
+// setXDRString assigns s to a string-kinded XDR field. The Stellar SDK changed
+// the type of ScSpecEventV0.Name from ScSymbol to string, and inferring the type
+// from the field compiles against either version.
+func setXDRString[T ~string](dst *T, s string) {
+	*dst = T(s)
 }

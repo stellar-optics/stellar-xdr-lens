@@ -85,6 +85,30 @@ func TestResolveBatchFilesGlobIsSorted(t *testing.T) {
 	}
 }
 
+func TestResolveBatchFilesAcceptsForwardSlashGlob(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	for _, name := range []string{"a.env.txt", "b.env.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pattern := filepath.ToSlash(dir) + "/*.env.txt"
+	got, err := resolveBatchFiles(pattern)
+	if err != nil {
+		t.Fatalf("resolveBatchFiles(%q) error = %v", pattern, err)
+	}
+	want := []string{
+		filepath.Join(dir, "a.env.txt"),
+		filepath.Join(dir, "b.env.txt"),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("files = %v, want %v", got, want)
+	}
+}
+
 func TestResolveBatchFilesErrors(t *testing.T) {
 	t.Parallel()
 

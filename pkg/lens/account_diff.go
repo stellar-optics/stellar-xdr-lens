@@ -6,7 +6,7 @@ import (
 
 // AccountFlagsDiff records which authorization flags were granted and revoked
 // between two AccountEntry states.
-type AccountFlagsDiff struct {
+type accountFlagsDiff struct {
 	// Granted holds flag names that were set in the after state but not before.
 	Granted []string `json:"granted,omitempty"`
 	// Revoked holds flag names that were set in the before state but not after.
@@ -16,7 +16,7 @@ type AccountFlagsDiff struct {
 }
 
 // Equal reports whether no authorization flags changed.
-func (d *AccountFlagsDiff) Equal() bool {
+func (d *accountFlagsDiff) Equal() bool {
 	return d == nil || (len(d.Granted) == 0 && len(d.Revoked) == 0)
 }
 
@@ -34,8 +34,8 @@ var flagDefs = []struct {
 // DiffAccountFlags returns the authorization flag changes between before and after.
 // It also appends security warnings when dangerous flags like AUTH_IMMUTABLE or
 // AUTH_CLAWBACK_ENABLED are granted.
-func DiffAccountFlags(before, after xdr.AccountFlags) *AccountFlagsDiff {
-	diff := &AccountFlagsDiff{}
+func DiffAccountFlags(before, after xdr.AccountFlags) *accountFlagsDiff {
+	diff := &accountFlagsDiff{}
 
 	for _, f := range flagDefs {
 		hadBefore := (before & f.bit) != 0

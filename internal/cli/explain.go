@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,6 +33,10 @@ func newExplainCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Com
 		formatName     string
 		network        string
 		simulationFile string
+		typeName       string
+		envName        string
+		resultEnv      string
+		ledgerCloseMs  int
 	)
 
 	cmd := &cobra.Command{
@@ -64,6 +69,9 @@ lumen buying liabilities behind dest_full.`,
   # Both: which operation failed, and why
   lens explain "$ENVELOPE" --result "$RESULT"
 
+  # Both, from environment variables
+  lens explain --env TX_ENVELOPE --result-env TX_RESULT
+
   # GitHub-flavored Markdown tables for a report or pull request
   lens explain "$ENVELOPE" --result "$RESULT" --markdown
 
@@ -84,20 +92,46 @@ lumen buying liabilities behind dest_full.`,
   lens explain "$ENVELOPE" --meta "$META" --resources`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if ledgerCloseMs < 0 {
+				return fmt.Errorf("%w: --ledger-close-ms must be non-negative, got %d", lens.ErrInvalidArgument, ledgerCloseMs)
+			}
+			decodeCtx := context.Background()
+			var enrichOpts lens.EnrichOptions
+			if ledgerCloseMs > 0 {
+				enrichOpts.LedgerCloseInterval = time.Duration(ledgerCloseMs) * time.Millisecond
+				decodeCtx = lens.WithEnrichOptions(decodeCtx, enrichOpts)
+			}
 			if simulationFile != "" {
 				return runSimulationExplain(stdout, simulationFile, asJSON, asMarkdown)
 			}
-			payload, err := resolveInput(firstArg(args), g.file, stdin)
+			arg, err := payloadArg(cmd, args, g.file, envName)
+			if err != nil {
+				return err
+			}
+			if cmd.Flags().Changed("result-env") {
+				if resultArg != "" || resultFile != "" {
+					return fmt.Errorf("%w: --result-env cannot be combined with --result or --result-file", lens.ErrInvalidArgument)
+				}
+				if resultArg, err = envPayload("result-env", resultEnv); err != nil {
+					return err
+				}
+			}
+			payload, err := resolveInput(arg, g.file, stdin)
 			if err != nil {
 				return err
 			}
 
-			primary, err := lens.Decode(payload)
+			var primary *lens.Value
+			if typeName != "" {
+				primary, err = lens.DecodeAs(payload, typeName)
+			} else {
+				primary, err = lens.DecodeContext(decodeCtx, payload)
+			}
 			if err != nil {
 				return err
 			}
 
-			summary, resultVal, err := buildSummary(primary, resultArg, resultFile)
+			summary, resultVal, err := buildSummary(decodeCtx, primary, resultArg, resultFile)
 			if err != nil {
 				return err
 			}
@@ -109,7 +143,7 @@ lumen buying liabilities behind dest_full.`,
 			}
 			var metaVal *lens.Value
 			if metaPayload != "" {
-				metaVal, err = lens.Decode(metaPayload)
+				metaVal, err = lens.DecodeContext(decodeCtx, metaPayload)
 				if err != nil {
 					return fmt.Errorf("decoding --meta: %w", err)
 				}
@@ -117,6 +151,7 @@ lumen buying liabilities behind dest_full.`,
 
 			if metaVal != nil {
 				lens.AttachDiagnosticEvents(summary, lens.DiagnosticEventsFromValue(metaVal))
+				lens.AttachAssetEvents(summary, lens.AssetEventsFromValue(metaVal))
 			}
 
 			var breakdown *lens.ResourceBreakdown
@@ -150,14 +185,24 @@ lumen buying liabilities behind dest_full.`,
 					envVal = primary
 				}
 				if envVal != nil {
-					if expiry, err := lens.CheckPreconditionExpiry(envVal, refTime); err == nil && expiry != nil {
+					if expiry, err := lens.CheckPreconditionExpiryWithOptions(envVal, refTime, enrichOpts); err == nil && expiry != nil {
 						summary.Expiry = expiry
 					}
 				}
 			}
 
-			if formatName != "" && formatName != "sarif" {
-				return fmt.Errorf("%w: unsupported --format %q; explain supports \"sarif\"", lens.ErrInvalidArgument, formatName)
+			if metaVal != nil {
+				var resVal *lens.Value
+				if primary.Type == "TransactionResult" {
+					resVal = primary
+				} else {
+					resVal = resultVal
+				}
+				if resVal != nil {
+					if trap, err := lens.CorrelateTrapFromValues(resVal, metaVal); err == nil && trap.Trapped {
+						summary.DiagnosticTrace = trap.DiagnosticTrace
+					}
+				}
 			}
 
 			if formatName == "sarif" {
@@ -170,10 +215,65 @@ lumen buying liabilities behind dest_full.`,
 				return nil
 			}
 
-			if asMarkdown {
-				if err := format.NewMarkdownFormatter().FormatSummary(stdout, summary); err != nil {
-					return err
+			if summary.Explanation != "" {
+				switch {
+				case asJSON:
+					enc := json.NewEncoder(stdout)
+					enc.SetIndent("", "  ")
+					if err := enc.Encode(summary); err != nil {
+						return fmt.Errorf("encoding explanation: %w", err)
+					}
+				case asMarkdown:
+					if _, err := fmt.Fprintf(stdout, "## %s\n\n```\n%s```\n", summary.Headline, summary.Explanation); err != nil {
+						return fmt.Errorf("writing explanation: %w", err)
+					}
+				default:
+					if _, err := fmt.Fprint(stdout, summary.Explanation); err != nil {
+						return fmt.Errorf("writing explanation: %w", err)
+					}
 				}
+				if breakdown != nil {
+					if _, err := fmt.Fprintf(stdout, "\n%s", breakdown.String()); err != nil {
+						return fmt.Errorf("writing resource breakdown: %w", err)
+					}
+				}
+				return nil
+			}
+
+			if asMarkdown {
+				if formatName == "" {
+					formatName = "markdown"
+				}
+			} else if asJSON && formatName == "" {
+				formatName = "json"
+			}
+			if formatName == "" {
+				formatName = "text"
+			}
+			entry, ok := format.DefaultRegistry.Lookup(formatName)
+			if !ok || !entry.Capabilities.Supports(format.CapSummary) || entry.NewSummary == nil {
+				return fmt.Errorf("%w: unsupported --format %q; explain supports %s",
+					lens.ErrInvalidArgument, formatName, format.DefaultRegistry.QuotedNames(format.CapSummary))
+			}
+			if breakdown != nil {
+				summary.Resources = breakdown
+			}
+			palette, err := paletteForOutput(stdout, g.color)
+			if err != nil {
+				return err
+			}
+			f := entry.NewSummary(format.SummaryOptions{
+				Palette:    palette,
+				Verbose:    verbose,
+				Hyperlinks: explorerBaseURL(network),
+				Indent:     "  ",
+			})
+			if err := f.FormatSummary(stdout, summary); err != nil {
+				return err
+			}
+			formatName = entry.Name
+
+			if formatName == "markdown" {
 				if breakdown != nil {
 					if _, err := fmt.Fprintf(stdout, "\n## Soroban Resources\n\n```\n%s```\n", breakdown.String()); err != nil {
 						return fmt.Errorf("writing resource breakdown: %w", err)
@@ -190,36 +290,9 @@ lumen buying liabilities behind dest_full.`,
 						fmt.Fprintf(stdout, "- %s\n", d)
 					}
 				}
-				return nil
 			}
 
-			if asJSON {
-				doc := any(summary)
-				if breakdown != nil {
-					doc = struct {
-						*lens.Summary
-						Resources *lens.ResourceBreakdown `json:"resources,omitempty"`
-					}{Summary: summary, Resources: breakdown}
-				}
-				enc := json.NewEncoder(stdout)
-				enc.SetIndent("", "  ")
-				if err := enc.Encode(doc); err != nil {
-					return fmt.Errorf("encoding summary: %w", err)
-				}
-			} else {
-				palette, err := paletteForOutput(stdout, g.color)
-				if err != nil {
-					return err
-				}
-				f := format.NewSummaryFormatter(
-					format.WithSummaryPalette(palette),
-					format.WithVerbose(verbose),
-					format.WithSummaryHyperlinks(explorerBaseURL(network)),
-				)
-				if err := f.Format(stdout, summary); err != nil {
-					return err
-				}
-
+			if formatName == "text" {
 				if breakdown != nil {
 					if _, err := fmt.Fprintf(stdout, "\n%s", breakdown.String()); err != nil {
 						return fmt.Errorf("writing resource breakdown: %w", err)
@@ -289,19 +362,23 @@ lumen buying liabilities behind dest_full.`,
 		},
 	}
 
+	cmd.Flags().StringVar(&envName, "env", "",
+		"read the XDR payload from this environment variable")
 	cmd.Flags().StringVar(&resultArg, "result", "",
 		"the base64 TransactionResult that accompanies the envelope")
 	cmd.Flags().StringVar(&resultFile, "result-file", "",
 		"read the TransactionResult from a file")
+	cmd.Flags().StringVar(&resultEnv, "result-env", "",
+		"read the TransactionResult from this environment variable")
 	cmd.Flags().StringVar(&metaArg, "meta", "",
 		"the base64 TransactionMeta to correlate diagnostic events")
 	cmd.Flags().StringVar(&metaFile, "meta-file", "",
 		"read the TransactionMeta from a file")
 	cmd.Flags().BoolVar(&isolate, "isolate", false,
 		"isolate and pinpoint the exact failing operation index")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the summary as JSON")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "deprecated alias for --format json")
 	cmd.Flags().BoolVar(&asMarkdown, "markdown", false,
-		"emit GitHub-flavored Markdown tables for transaction details and operations")
+		"deprecated alias for --format markdown")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false,
 		"include the underlying XDR result-code constants")
 	cmd.Flags().BoolVar(&failOnErr, "fail-on-error", false,
@@ -315,9 +392,13 @@ lumen buying liabilities behind dest_full.`,
 	cmd.Flags().StringVar(&simulationFile, "simulation", "",
 		"explain a simulateTransaction RPC response JSON from this file")
 	cmd.Flags().StringVar(&formatName, "format", "",
-		`output format: "sarif" emits SARIF 2.1.0 for GitHub Code Scanning and GitLab Security`)
+		fmt.Sprintf("output format: %s", format.DefaultRegistry.QuotedNames(format.CapSummary)))
 	cmd.Flags().StringVar(&network, "network", "public",
 		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
+	cmd.Flags().IntVar(&ledgerCloseMs, "ledger-close-ms", 0,
+		"target ledger close interval in milliseconds for TTL and archival duration estimates (0 uses SCP timing if present, else 5000)")
+	cmd.Flags().StringVarP(&typeName, "type", "t", "",
+		"decode the input as this XDR type before explaining (e.g. LedgerHeader, SorobanTransactionData, ScpStatement)")
 
 	return cmd
 }
@@ -361,7 +442,7 @@ func runSimulationExplain(stdout io.Writer, path string, asJSON, asMarkdown bool
 
 // buildSummary decides whether to explain one value or a pair, based on what
 // the user supplied and what the primary payload turned out to be.
-func buildSummary(primary *lens.Value, resultArg, resultFile string) (*lens.Summary, *lens.Value, error) {
+func buildSummary(ctx context.Context, primary *lens.Value, resultArg, resultFile string) (*lens.Summary, *lens.Value, error) {
 	resultPayload, err := readOptional(resultArg, resultFile)
 	if err != nil {
 		return nil, nil, err
@@ -374,7 +455,7 @@ func buildSummary(primary *lens.Value, resultArg, resultFile string) (*lens.Summ
 		return summary, nil, nil
 	}
 
-	result, err := lens.Decode(resultPayload)
+	result, err := lens.DecodeContext(ctx, resultPayload)
 	if err != nil {
 		return nil, nil, fmt.Errorf("decoding --result: %w", err)
 	}

@@ -65,14 +65,14 @@ func enrichStorageKey(rv reflect.Value) (display string, raw any, ok bool) {
 // SAC storage key kinds, the first element of the Vec that keys an entry in a
 // Stellar Asset Contract's storage.
 const (
-	SACKeyAllowance = "Allowance"
-	SACKeyBalance   = "Balance"
-	SACKeyState     = "State"
-	SACKeyAdmin     = "Admin"
+	sACKeyAllowance = "Allowance"
+	sACKeyBalance   = "Balance"
+	sACKeyState     = "State"
+	sACKeyAdmin     = "Admin"
 )
 
 // SACStorageKey is a recognised Stellar Asset Contract storage key.
-type SACStorageKey struct {
+type sACStorageKey struct {
 	// Kind is one of the SACKey constants.
 	Kind string `json:"kind"`
 	// Holder is the balance or state holder (Balance and State keys).
@@ -84,11 +84,11 @@ type SACStorageKey struct {
 
 // Description renders the key in plain English, such as
 // "SAC Balance: G..." or "SAC Allowance: G... -> C...".
-func (k SACStorageKey) Description() string {
+func (k sACStorageKey) Description() string {
 	switch k.Kind {
-	case SACKeyAllowance:
+	case sACKeyAllowance:
 		return "SAC Allowance: " + k.From + " -> " + k.Spender
-	case SACKeyBalance, SACKeyState:
+	case sACKeyBalance, sACKeyState:
 		return "SAC " + k.Kind + ": " + k.Holder
 	default:
 		return "SAC " + k.Kind
@@ -105,41 +105,41 @@ func (k SACStorageKey) Description() string {
 //
 // The encoding is shared by any contract that uses the same DataKey enum, so a
 // custom token contract's keys are labelled "SAC" too.
-func ParseSACStorageKey(key xdr.ScVal) (SACStorageKey, bool) {
+func ParseSACStorageKey(key xdr.ScVal) (sACStorageKey, bool) {
 	if key.Type != xdr.ScValTypeScvVec || key.Vec == nil || *key.Vec == nil {
-		return SACStorageKey{}, false
+		return sACStorageKey{}, false
 	}
 	elems := **key.Vec
 	if len(elems) == 0 || elems[0].Type != xdr.ScValTypeScvSymbol || elems[0].Sym == nil {
-		return SACStorageKey{}, false
+		return sACStorageKey{}, false
 	}
 	kind := string(*elems[0].Sym)
 	switch kind {
-	case SACKeyAdmin:
+	case sACKeyAdmin:
 		if len(elems) == 1 {
-			return SACStorageKey{Kind: kind}, true
+			return sACStorageKey{Kind: kind}, true
 		}
-	case SACKeyBalance, SACKeyState:
+	case sACKeyBalance, sACKeyState:
 		if len(elems) == 2 {
 			if holder, ok := scValAddress(elems[1]); ok {
-				return SACStorageKey{Kind: kind, Holder: holder}, true
+				return sACStorageKey{Kind: kind, Holder: holder}, true
 			}
 		}
-	case SACKeyAllowance:
+	case sACKeyAllowance:
 		switch len(elems) {
 		case 3:
 			from, okFrom := scValAddress(elems[1])
 			spender, okSpender := scValAddress(elems[2])
 			if okFrom && okSpender {
-				return SACStorageKey{Kind: kind, From: from, Spender: spender}, true
+				return sACStorageKey{Kind: kind, From: from, Spender: spender}, true
 			}
 		case 2:
 			if from, spender, ok := allowanceMapAddresses(elems[1]); ok {
-				return SACStorageKey{Kind: kind, From: from, Spender: spender}, true
+				return sACStorageKey{Kind: kind, From: from, Spender: spender}, true
 			}
 		}
 	}
-	return SACStorageKey{}, false
+	return sACStorageKey{}, false
 }
 
 func scValAddress(v xdr.ScVal) (string, bool) {

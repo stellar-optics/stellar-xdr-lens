@@ -1,0 +1,71 @@
+version: 2
+
+project_name: lens
+
+builds:
+  - id: lens
+    main: ./cmd/lens
+    binary: lens
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags:
+      - -s -w
+      - -X github.com/stellar-optics/stellar-xdr-lens/internal/cli.Version={{ .Version }}
+      - -X github.com/stellar-optics/stellar-xdr-lens/internal/cli.Commit={{ .Commit }}
+      - -X github.com/stellar-optics/stellar-xdr-lens/internal/cli.Date={{ .CommitDate }}
+
+archives:
+  - id: lens
+    ids:
+      - lens
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "arm64" }}arm64
+      {{- else }}{{ .Arch }}{{ end }}
+    files:
+      - README.md
+      - LICENSE
+      - SECURITY.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+sboms:
+  - id: lens
+    artifacts: archive
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+release:
+  draft: true
+  prerelease: auto
+  name_template: "{{ .Tag }}"

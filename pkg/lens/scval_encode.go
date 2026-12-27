@@ -16,7 +16,7 @@ import (
 )
 
 // ErrInvalidScVal indicates a failure constructing an ScVal from JSON.
-var ErrInvalidScVal = errors.New("invalid scval specification")
+var errInvalidScVal = errors.New("invalid scval specification")
 
 var (
 	symbolRegex = regexp.MustCompile(`^[a-zA-Z0-9_]{1,32}$`)
@@ -26,20 +26,20 @@ var (
 // ParseScValJSON deserialises JSON bytes and constructs the corresponding xdr.ScVal.
 func ParseScValJSON(jsonData []byte) (xdr.ScVal, error) {
 	if len(jsonData) == 0 {
-		return xdr.ScVal{}, fmt.Errorf("%w: empty input", ErrInvalidScVal)
+		return xdr.ScVal{}, fmt.Errorf("%w: empty input", errInvalidScVal)
 	}
 	var raw any
 	dec := json.NewDecoder(strings.NewReader(string(jsonData)))
 	dec.UseNumber()
 	if err := dec.Decode(&raw); err != nil {
-		return xdr.ScVal{}, fmt.Errorf("%w: invalid JSON syntax: %w", ErrInvalidScVal, err)
+		return xdr.ScVal{}, fmt.Errorf("%w: invalid JSON syntax: %w", errInvalidScVal, err)
 	}
-	return ParseScVal(raw)
+	return parseScVal(raw)
 }
 
 // MustParseScVal parses input and panics on failure.
-func MustParseScVal(input any) xdr.ScVal {
-	val, err := ParseScVal(input)
+func mustParseScVal(input any) xdr.ScVal {
+	val, err := parseScVal(input)
 	if err != nil {
 		panic(err)
 	}
@@ -47,8 +47,8 @@ func MustParseScVal(input any) xdr.ScVal {
 }
 
 // EncodeScValBase64 converts an intuitive JSON literal or tagged object into base64 XDR.
-func EncodeScValBase64(input any) (string, error) {
-	scVal, err := ParseScVal(input)
+func encodeScValBase64(input any) (string, error) {
+	scVal, err := parseScVal(input)
 	if err != nil {
 		return "", err
 	}
@@ -62,11 +62,11 @@ func EncodeScValBase64(input any) (string, error) {
 // BuildScVal converts intuitive Go literals, maps, or tagged specs into an xdr.ScVal.
 // It is the constructor used by the transaction builders and is equivalent to ParseScVal.
 func BuildScVal(input any) (xdr.ScVal, error) {
-	return ParseScVal(input)
+	return parseScVal(input)
 }
 
 // ParseScVal converts intuitive Go literals, maps, or tagged specs into an xdr.ScVal.
-func ParseScVal(input any) (xdr.ScVal, error) {
+func parseScVal(input any) (xdr.ScVal, error) {
 	var zero xdr.ScVal
 
 	if input == nil {
@@ -78,7 +78,7 @@ func ParseScVal(input any) (xdr.ScVal, error) {
 		return v, nil
 	case *xdr.ScVal:
 		if v == nil {
-			return zero, fmt.Errorf("%w: nil *xdr.ScVal", ErrInvalidScVal)
+			return zero, fmt.Errorf("%w: nil *xdr.ScVal", errInvalidScVal)
 		}
 		return *v, nil
 	case bool:
@@ -115,7 +115,7 @@ func ParseScVal(input any) (xdr.ScVal, error) {
 	case map[string]any:
 		return parseMapOrTaggedScVal(v)
 	default:
-		return zero, fmt.Errorf("%w: unsupported input type %T", ErrInvalidScVal, input)
+		return zero, fmt.Errorf("%w: unsupported input type %T", errInvalidScVal, input)
 	}
 }
 
@@ -123,7 +123,7 @@ func ParseScVal(input any) (xdr.ScVal, error) {
 // point type, so fractional values must be supplied as tagged integer literals.
 func parseFloatScVal(f float64) (xdr.ScVal, error) {
 	if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || f < math.MinInt64 || f > math.MaxInt64 {
-		return xdr.ScVal{}, fmt.Errorf("%w: number %v is not a whole i64; use a tagged i128/u128 literal for fractions", ErrInvalidScVal, f)
+		return xdr.ScVal{}, fmt.Errorf("%w: number %v is not a whole i64; use a tagged i128/u128 literal for fractions", errInvalidScVal, f)
 	}
 	x := xdr.Int64(f)
 	return xdr.ScVal{Type: xdr.ScValTypeScvI64, I64: &x}, nil
@@ -161,7 +161,7 @@ func ParseScAddress(input any) (xdr.ScAddress, error) {
 		return v, nil
 	case *xdr.ScAddress:
 		if v == nil {
-			return zero, fmt.Errorf("%w: nil *xdr.ScAddress", ErrInvalidScVal)
+			return zero, fmt.Errorf("%w: nil *xdr.ScAddress", errInvalidScVal)
 		}
 		return *v, nil
 	case string:
@@ -171,13 +171,13 @@ func ParseScAddress(input any) (xdr.ScAddress, error) {
 		if rawType, ok := v["type"]; ok {
 			s, ok := rawType.(string)
 			if !ok {
-				return zero, fmt.Errorf("%w: address 'type' must be string, got %T", ErrInvalidScVal, rawType)
+				return zero, fmt.Errorf("%w: address 'type' must be string, got %T", errInvalidScVal, rawType)
 			}
 			typ = strings.ToLower(strings.TrimSpace(s))
 		}
 		payload := firstPresent(v, "address", "account_id", "contract_id", "account", "contract")
 		if payload == nil {
-			return zero, fmt.Errorf("%w: address object requires 'address', 'account_id' or 'contract_id'", ErrInvalidScVal)
+			return zero, fmt.Errorf("%w: address object requires 'address', 'account_id' or 'contract_id'", errInvalidScVal)
 		}
 		addr, err := ParseScAddress(payload)
 		if err != nil {
@@ -186,20 +186,20 @@ func ParseScAddress(input any) (xdr.ScAddress, error) {
 		switch typ {
 		case "account", "account_id":
 			if addr.Type != xdr.ScAddressTypeScAddressTypeAccount {
-				return zero, fmt.Errorf("%w: address type %q requires a G... account ID", ErrInvalidScVal, typ)
+				return zero, fmt.Errorf("%w: address type %q requires a G... account ID", errInvalidScVal, typ)
 			}
 		case "contract", "contract_id":
 			if addr.Type != xdr.ScAddressTypeScAddressTypeContract {
-				return zero, fmt.Errorf("%w: address type %q requires a C... contract ID", ErrInvalidScVal, typ)
+				return zero, fmt.Errorf("%w: address type %q requires a C... contract ID", errInvalidScVal, typ)
 			}
 		case "", "address":
 			// Any supported address kind is fine.
 		default:
-			return zero, fmt.Errorf("%w: unsupported address type %q", ErrInvalidScVal, typ)
+			return zero, fmt.Errorf("%w: unsupported address type %q", errInvalidScVal, typ)
 		}
 		return addr, nil
 	default:
-		return zero, fmt.Errorf("%w: unsupported address representation %T", ErrInvalidScVal, input)
+		return zero, fmt.Errorf("%w: unsupported address representation %T", errInvalidScVal, input)
 	}
 }
 
@@ -210,10 +210,10 @@ func parseScAddressString(s string) (xdr.ScAddress, error) {
 	if strings.HasPrefix(trimmed, "C") && len(trimmed) == 56 {
 		raw, err := strkey.Decode(strkey.VersionByteContract, trimmed)
 		if err != nil {
-			return zero, fmt.Errorf("%w: invalid contract address %q: %w", ErrInvalidScVal, trimmed, err)
+			return zero, fmt.Errorf("%w: invalid contract address %q: %w", errInvalidScVal, trimmed, err)
 		}
 		if len(raw) != 32 {
-			return zero, fmt.Errorf("%w: contract address %q carries %d bytes, want 32", ErrInvalidScVal, trimmed, len(raw))
+			return zero, fmt.Errorf("%w: contract address %q carries %d bytes, want 32", errInvalidScVal, trimmed, len(raw))
 		}
 		var h xdr.Hash
 		copy(h[:], raw)
@@ -226,12 +226,12 @@ func parseScAddressString(s string) (xdr.ScAddress, error) {
 	if strings.HasPrefix(trimmed, "G") && len(trimmed) == 56 {
 		acc, err := CoerceAccountID(trimmed)
 		if err != nil {
-			return zero, fmt.Errorf("%w: invalid account address %q: %w", ErrInvalidScVal, trimmed, err)
+			return zero, fmt.Errorf("%w: invalid account address %q: %w", errInvalidScVal, trimmed, err)
 		}
 		return xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeAccount, AccountId: &acc}, nil
 	}
 
-	return zero, fmt.Errorf("%w: address %q must be a C... contract ID or a G... account ID", ErrInvalidScVal, trimmed)
+	return zero, fmt.Errorf("%w: address %q must be a C... contract ID or a G... account ID", errInvalidScVal, trimmed)
 }
 
 // BuildSorobanCredentials constructs SorobanCredentials from a simplified map.
@@ -239,14 +239,14 @@ func parseScAddressString(s string) (xdr.ScAddress, error) {
 // {"type":"address","address":"C..."|"G...","nonce":1,"signature_expiration_ledger":100,"signature":{...}}.
 func BuildSorobanCredentials(spec map[string]any) (*xdr.SorobanCredentials, error) {
 	if spec == nil {
-		return nil, fmt.Errorf("%w: credentials must be an object", ErrInvalidScVal)
+		return nil, fmt.Errorf("%w: credentials must be an object", errInvalidScVal)
 	}
 
 	typ := "source_account"
 	if rawType := firstPresent(spec, "type", "Type"); rawType != nil {
 		s, ok := rawType.(string)
 		if !ok {
-			return nil, fmt.Errorf("%w: credentials 'type' must be string, got %T", ErrInvalidScVal, rawType)
+			return nil, fmt.Errorf("%w: credentials 'type' must be string, got %T", errInvalidScVal, rawType)
 		}
 		typ = strings.ToLower(strings.TrimSpace(s))
 	}
@@ -260,7 +260,7 @@ func BuildSorobanCredentials(spec map[string]any) (*xdr.SorobanCredentials, erro
 	case "address", "address_credentials", "addresscredentials":
 		addrInput := firstPresent(spec, "address", "address_id", "account", "contract")
 		if addrInput == nil {
-			return nil, fmt.Errorf("%w: address credentials require an 'address'", ErrInvalidScVal)
+			return nil, fmt.Errorf("%w: address credentials require an 'address'", errInvalidScVal)
 		}
 		addr, err := ParseScAddress(addrInput)
 		if err != nil {
@@ -271,7 +271,7 @@ func BuildSorobanCredentials(spec map[string]any) (*xdr.SorobanCredentials, erro
 		if rawNonce := firstPresent(spec, "nonce"); rawNonce != nil {
 			n, err := CoerceInt64(rawNonce)
 			if err != nil {
-				return nil, fmt.Errorf("%w: address credentials nonce: %w", ErrInvalidScVal, err)
+				return nil, fmt.Errorf("%w: address credentials nonce: %w", errInvalidScVal, err)
 			}
 			nonce = n
 		}
@@ -280,7 +280,7 @@ func BuildSorobanCredentials(spec map[string]any) (*xdr.SorobanCredentials, erro
 		if rawExp := firstPresent(spec, "signature_expiration_ledger", "signatureExpirationLedger", "expiration_ledger"); rawExp != nil {
 			e, err := CoerceUint32(rawExp)
 			if err != nil {
-				return nil, fmt.Errorf("%w: address credentials signature_expiration_ledger: %w", ErrInvalidScVal, err)
+				return nil, fmt.Errorf("%w: address credentials signature_expiration_ledger: %w", errInvalidScVal, err)
 			}
 			expiration = e
 		}
@@ -289,7 +289,7 @@ func BuildSorobanCredentials(spec map[string]any) (*xdr.SorobanCredentials, erro
 		if rawSig := firstPresent(spec, "signature"); rawSig != nil {
 			sig, err := BuildScVal(rawSig)
 			if err != nil {
-				return nil, fmt.Errorf("%w: address credentials signature: %w", ErrInvalidScVal, err)
+				return nil, fmt.Errorf("%w: address credentials signature: %w", errInvalidScVal, err)
 			}
 			signature = sig
 		}
@@ -305,7 +305,7 @@ func BuildSorobanCredentials(spec map[string]any) (*xdr.SorobanCredentials, erro
 		}, nil
 
 	default:
-		return nil, fmt.Errorf("%w: unsupported credentials type %q (supported: source_account, address)", ErrInvalidScVal, typ)
+		return nil, fmt.Errorf("%w: unsupported credentials type %q (supported: source_account, address)", errInvalidScVal, typ)
 	}
 }
 
@@ -333,7 +333,7 @@ func parseVecScVal(items []any) (xdr.ScVal, error) {
 	var zero xdr.ScVal
 	vec := make([]xdr.ScVal, len(items))
 	for i, item := range items {
-		elem, err := ParseScVal(item)
+		elem, err := parseScVal(item)
 		if err != nil {
 			return zero, fmt.Errorf("vector element [%d]: %w", i, err)
 		}
@@ -355,7 +355,7 @@ func parseMapOrTaggedScVal(m map[string]any) (xdr.ScVal, error) {
 	if hasType {
 		typStr, ok := typVal.(string)
 		if !ok {
-			return zero, fmt.Errorf("%w: 'type' must be string, got %T", ErrInvalidScVal, typVal)
+			return zero, fmt.Errorf("%w: 'type' must be string, got %T", errInvalidScVal, typVal)
 		}
 		valPayload, hasVal := m["value"]
 		if !hasVal {
@@ -394,7 +394,7 @@ func parseMapOrTaggedScVal(m map[string]any) (xdr.ScVal, error) {
 	for i, k := range keys {
 		sym := xdr.ScSymbol(k)
 		keyVal := xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &sym}
-		elemVal, err := ParseScVal(m[k])
+		elemVal, err := parseScVal(m[k])
 		if err != nil {
 			return zero, fmt.Errorf("map entry %q: %w", k, err)
 		}
@@ -415,7 +415,7 @@ func parseScMapEntries(slice []any) (xdr.ScVal, error) {
 	for i, item := range slice {
 		entryMap, ok := item.(map[string]any)
 		if !ok {
-			return zero, fmt.Errorf("%w: map entry [%d] must be an object with 'key' and 'val'", ErrInvalidScVal, i)
+			return zero, fmt.Errorf("%w: map entry [%d] must be an object with 'key' and 'val'", errInvalidScVal, i)
 		}
 		kVal, hasK := entryMap["key"]
 		vVal, hasV := entryMap["val"]
@@ -423,13 +423,13 @@ func parseScMapEntries(slice []any) (xdr.ScVal, error) {
 			vVal, hasV = entryMap["value"]
 		}
 		if !hasK || !hasV {
-			return zero, fmt.Errorf("%w: map entry [%d] requires 'key' and 'val'", ErrInvalidScVal, i)
+			return zero, fmt.Errorf("%w: map entry [%d] requires 'key' and 'val'", errInvalidScVal, i)
 		}
-		kScVal, err := ParseScVal(kVal)
+		kScVal, err := parseScVal(kVal)
 		if err != nil {
 			return zero, fmt.Errorf("entry [%d] key: %w", i, err)
 		}
-		vScVal, err := ParseScVal(vVal)
+		vScVal, err := parseScVal(vVal)
 		if err != nil {
 			return zero, fmt.Errorf("entry [%d] val: %w", i, err)
 		}
@@ -522,14 +522,14 @@ func parseTaggedScVal(typ string, val any, fullMap map[string]any) (xdr.ScVal, e
 			return zero, err
 		}
 		if len(s) > 32 {
-			return zero, fmt.Errorf("%w: symbol length %d exceeds 32 characters", ErrInvalidScVal, len(s))
+			return zero, fmt.Errorf("%w: symbol length %d exceeds 32 characters", errInvalidScVal, len(s))
 		}
 		sym := xdr.ScSymbol(s)
 		return xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &sym}, nil
 	case "vec":
 		slice, ok := val.([]any)
 		if !ok {
-			return zero, fmt.Errorf("%w: vec payload must be array, got %T", ErrInvalidScVal, val)
+			return zero, fmt.Errorf("%w: vec payload must be array, got %T", errInvalidScVal, val)
 		}
 		return parseVecScVal(slice)
 	case "map":
@@ -539,7 +539,7 @@ func parseTaggedScVal(typ string, val any, fullMap map[string]any) (xdr.ScVal, e
 		if m, ok := val.(map[string]any); ok {
 			return parseMapOrTaggedScVal(m)
 		}
-		return zero, fmt.Errorf("%w: map payload must be object or array of entries", ErrInvalidScVal)
+		return zero, fmt.Errorf("%w: map payload must be object or array of entries", errInvalidScVal)
 	case "address":
 		s, err := CoerceString(val)
 		if err != nil {
@@ -560,7 +560,7 @@ func parseTaggedScVal(typ string, val any, fullMap map[string]any) (xdr.ScVal, e
 		}
 		return xdr.ScVal{Type: xdr.ScValTypeScvError, Error: &errVal}, nil
 	default:
-		return zero, fmt.Errorf("%w: unsupported ScVal type discriminant %q", ErrInvalidScVal, typ)
+		return zero, fmt.Errorf("%w: unsupported ScVal type discriminant %q", errInvalidScVal, typ)
 	}
 }
 
@@ -579,7 +579,7 @@ func parseU128(val any, fullMap map[string]any) (xdr.ScVal, error) {
 		return zero, err
 	}
 	if bi.Sign() < 0 {
-		return zero, fmt.Errorf("%w: u128 cannot be negative", ErrInvalidScVal)
+		return zero, fmt.Errorf("%w: u128 cannot be negative", errInvalidScVal)
 	}
 	lo := new(big.Int).And(bi, u64Mask).Uint64()
 	hi := new(big.Int).Rsh(bi, 64).Uint64()
@@ -617,7 +617,7 @@ func parseU256(val any) (xdr.ScVal, error) {
 		}
 		b := bi.Bytes()
 		if len(b) > 32 {
-			return zero, fmt.Errorf("%w: u256 exceeds 32 bytes", ErrInvalidScVal)
+			return zero, fmt.Errorf("%w: u256 exceeds 32 bytes", errInvalidScVal)
 		}
 		copy(hash[32-len(b):], b)
 	}
@@ -640,7 +640,7 @@ func parseI256(val any) (xdr.ScVal, error) {
 		}
 		b := bi.Bytes()
 		if len(b) > 32 {
-			return zero, fmt.Errorf("%w: i256 exceeds 32 bytes", ErrInvalidScVal)
+			return zero, fmt.Errorf("%w: i256 exceeds 32 bytes", errInvalidScVal)
 		}
 		copy(hash[32-len(b):], b)
 	}

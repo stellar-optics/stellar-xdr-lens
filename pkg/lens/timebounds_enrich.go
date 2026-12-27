@@ -2,6 +2,7 @@ package lens
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 //   - "Window duration: 300s (5m 0s) [Expires: 2026-11-19T15:30:00Z]"
 //   - "No expiration (unbounded max time)"
 //   - "Instantaneous window (minTime == maxTime)"
-func FormatTimeBoundsDuration(tb xdr.TimeBounds) string {
+func formatTimeBoundsDuration(tb xdr.TimeBounds) string {
 	minTime := int64(tb.MinTime)
 	maxTime := int64(tb.MaxTime)
 
@@ -36,13 +37,15 @@ func FormatTimeBoundsDuration(tb xdr.TimeBounds) string {
 		int64(dur.Seconds()), dur.String(), expiry)
 }
 
-// FormatLedgerBoundsDuration produces a human-readable note for an
-// xdr.LedgerBounds value.
-//
-// Examples:
-//   - "Ledger window: 10 ledgers (~50s at 5s/ledger)"
-//   - "No ledger expiration (unbounded max ledger)"
-func FormatLedgerBoundsDuration(lb xdr.LedgerBounds) string {
+// formatLedgerBoundsDuration produces a human-readable note for an
+// xdr.LedgerBounds value using the default LedgerCloseInterval.
+func formatLedgerBoundsDuration(lb xdr.LedgerBounds) string {
+	return FormatLedgerBoundsDurationWithInterval(lb, LedgerCloseInterval)
+}
+
+// FormatLedgerBoundsDurationWithInterval produces a human-readable note for an
+// xdr.LedgerBounds value using interval as the target ledger close time.
+func FormatLedgerBoundsDurationWithInterval(lb xdr.LedgerBounds, interval time.Duration) string {
 	if lb.MaxLedger == 0 {
 		return "No ledger expiration (unbounded max ledger)"
 	}
@@ -50,10 +53,13 @@ func FormatLedgerBoundsDuration(lb xdr.LedgerBounds) string {
 		return fmt.Sprintf("Invalid ledger window (minLedger %d >= maxLedger %d)",
 			lb.MinLedger, lb.MaxLedger)
 	}
-	span := uint32(lb.MaxLedger - lb.MinLedger)
-	approxSecs := int64(span) * int64(LedgerCloseInterval.Seconds())
-	return fmt.Sprintf("Ledger window: %d ledgers (~%ds at 5s/ledger)",
-		span, approxSecs)
+	if interval <= 0 {
+		interval = LedgerCloseInterval
+	}
+	span := uint64(lb.MaxLedger - lb.MinLedger)
+	approxSecs := int64(math.Round(float64(span) * interval.Seconds()))
+	return fmt.Sprintf("Ledger window: %d ledgers (~%ds at %s/ledger)",
+		span, approxSecs, interval.String())
 }
 
 func init() {
@@ -62,14 +68,14 @@ func init() {
 		if !ok || n.Note != "" {
 			return
 		}
-		n.Note = FormatTimeBoundsDuration(tb)
+		n.Note = formatTimeBoundsDuration(tb)
 	}
 
-	nodeHooks[reflect.TypeOf(xdr.LedgerBounds{})] = func(n *Node, v any) {
+	nodeHooksWithOptions[reflect.TypeOf(xdr.LedgerBounds{})] = func(n *Node, v any, opts EnrichOptions) {
 		lb, ok := v.(xdr.LedgerBounds)
 		if !ok || n.Note != "" {
 			return
 		}
-		n.Note = FormatLedgerBoundsDuration(lb)
+		n.Note = FormatLedgerBoundsDurationWithInterval(lb, opts.effectiveLedgerCloseInterval())
 	}
 }

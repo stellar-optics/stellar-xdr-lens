@@ -21,7 +21,7 @@ const (
 
 // ThreeWayChange is one path that differs from the common base in at least one
 // of the two sides.
-type ThreeWayChange struct {
+type threeWayChange struct {
 	// Path locates the change relative to the common base.
 	Path string `json:"path"`
 	// Kind classifies the change relative to base, left and right.
@@ -44,11 +44,12 @@ type ThreeWayChange struct {
 // ThreeWayDiffResult is the outcome of comparing left and right against a
 // common ancestor.
 type ThreeWayDiffResult struct {
-	BaseType  string `json:"base_type,omitempty"`
-	LeftType  string `json:"left_type,omitempty"`
-	RightType string `json:"right_type,omitempty"`
+	SchemaVersion int    `json:"schemaVersion"`
+	BaseType      string `json:"base_type,omitempty"`
+	LeftType      string `json:"left_type,omitempty"`
+	RightType     string `json:"right_type,omitempty"`
 	// Changes lists every path changed on at least one side, sorted by path.
-	Changes []ThreeWayChange `json:"changes"`
+	Changes []threeWayChange `json:"changes"`
 }
 
 // Equal reports whether both sides match the common base at every path.
@@ -103,15 +104,16 @@ func DiffThreeWay(base, left, right *Value) (*ThreeWayDiffResult, error) {
 	sort.Strings(sortedPaths)
 
 	res := &ThreeWayDiffResult{
-		BaseType:  base.Type,
-		LeftType:  left.Type,
-		RightType: right.Type,
-		Changes:   make([]ThreeWayChange, 0, len(sortedPaths)),
+		SchemaVersion: 1,
+		BaseType:      base.Type,
+		LeftType:      left.Type,
+		RightType:     right.Type,
+		Changes:       make([]threeWayChange, 0, len(sortedPaths)),
 	}
 	for _, p := range sortedPaths {
 		lc, hasLeft := leftByPath[p]
 		rc, hasRight := rightByPath[p]
-		change := ThreeWayChange{Path: p}
+		change := threeWayChange{Path: p}
 		switch {
 		case hasLeft && hasRight:
 			if changesEqual(lc, rc) {

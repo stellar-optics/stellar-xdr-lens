@@ -39,7 +39,7 @@ import (
 // value and works for every registered type.
 
 // ErrInvalidJSON is returned when encoder input is not valid JSON.
-var ErrInvalidJSON = errors.New("invalid JSON input")
+var errInvalidJSON = errors.New("invalid JSON input")
 
 // Encode serializes a decoded value back to base64 XDR. It is the inverse of
 // Decode and DecodeAs: the result decodes to the same type and, for canonical
@@ -67,17 +67,17 @@ func Encode(v *Value) (string, error) {
 func EncodeJSON(data []byte) (string, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
-		return "", fmt.Errorf("%w: empty input", ErrInvalidJSON)
+		return "", fmt.Errorf("%w: empty input", errInvalidJSON)
 	}
 
 	var doc map[string]any
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	if err := dec.Decode(&doc); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrInvalidJSON, err)
+		return "", fmt.Errorf("%w: %w", errInvalidJSON, err)
 	}
 	if dec.More() {
-		return "", fmt.Errorf("%w: trailing data after the JSON document", ErrInvalidJSON)
+		return "", fmt.Errorf("%w: trailing data after the JSON document", errInvalidJSON)
 	}
 
 	for _, key := range []string{"xdr", "base64", "payload", "raw"} {
@@ -116,14 +116,14 @@ func EncodeJSONAs(typeName string, data []byte) (string, error) {
 	}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
-		return "", fmt.Errorf("%w: empty input", ErrInvalidJSON)
+		return "", fmt.Errorf("%w: empty input", errInvalidJSON)
 	}
 
 	var value any
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	if err := dec.Decode(&value); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrInvalidJSON, err)
+		return "", fmt.Errorf("%w: %w", errInvalidJSON, err)
 	}
 
 	// Accept a full {"type": ..., "value": ...} document as well as a bare
@@ -780,7 +780,57 @@ func parseScAddressInput(input any) (xdr.ScAddress, error) {
 			ContractId: &id,
 		}, nil
 	}
-	return xdr.ScAddress{}, fmt.Errorf("address %q is neither an account (G...) nor a contract (C...) strkey", text)
+	if strings.HasPrefix(text, "M") {
+		var muxed xdr.MuxedAccount
+		if err := muxed.SetAddress(text); err != nil {
+			return xdr.ScAddress{}, fmt.Errorf("muxed account address: %w", err)
+		}
+		if muxed.Type != xdr.CryptoKeyTypeKeyTypeMuxedEd25519 || muxed.Med25519 == nil {
+			return xdr.ScAddress{}, fmt.Errorf("muxed account address %q did not decode to med25519", text)
+		}
+		return xdr.ScAddress{
+			Type: xdr.ScAddressTypeScAddressTypeMuxedAccount,
+			MuxedAccount: &xdr.MuxedEd25519Account{
+				Id:      muxed.Med25519.Id,
+				Ed25519: muxed.Med25519.Ed25519,
+			},
+		}, nil
+	}
+	if strings.HasPrefix(text, "B") {
+		raw, err := strkey.Decode(strkey.VersionByteClaimableBalance, text)
+		if err != nil {
+			return xdr.ScAddress{}, fmt.Errorf("claimable balance address: %w", err)
+		}
+		if len(raw) != 33 || raw[0] != 0 {
+			return xdr.ScAddress{}, fmt.Errorf("claimable balance address decoded to %d bytes, want 33-byte v0 payload", len(raw))
+		}
+		var h xdr.Hash
+		copy(h[:], raw[1:])
+		cbID := xdr.ClaimableBalanceId{
+			Type: xdr.ClaimableBalanceIdTypeClaimableBalanceIdTypeV0,
+			V0:   &h,
+		}
+		return xdr.ScAddress{
+			Type:               xdr.ScAddressTypeScAddressTypeClaimableBalance,
+			ClaimableBalanceId: &cbID,
+		}, nil
+	}
+	if strings.HasPrefix(text, "L") {
+		raw, err := strkey.Decode(strkey.VersionByteLiquidityPool, text)
+		if err != nil {
+			return xdr.ScAddress{}, fmt.Errorf("liquidity pool address: %w", err)
+		}
+		if len(raw) != 32 {
+			return xdr.ScAddress{}, fmt.Errorf("liquidity pool address decoded to %d bytes, want 32", len(raw))
+		}
+		var id xdr.PoolId
+		copy(id[:], raw)
+		return xdr.ScAddress{
+			Type:            xdr.ScAddressTypeScAddressTypeLiquidityPool,
+			LiquidityPoolId: &id,
+		}, nil
+	}
+	return xdr.ScAddress{}, fmt.Errorf("address %q is not a supported strkey (G..., C..., M..., B..., or L...)", text)
 }
 
 func parseContractIDInput(input any) (xdr.ContractId, error) {
