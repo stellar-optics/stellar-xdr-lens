@@ -33,13 +33,14 @@ var (
 
 // BuildInfo is the machine-readable description printed by `lens version --json`.
 type BuildInfo struct {
-	Version    string `json:"version"`
-	Commit     string `json:"commit"`
-	Dirty      bool   `json:"dirty"`
-	Date       string `json:"date"`
-	GoVersion  string `json:"goVersion"`
-	SDKVersion string `json:"sdkVersion"`
-	XDRVersion string `json:"xdrVersion"`
+	SchemaVersion int    `json:"schemaVersion"`
+	Version       string `json:"version"`
+	Commit        string `json:"commit"`
+	Dirty         bool   `json:"dirty"`
+	Date          string `json:"date"`
+	GoVersion     string `json:"goVersion"`
+	SDKVersion    string `json:"sdkVersion"`
+	XDRVersion    string `json:"xdrVersion"`
 
 	GoVersionLegacy string `json:"go_version"`
 }
@@ -51,6 +52,7 @@ type BuildInfo struct {
 // info without relying on the running binary's embedded metadata.
 func buildInfoFrom(bi *debug.BuildInfo, version, commit, date, goVersion string) BuildInfo {
 	info := BuildInfo{
+		SchemaVersion:   1,
 		Version:         version,
 		Commit:          commit,
 		Date:            date,
@@ -199,6 +201,7 @@ unsigned transactions and works in CI.`,
 		newMetaDiffCmd(g, stdout, stdin),
 		newAssetCmd(g, stdout, stdin),
 		newHashCmd(g, stdout, stdin),
+		newFingerprintCmd(g, stdout, stdin),
 		newInspectCmd(g, stdout, stdin),
 		newTypesCmd(stdout),
 		newVersionCmd(stdout),

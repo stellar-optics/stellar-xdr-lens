@@ -12,7 +12,7 @@ import (
 // TrustlineFailure explains a trustline-related failure.
 // This covers op_no_trust and op_not_authorized errors, and provides
 // step-by-step guidance on creating and fixing trustlines.
-type TrustlineFailure struct {
+type trustlineFailure struct {
 	// FailureType is "no_trust" or "not_authorized".
 	FailureType string
 	// OperationIndex is the index of the failing operation.
@@ -28,8 +28,8 @@ type TrustlineFailure struct {
 }
 
 // NewTrustlineFailure creates a new TrustlineFailure diagnosis.
-func NewTrustlineFailure(failureType string, operationIndex int, assetCode, assetIssuer, summary, hint string) *TrustlineFailure {
-	return &TrustlineFailure{
+func newTrustlineFailure(failureType string, operationIndex int, assetCode, assetIssuer, summary, hint string) *trustlineFailure {
+	return &trustlineFailure{
 		FailureType:    failureType,
 		OperationIndex: operationIndex,
 		AssetCode:      assetCode,
@@ -40,7 +40,7 @@ func NewTrustlineFailure(failureType string, operationIndex int, assetCode, asse
 }
 
 // String renders the diagnosis as a single line.
-func (t *TrustlineFailure) String() string {
+func (t *trustlineFailure) String() string {
 	if t == nil {
 		return "<nil>"
 	}
@@ -48,7 +48,7 @@ func (t *TrustlineFailure) String() string {
 }
 
 // DiagnosticReport renders a multi-line report suitable for CLI output.
-func (t *TrustlineFailure) DiagnosticReport() string {
+func (t *trustlineFailure) DiagnosticReport() string {
 	if t == nil {
 		return ""
 	}
@@ -84,7 +84,7 @@ var paymentResultCodes = [...]xdr.PaymentResultCode{
 func deepenPaymentFailure(o xdr.PaymentOp, r Reason) Reason {
 	for _, code := range paymentResultCodes {
 		if code.String() == r.Constant {
-			r.Context = DiagnosePaymentFailure(&o, code)
+			r.Context = diagnosePaymentFailure(&o, code)
 			break
 		}
 	}
@@ -98,7 +98,7 @@ func deepenPaymentFailure(o xdr.PaymentOp, r Reason) Reason {
 // no network call is made. It returns "" when there is nothing specific to add:
 // for a nil operation, a successful code, or a trustline failure on an asset
 // that has no trustlines.
-func DiagnosePaymentFailure(op *xdr.PaymentOp, code xdr.PaymentResultCode) string {
+func diagnosePaymentFailure(op *xdr.PaymentOp, code xdr.PaymentResultCode) string {
 	if op == nil {
 		return ""
 	}
@@ -212,7 +212,7 @@ func paymentAssetLabel(assetCode string, native bool) string {
 // It identifies two failure types:
 //  1. op_no_trust: The account has no trustline for the requested asset
 //  2. op_not_authorized: The account is not authorized to transact this asset
-func DiagnoseTrustlineFailure(opResult xdr.OperationResult, operationIndex int) *TrustlineFailure {
+func diagnoseTrustlineFailure(opResult xdr.OperationResult, operationIndex int) *trustlineFailure {
 	// Use ExplainCode to get the plain-English reason from the result code
 	reason := ExplainCode(opResult.Code.String())
 
@@ -244,7 +244,7 @@ func DiagnoseTrustlineFailure(opResult xdr.OperationResult, operationIndex int) 
 			}
 		}
 
-		return NewTrustlineFailure(
+		return newTrustlineFailure(
 			"no_trust",
 			operationIndex,
 			assetCode,
@@ -281,7 +281,7 @@ func DiagnoseTrustlineFailure(opResult xdr.OperationResult, operationIndex int) 
 			}
 		}
 
-		return NewTrustlineFailure(
+		return newTrustlineFailure(
 			"not_authorized",
 			operationIndex,
 			assetCode,
@@ -298,7 +298,7 @@ func DiagnoseTrustlineFailure(opResult xdr.OperationResult, operationIndex int) 
 
 // init registers the diagnosis function with the lens framework.
 func init() {
-	_ = TrustlineFailure{}
+	_ = trustlineFailure{}
 }
 
 // DiagnoseChangeTrustFailure explains a failed change_trust operation from the
@@ -306,7 +306,7 @@ func init() {
 // or a successful code. The diagnosis is offline: the trustline's balance and
 // liabilities live on the ledger, so it names the rule that was broken rather
 // than the amounts involved.
-func DiagnoseChangeTrustFailure(op *xdr.ChangeTrustOp, code xdr.ChangeTrustResultCode) string {
+func diagnoseChangeTrustFailure(op *xdr.ChangeTrustOp, code xdr.ChangeTrustResultCode) string {
 	if op == nil {
 		return ""
 	}

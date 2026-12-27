@@ -11,23 +11,23 @@ import (
 // Operation status values reported by an envelope/result alignment.
 const (
 	// OperationStatusSuccess means the operation ran and succeeded.
-	OperationStatusSuccess = "success"
+	operationStatusSuccess = "success"
 	// OperationStatusFailed means the operation ran and failed.
-	OperationStatusFailed = "failed"
+	operationStatusFailed = "failed"
 	// OperationStatusNotRun means the transaction was rejected before any
 	// operation executed, so no operation result exists to compare.
-	OperationStatusNotRun = "not_run"
+	operationStatusNotRun = "not_run"
 	// OperationStatusMissingResult means the result carried some operation
 	// results but not one for this envelope operation.
-	OperationStatusMissingResult = "missing_result"
+	operationStatusMissingResult = "missing_result"
 	// OperationStatusUnpairedResult means the result carried an operation
 	// result with no matching envelope operation.
-	OperationStatusUnpairedResult = "unpaired_result"
+	operationStatusUnpairedResult = "unpaired_result"
 )
 
 // OperationResultDiff aligns one transaction operation with its corresponding
 // operation result.
-type OperationResultDiff struct {
+type operationResultDiff struct {
 	// Index is the zero-based operation position.
 	Index int `json:"index"`
 	// Type is the snake_case operation name, e.g. "invoke_host_function".
@@ -59,7 +59,9 @@ type OperationResultDiff struct {
 // envelope and its result: every operation is paired with the result entry at
 // the same index, and mismatches, unpaired operations and unpaired results are
 // reported rather than silently correlated.
-type EnvelopeResultDiff struct {
+type envelopeResultDiff struct {
+	// SchemaVersion is the version of the alignment JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
 	// LeftType and RightType are the compared XDR type names.
 	LeftType  string `json:"leftType"`
 	RightType string `json:"rightType"`
@@ -79,7 +81,7 @@ type EnvelopeResultDiff struct {
 	// execution, i.e. whether operation results exist to compare.
 	OperationsRun bool `json:"operationsRun"`
 	// Operations is the aligned list, one entry per operation index.
-	Operations []OperationResultDiff `json:"operations"`
+	Operations []operationResultDiff `json:"operations"`
 	// UnpairedOperations lists operation indexes with no result entry.
 	UnpairedOperations []int `json:"unpairedOperations,omitempty"`
 	// UnpairedResults lists result indexes with no envelope operation.
@@ -100,7 +102,7 @@ type EnvelopeResultDiff struct {
 // pairwise counterpart to ExplainPair: where ExplainPair answers "why did this
 // fail", DiffEnvelopeResult lays the operations and results out side by side
 // and reports every place they disagree.
-func DiffEnvelopeResult(envelope *xdr.TransactionEnvelope, result *xdr.TransactionResult) (*EnvelopeResultDiff, error) {
+func diffEnvelopeResult(envelope *xdr.TransactionEnvelope, result *xdr.TransactionResult) (*envelopeResultDiff, error) {
 	if envelope == nil || result == nil {
 		return nil, fmt.Errorf("%w: both a TransactionEnvelope and a TransactionResult are required", ErrInvalidArgument)
 	}
@@ -111,7 +113,7 @@ func DiffEnvelopeResult(envelope *xdr.TransactionEnvelope, result *xdr.Transacti
 	}
 	reason := ExplainCode(code)
 
-	diff := &EnvelopeResultDiff{
+	diff := &envelopeResultDiff{
 		LeftType:            "TransactionEnvelope",
 		RightType:           "TransactionResult",
 		TransactionCode:     reason.Code,
@@ -141,11 +143,11 @@ func DiffEnvelopeResult(envelope *xdr.TransactionEnvelope, result *xdr.Transacti
 		diff.Operations = append(diff.Operations, pair)
 		diff.Changes = append(diff.Changes, pair.Changes...)
 		switch pair.Status {
-		case OperationStatusFailed:
+		case operationStatusFailed:
 			diff.FailedOperations = append(diff.FailedOperations, i)
-		case OperationStatusMissingResult:
+		case operationStatusMissingResult:
 			diff.UnpairedOperations = append(diff.UnpairedOperations, i)
-		case OperationStatusUnpairedResult:
+		case operationStatusUnpairedResult:
 			diff.UnpairedResults = append(diff.UnpairedResults, i)
 		}
 	}
@@ -153,8 +155,8 @@ func DiffEnvelopeResult(envelope *xdr.TransactionEnvelope, result *xdr.Transacti
 }
 
 // alignOperation builds the paired entry for one index.
-func (d *EnvelopeResultDiff) alignOperation(index int) OperationResultDiff {
-	pair := OperationResultDiff{Index: index}
+func (d *envelopeResultDiff) alignOperation(index int) operationResultDiff {
+	pair := operationResultDiff{Index: index}
 	path := "Operations[" + strconv.Itoa(index) + "]"
 
 	hasOperation := index < len(d.operations)
@@ -170,14 +172,14 @@ func (d *EnvelopeResultDiff) alignOperation(index int) OperationResultDiff {
 		if hasOperation {
 			if d.hasResults {
 				// The transaction produced results, but not for this operation.
-				pair.Status = OperationStatusMissingResult
+				pair.Status = operationStatusMissingResult
 				pair.Changes = append(pair.Changes, Change{Path: path, Op: ChangeRemoved, Before: pair.Type})
 			} else {
 				// The transaction never reached execution.
-				pair.Status = OperationStatusNotRun
+				pair.Status = operationStatusNotRun
 			}
 		} else {
-			pair.Status = OperationStatusUnpairedResult
+			pair.Status = operationStatusUnpairedResult
 		}
 		return pair
 	}
@@ -191,7 +193,7 @@ func (d *EnvelopeResultDiff) alignOperation(index int) OperationResultDiff {
 
 	if !hasOperation {
 		pair.Type = "unknown"
-		pair.Status = OperationStatusUnpairedResult
+		pair.Status = operationStatusUnpairedResult
 		pair.Changes = append(pair.Changes, Change{Path: path, Op: ChangeAdded, After: reason.Code})
 		return pair
 	}
@@ -208,9 +210,9 @@ func (d *EnvelopeResultDiff) alignOperation(index int) OperationResultDiff {
 	}
 
 	if reason.Success {
-		pair.Status = OperationStatusSuccess
+		pair.Status = operationStatusSuccess
 	} else {
-		pair.Status = OperationStatusFailed
+		pair.Status = operationStatusFailed
 		pair.Changes = append(pair.Changes, Change{
 			Path:   path + ".Result",
 			Op:     ChangeModified,
@@ -233,7 +235,7 @@ func operationResultArmType(opRes xdr.OperationResult) string {
 // DiffEnvelopeResultValues is the Value-based wrapper around
 // DiffEnvelopeResult: envelopeVal must wrap *xdr.TransactionEnvelope and
 // resultVal must wrap *xdr.TransactionResult.
-func DiffEnvelopeResultValues(envelopeVal, resultVal *Value) (*EnvelopeResultDiff, error) {
+func DiffEnvelopeResultValues(envelopeVal, resultVal *Value) (*envelopeResultDiff, error) {
 	if envelopeVal == nil || resultVal == nil {
 		return nil, fmt.Errorf("%w: envelope and result values are required", ErrInvalidArgument)
 	}
@@ -245,13 +247,13 @@ func DiffEnvelopeResultValues(envelopeVal, resultVal *Value) (*EnvelopeResultDif
 	if !ok {
 		return nil, fmt.Errorf("%w: second value is %s, want TransactionResult", ErrInvalidArgument, resultVal.Type)
 	}
-	return DiffEnvelopeResult(env, result)
+	return diffEnvelopeResult(env, result)
 }
 
 // DiffEnvelopeResultBase64 decodes both payloads and aligns them. Each side is
 // decoded independently, so a type mismatch is reported as an error rather
 // than a misleading alignment.
-func DiffEnvelopeResultBase64(envelopePayload, resultPayload string) (*EnvelopeResultDiff, error) {
+func diffEnvelopeResultBase64(envelopePayload, resultPayload string) (*envelopeResultDiff, error) {
 	envelopeVal, err := Decode(envelopePayload)
 	if err != nil {
 		return nil, fmt.Errorf("decoding envelope: %w", err)
@@ -265,7 +267,7 @@ func DiffEnvelopeResultBase64(envelopePayload, resultPayload string) (*EnvelopeR
 
 // DiffResult renders the alignment as a path-level DiffResult, so the standard
 // diff formatter, statistics and equality helpers apply.
-func (d *EnvelopeResultDiff) DiffResult() *DiffResult {
+func (d *envelopeResultDiff) DiffResult() *DiffResult {
 	if d == nil {
 		return nil
 	}
@@ -275,12 +277,12 @@ func (d *EnvelopeResultDiff) DiffResult() *DiffResult {
 }
 
 // Summarize returns the statistical summary of the alignment differences.
-func (d *EnvelopeResultDiff) Summarize() DiffStats {
+func (d *envelopeResultDiff) Summarize() DiffStats {
 	return SummarizeDiff(d.DiffResult())
 }
 
 // Summary renders a one-line account of the alignment.
-func (d *EnvelopeResultDiff) Summary() string {
+func (d *envelopeResultDiff) Summary() string {
 	if d == nil {
 		return ""
 	}
@@ -306,7 +308,7 @@ func (d *EnvelopeResultDiff) Summary() string {
 }
 
 // String renders a readable, deterministic report of the alignment.
-func (d *EnvelopeResultDiff) String() string {
+func (d *envelopeResultDiff) String() string {
 	if d == nil {
 		return ""
 	}
@@ -320,9 +322,9 @@ func (d *EnvelopeResultDiff) String() string {
 	for _, pair := range d.Operations {
 		marker := "·"
 		switch pair.Status {
-		case OperationStatusSuccess:
+		case operationStatusSuccess:
 			marker = "✓"
-		case OperationStatusFailed:
+		case operationStatusFailed:
 			marker = "✗"
 		}
 		line := fmt.Sprintf("  %s [%d] %s", marker, pair.Index, pair.Type)
@@ -331,16 +333,16 @@ func (d *EnvelopeResultDiff) String() string {
 		}
 		b.WriteString(line + "\n")
 		switch pair.Status {
-		case OperationStatusFailed:
+		case operationStatusFailed:
 			fmt.Fprintf(&b, "      %s: %s\n", pair.ResultCode, pair.ResultSummary)
 			if pair.ResultHint != "" {
 				fmt.Fprintf(&b, "      → %s\n", pair.ResultHint)
 			}
-		case OperationStatusMissingResult:
+		case operationStatusMissingResult:
 			b.WriteString("      no result entry for this operation\n")
-		case OperationStatusUnpairedResult:
+		case operationStatusUnpairedResult:
 			fmt.Fprintf(&b, "      result with no matching operation: %s\n", pair.ResultCode)
-		case OperationStatusNotRun:
+		case operationStatusNotRun:
 			b.WriteString("      did not run: the transaction was rejected before execution\n")
 		}
 	}
@@ -350,7 +352,7 @@ func (d *EnvelopeResultDiff) String() string {
 // Tree renders the alignment as an aligned two-way Node tree: a root carrying
 // the transaction verdict plus the operation list, where each element holds
 // the operation's own subtree next to its result's subtree.
-func (d *EnvelopeResultDiff) Tree() *Node {
+func (d *envelopeResultDiff) Tree() *Node {
 	if d == nil {
 		return nil
 	}
@@ -382,14 +384,14 @@ func (d *EnvelopeResultDiff) Tree() *Node {
 	return root
 }
 
-func (d *EnvelopeResultDiff) operationNode(index int) *Node {
+func (d *envelopeResultDiff) operationNode(index int) *Node {
 	if index < 0 || index >= len(d.operations) {
 		return nil
 	}
 	return nodeFor("Operation", d.operations[index])
 }
 
-func (d *EnvelopeResultDiff) resultNode(index int) *Node {
+func (d *envelopeResultDiff) resultNode(index int) *Node {
 	if !d.hasResults || index < 0 || index >= len(d.opResults) {
 		return nil
 	}

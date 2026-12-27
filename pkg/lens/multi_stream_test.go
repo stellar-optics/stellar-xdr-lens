@@ -196,3 +196,187 @@ func TestMultiStreamErrorsAndEdgeCases(t *testing.T) {
 		t.Errorf("expected Memo, got %s", rec.Value.Type)
 	}
 }
+
+func streamFixture(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", name+".txt"))
+	if err != nil {
+		t.Fatalf("reading fixture %s: %v", name, err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func TestMultiStreamErrorRecoveryAlternatingRecords(t *testing.T) {
+	t.Parallel()
+
+	valid1 := streamFixture(t, "tx_success.env")
+	valid2 := streamFixture(t, "tx_failed.env")
+	valid3 := streamFixture(t, "tx_feebump.env")
+	valid4 := streamFixture(t, "tx_soroban.env")
+	badBase64 := "not-valid-base64!!!"
+	badXDR := "AAAA"
+
+	lines := []string{
+		"# header comment",
+		valid1,
+		"",
+		badBase64,
+		"// another comment",
+		valid2,
+		badXDR,
+		valid3,
+		valid4,
+	}
+	expectedLines := []int{2, 4, 6, 7, 8, 9}
+	wantValid := []string{valid1, valid2, valid3, valid4}
+	wantErr := []error{ErrInvalidBase64, ErrInvalidXDR}
+
+	decoder := NewMultiStreamDecoder(strings.NewReader(strings.Join(lines, "\n")+"\n"),
+		WithMultiStreamStopOnError(false),
+	)
+
+	var got []*MultiStreamRecord
+	for {
+		rec, err := decoder.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Next() error = %v, want nil with StopOnError(false)", err)
+		}
+		got = append(got, rec)
+	}
+
+	if len(got) != len(expectedLines) {
+		t.Fatalf("got %d records, want %d", len(got), len(expectedLines))
+	}
+
+	validIdx := 0
+	errIdx := 0
+	for i, rec := range got {
+		if rec.Index != i {
+			t.Errorf("record %d Index = %d, want %d", i, rec.Index, i)
+		}
+		if rec.LineNumber != expectedLines[i] {
+			t.Errorf("record %d LineNumber = %d, want %d", i, rec.LineNumber, expectedLines[i])
+		}
+		switch i {
+		case 1, 3:
+			if rec.Value != nil {
+				t.Errorf("record %d Value = %v, want nil for failed record", i, rec.Value)
+			}
+			if !errors.Is(rec.Err, wantErr[errIdx]) {
+				t.Errorf("record %d Err = %v, want %v", i, rec.Err, wantErr[errIdx])
+			}
+			errIdx++
+		default:
+			if rec.Err != nil {
+				t.Errorf("record %d Err = %v, want nil", i, rec.Err)
+			}
+			if rec.Value == nil {
+				t.Errorf("record %d Value = nil, want a decoded value", i)
+				continue
+			}
+			if rec.Value.Type != "TransactionEnvelope" {
+				t.Errorf("record %d Type = %q, want TransactionEnvelope", i, rec.Value.Type)
+			}
+			if rec.RawLine != wantValid[validIdx] {
+				t.Errorf("record %d RawLine does not match fixture %d", i, validIdx)
+			}
+			validIdx++
+		}
+	}
+	if validIdx != len(wantValid) || errIdx != len(wantErr) {
+		t.Errorf("decoded %d valid and %d failed records, want %d and %d",
+			validIdx, errIdx, len(wantValid), len(wantErr))
+	}
+}
+
+func TestMultiStreamErrorRecoveryInvalidFirst(t *testing.T) {
+	t.Parallel()
+
+	bad := "!!!invalid!!!"
+	valid1 := streamFixture(t, "tx_success.env")
+	valid2 := streamFixture(t, "tx_failed.env")
+	stream := strings.Join([]string{bad, valid1, valid2}, "\n") + "\n"
+
+	records, err := NewMultiStreamDecoder(strings.NewReader(stream),
+		WithMultiStreamStopOnError(false),
+	).DecodeAll()
+	if err != nil {
+		t.Fatalf("DecodeAll() error = %v, want nil with StopOnError(false)", err)
+	}
+	if len(records) != 3 {
+		t.Fatalf("got %d records, want 3", len(records))
+	}
+	if records[0].Value != nil || !errors.Is(records[0].Err, ErrInvalidBase64) {
+		t.Errorf("record 0 = (Value=%v, Err=%v), want ErrInvalidBase64", records[0].Value, records[0].Err)
+	}
+	for i := 1; i < len(records); i++ {
+		if records[i].Err != nil || records[i].Value == nil || records[i].Value.Type != "TransactionEnvelope" {
+			t.Errorf("record %d = (Value=%v, Err=%v), want a decoded TransactionEnvelope",
+				i, records[i].Value, records[i].Err)
+		}
+		if records[i].Index != i {
+			t.Errorf("record %d Index = %d, want %d", i, records[i].Index, i)
+		}
+	}
+
+	if _, err := NewMultiStreamDecoder(strings.NewReader(stream),
+		WithMultiStreamStopOnError(true),
+	).DecodeAll(); !errors.Is(err, ErrCorruptMultiStreamRecord) {
+		t.Errorf("strict DecodeAll() error = %v, want ErrCorruptMultiStreamRecord", err)
+	}
+	if _, err := DecodeMultiStream(strings.NewReader(stream),
+		WithMultiStreamStopOnError(false),
+	); !errors.Is(err, ErrInvalidBase64) {
+		t.Errorf("DecodeMultiStream() error = %v, want ErrInvalidBase64", err)
+	}
+}
+
+func TestMultiStreamErrorRecoveryTypeEnforcement(t *testing.T) {
+	t.Parallel()
+
+	env1 := streamFixture(t, "tx_success.env")
+	wrongType := streamFixture(t, "ledger_header")
+	env2 := streamFixture(t, "tx_failed.env")
+	hexEnv, err := Base64ToHex(env1)
+	if err != nil {
+		t.Fatalf("Base64ToHex() error = %v", err)
+	}
+	bad := "%%%not-base64%%%"
+
+	stream := strings.Join([]string{env1, wrongType, env2, "0x" + hexEnv, bad, env1}, "\n") + "\n"
+	records, err := NewMultiStreamDecoder(strings.NewReader(stream),
+		WithMultiStreamType("TransactionEnvelope"),
+		WithMultiStreamStopOnError(false),
+	).DecodeAll()
+	if err != nil {
+		t.Fatalf("DecodeAll() error = %v, want nil with StopOnError(false)", err)
+	}
+	if len(records) != 6 {
+		t.Fatalf("got %d records, want 6", len(records))
+	}
+
+	failed := map[int]error{1: ErrInvalidXDR, 4: ErrInvalidBase64}
+	for i, rec := range records {
+		if rec.Index != i {
+			t.Errorf("record %d Index = %d, want %d", i, rec.Index, i)
+		}
+		if want, ok := failed[i]; ok {
+			if rec.Value != nil {
+				t.Errorf("record %d Value = %v, want nil", i, rec.Value)
+			}
+			if !errors.Is(rec.Err, want) {
+				t.Errorf("record %d Err = %v, want %v", i, rec.Err, want)
+			}
+			continue
+		}
+		if rec.Err != nil {
+			t.Errorf("record %d Err = %v, want nil", i, rec.Err)
+		}
+		if rec.Value == nil || rec.Value.Type != "TransactionEnvelope" {
+			t.Errorf("record %d Value = %v, want TransactionEnvelope", i, rec.Value)
+		}
+	}
+}

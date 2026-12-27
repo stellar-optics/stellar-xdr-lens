@@ -56,6 +56,68 @@ cd stellar-xdr-lens
 go build ./cmd/lens
 ```
 
+### Prebuilt releases and verification
+
+Tagged releases publish draft-then-final GitHub releases with binaries for
+Linux, macOS and Windows on x86_64 and arm64. Archives are `tar.gz` except on
+Windows, which uses `zip` and contains `lens.exe`.
+
+```sh
+# Download the archive and checksums for a specific version (replace OS/ARCH)
+gh release download v0.1.0 --repo stellar-optics/stellar-xdr-lens \
+  --pattern 'lens_Linux_x86_64.tar.gz' \
+  --pattern 'checksums.txt'
+```
+
+Archive names are `lens_<OS>_<arch>.tar.gz` (or `.zip` on Windows), where
+`<OS>` is `Linux`, `Darwin` or `Windows` and `<arch>` is `x86_64` or `arm64`.
+Verify the checksum before extracting:
+
+```sh
+sha256sum --check --ignore-missing checksums.txt
+# macOS: shasum -a 256 --check --ignore-missing checksums.txt
+```
+
+The same release includes an SPDX JSON SBOM per archive, named
+`<archive>.sbom.json` (for example `lens_Linux_x86_64.tar.gz.sbom.json`).
+Inspect it with any SPDX tool or as JSON:
+
+```sh
+gh release download v0.1.0 --repo stellar-optics/stellar-xdr-lens \
+  --pattern 'lens_Linux_x86_64.tar.gz.sbom.json'
+syft scan sbom:lens_Linux_x86_64.tar.gz.sbom.json
+# or: jq '.packages[] | {name, versionInfo, licenseConcluded}' <file>.sbom.json
+```
+
+Each release archive and SBOM listed in `checksums.txt` is covered by a GitHub
+build provenance attestation for the exact release asset digest. Verify a
+downloaded archive with the GitHub CLI:
+
+```sh
+gh attestation verify lens_Linux_x86_64.tar.gz \
+  --repo stellar-optics/stellar-xdr-lens
+```
+
+The attestation proves which repository, workflow, tag and commit built the
+artifact. You can also download the attached provenance bundle
+(`provenance.intoto.jsonl`) from the release page and inspect it as JSON. The
+workflow uses only the repository's built-in `GITHUB_TOKEN`; it needs no
+maintainer secrets.
+
+The binary's version and commit come from the release tag and the tagged
+commit. Check them locally after extracting:
+
+```sh
+./lens version --json
+# {"version":"v0.1.0","commit":"<40-char tagged commit>",
+#  "date":"<commit timestamp>","go_version":"go1.25.x"}
+```
+
+`lens version` reports `internal/cli.Version`, `Commit` and `Date`, injected by
+GoReleaser with `-X`, so the tag, the binary's `version` and the release
+metadata match. Local `make build` and `go install` stamps the same fields
+from the local git checkout.
+
 Everything runs offline. `lens` makes no network calls, which makes it safe on
 unsigned transactions and deterministic in CI.
 
@@ -651,6 +713,21 @@ Contract ID  CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75
 the same asset has a different contract address on each network. `--json`
 emits the details with camelCase keys.
 
+### `lens fingerprint` — identify a value by content
+
+`lens fingerprint` hashes the canonical XDR of a value and prefixes the type, so
+the same value has the same fingerprint whether it arrives as base64 or hex:
+
+```console
+$ lens fingerprint --file testdata/tx_success.env.txt
+TransactionEnvelope:sha256:ca08df3f5f8d1f310d4968aa9262c09ec5f223ed850efc9e3eb73b93a5156413
+$ lens fingerprint --algorithm=blake2b --file testdata/tx_success.env.txt
+TransactionEnvelope:blake2b:0d6da02e683250c77bd388146c7e26daf02dad71f8f2b87cd294070754c997f5
+```
+
+It is not a transaction hash: it covers the signatures and ignores the network.
+`lens hash` computes the hash a ledger records.
+
 ### `lens types` — what can it decode?
 
 `lens types` lists the registered type names. `--json` adds the category, a
@@ -736,7 +813,8 @@ visible to `registerCompletions(root)`, which is called from `newRootCmd`.
 
 ### Piping and scripting
 
-`lens` reads from an argument, a `--file`, or stdin, so it composes:
+`lens` reads from an argument, a `--file`, or stdin, so it composes. `decode`,
+`explain`, `diff` and `lint` also read from an environment variable with `--env`:
 
 ```sh
 # If you already have a Horizon response, pipe its XDR field into lens
@@ -750,6 +828,11 @@ lens decode --json "$XDR" | jq -r '.value.V1.Tx.Fee'
 # Gate a deployment on the transaction having succeeded
 # (exit 2 = the transaction failed, exit 3 = undecodable XDR)
 lens explain "$ENV" --result "$RES" --fail-on-error
+
+# Read payloads that CI or a container passes as environment variables
+lens decode --env TX_ENVELOPE
+lens explain --env TX_ENVELOPE --result-env TX_RESULT
+lens diff --env TX_BEFORE --env TX_AFTER
 
 # Hexadecimal input support
 lens decode --hex "0x00000000..."
@@ -787,12 +870,17 @@ The `--json` output has a documented, stable shape:
 
 ```json
 {
+  "schemaVersion": 1,
   "type": "TransactionResult",
   "value": { "FeeCharged": 13355, "Result": { "Code": "TransactionResultCodeTxFeeBumpInnerFailed" } }
 }
 ```
 
 Absent union arms are omitted rather than emitted as `null`, so `jq` paths stay short.
+
+All top-level JSON objects carry `"schemaVersion": 1` and have draft 2020-12
+schemas under [`docs/schema/`](docs/schema/). Additive changes keep the version;
+breaking changes bump it. See the [CLI user guide](docs/cli/user_guide.md#machine-readable-json-and-schemas).
 
 `explain --json` has its own documented shape, in camelCase to match Horizon
 and Soroban RPC:

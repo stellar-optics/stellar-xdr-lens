@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -809,5 +810,41 @@ func TestDetectRaw32BytePayloads(t *testing.T) {
 				t.Errorf("Type = %q, want LedgerKeyTtl", v.Type)
 			}
 		})
+	}
+}
+
+// TestDecodeReturnsDetectWinner checks that Decode, which builds a tree for
+// the winning candidate only, returns exactly the value Detect ranks first.
+func TestDecodeReturnsDetectWinner(t *testing.T) {
+	t.Parallel()
+
+	paths, err := filepath.Glob(filepath.Join(fixtureDir, "*.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, path := range paths {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := strings.TrimSpace(string(b))
+		cands, err := lens.Detect(payload)
+		if err != nil {
+			continue
+		}
+		got, err := lens.Decode(payload)
+		if err != nil {
+			t.Errorf("%s: Decode() error = %v, but Detect() succeeded", filepath.Base(path), err)
+			continue
+		}
+		want := cands[0].Value
+		if got.Type != want.Type || !reflect.DeepEqual(got.Node, want.Node) || !reflect.DeepEqual(got.Raw, want.Raw) {
+			t.Errorf("%s: Decode() = %s, want Detect()[0] = %s with an identical tree", filepath.Base(path), got.Type, want.Type)
+		}
+		checked++
+	}
+	if checked < 50 {
+		t.Fatalf("compared only %d fixtures", checked)
 	}
 }

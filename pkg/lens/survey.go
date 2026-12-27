@@ -21,8 +21,8 @@ import (
 // array. Node ids, certificate keys and signatures already render as strkey
 // addresses and hex through the SCP and overlay enrichments.
 func init() {
-	enricherFor[reflect.TypeOf(xdr.SurveyMessageCommandType(0))] = enrichSurveyCommandType
-	enricherFor[reflect.TypeOf(xdr.EncryptedBody(nil))] = enrichEncryptedBody
+	registerEnricher(reflect.TypeOf(xdr.SurveyMessageCommandType(0)), enrichSurveyCommandType)
+	registerEnricher(reflect.TypeOf(xdr.EncryptedBody(nil)), enrichEncryptedBody)
 
 	// Every survey message names the ledger it surveys; the field is a bare
 	// Uint32, so the note is what turns it into a fact worth reading.
