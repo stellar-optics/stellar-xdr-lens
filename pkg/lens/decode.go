@@ -67,6 +67,10 @@ var detectExcluded = map[string]bool{
 	"TimeBounds": true,
 	// LedgerBounds {Uint32, Uint32} = exactly 8 bytes; matches many small structs.
 	"LedgerBounds": true,
+	// ConfigUpgradeSet starts with a length word, so a four-byte payload of
+	// zeroes is a valid empty proposal and would match unrelated enum values.
+	// Network upgrade proposals are decoded with --type ConfigUpgradeSet.
+	"ConfigUpgradeSet": true,
 }
 
 // registryMu guards registry for concurrent access.
@@ -186,6 +190,10 @@ var registry = []xdrType{
 	{"ContractCodeEntry", func() any { return new(xdr.ContractCodeEntry) }, 5},
 	{"ContractDataEntry", func() any { return new(xdr.ContractDataEntry) }, 5},
 	{"ConfigSettingEntry", func() any { return new(xdr.ConfigSettingEntry) }, 5},
+	// A network upgrade proposal is a list of updated ConfigSettingEntry values.
+	// It ranks just below the single entry: a lone entry is the more common
+	// payload, and the set's leading length word makes short inputs ambiguous.
+	{"ConfigUpgradeSet", func() any { return new(xdr.ConfigUpgradeSet) }, 4},
 
 	// DEX trade execution records. ClaimOfferAtom appears inside operation
 	// results when offers cross; V0 is the legacy form with a raw ed25519 key.

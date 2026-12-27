@@ -123,6 +123,8 @@ var typeDocs = map[string]typeDoc{
 		"One Soroban contract data entry: its key, value and storage durability."},
 	"ConfigSettingEntry": {categoryLedgerEntry,
 		"A Soroban config setting entry: its ID, fee/rent parameters, and storage durability."},
+	"ConfigUpgradeSet": {categorySoroban,
+		"A network upgrade proposal: the ConfigSettingEntry values a validator vote would apply."},
 	"ContractEvent": {categorySoroban,
 		"An event emitted by a Soroban contract."},
 	"DataEntry": {categoryLedgerEntry,
