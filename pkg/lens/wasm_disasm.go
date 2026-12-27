@@ -410,7 +410,7 @@ func parseSection(mod *wASMModule, secID byte, data []byte) error {
 				if mod.ImportedFuncCount > maxWASMFunctions {
 					return fmt.Errorf("%w: imported function count exceeds limit (%d)", ErrWASMTooComplex, maxWASMFunctions)
 				}
-				if int(typeIdx) < len(mod.Types) {
+				if uint64(typeIdx) < uint64(len(mod.Types)) {
 					imp.Signature = mod.Types[typeIdx].Signature()
 				}
 			case exportKindTable:
@@ -604,11 +604,11 @@ func readI32Leb128(r io.ByteReader) (int32, error) {
 }
 
 func resolveFunctionSignature(mod *wASMModule, funcIdx uint32) (string, *wASMFunctionType) {
-	if int(funcIdx) < mod.ImportedFuncCount {
+	if uint64(funcIdx) < uint64(mod.ImportedFuncCount) {
 		for _, imp := range mod.Imports {
 			if imp.Kind == ExportKindFunction {
 				if funcIdx == 0 {
-					if int(imp.TypeIndex) < len(mod.Types) {
+					if uint64(imp.TypeIndex) < uint64(len(mod.Types)) {
 						ft := &mod.Types[imp.TypeIndex]
 						return ft.Signature(), ft
 					}
@@ -619,10 +619,10 @@ func resolveFunctionSignature(mod *wASMModule, funcIdx uint32) (string, *wASMFun
 		}
 	}
 
-	definedIdx := int(funcIdx) - mod.ImportedFuncCount
-	if definedIdx >= 0 && definedIdx < len(mod.Functions) {
+	definedIdx := int64(funcIdx) - int64(mod.ImportedFuncCount)
+	if definedIdx >= 0 && uint64(definedIdx) < uint64(len(mod.Functions)) {
 		typeIdx := mod.Functions[definedIdx]
-		if int(typeIdx) < len(mod.Types) {
+		if uint64(typeIdx) < uint64(len(mod.Types)) {
 			ft := &mod.Types[typeIdx]
 			return ft.Signature(), ft
 		}

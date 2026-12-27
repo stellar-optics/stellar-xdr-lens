@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
@@ -796,6 +797,235 @@ func TestParseContractSpecJSONComposites(t *testing.T) {
 	if got != want {
 		t.Errorf("signature = %q, want %q", got, want)
 	}
+}
+
+func TestParseSpecEntry(t *testing.T) {
+	t.Parallel()
+
+	contractID, err := strkey.Encode(strkey.VersionByteContract, bytes.Repeat([]byte{0x11}, 32))
+	if err != nil {
+		t.Fatalf("strkey.Encode: %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		raw     string
+		wantID  string
+		wantP   string
+		wantErr bool
+	}{
+		{name: "bare relative path", raw: "contract.wasm", wantID: "", wantP: "contract.wasm"},
+		{name: "bare unix path", raw: "/tmp/contract.wasm", wantID: "", wantP: "/tmp/contract.wasm"},
+		{name: "bare windows path", raw: `C:\tmp\contract.wasm`, wantID: "", wantP: `C:\tmp\contract.wasm`},
+		{name: "contract keyed unix path", raw: contractID + ":contract.wasm", wantID: contractID, wantP: "contract.wasm"},
+		{name: "contract keyed windows path", raw: contractID + `:C:\tmp\contract.wasm`, wantID: contractID, wantP: `C:\tmp\contract.wasm`},
+		{name: "empty value", raw: "", wantErr: true},
+		{name: "missing contract id", raw: ":contract.wasm", wantErr: true},
+		{name: "missing path", raw: contractID + ":", wantErr: true},
+		{name: "invalid contract id", raw: "CINVALID:contract.wasm", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotID, gotP, err := lens.ParseSpecEntry(tc.raw)
+			if tc.wantErr {
+				if !errors.Is(err, lens.ErrInvalidArgument) {
+					t.Fatalf("ParseSpecEntry(%q) err = %v, want ErrInvalidArgument", tc.raw, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseSpecEntry(%q) unexpected error: %v", tc.raw, err)
+			}
+			if gotID != tc.wantID || gotP != tc.wantP {
+				t.Errorf("ParseSpecEntry(%q) = (%q, %q), want (%q, %q)", tc.raw, gotID, gotP, tc.wantID, tc.wantP)
+			}
+		})
+	}
+}
+
+func TestContractSpecSetMultiContractEventsAndCalls(t *testing.T) {
+	t.Parallel()
+
+	specAJSON := `[{"udt_struct_v0":{"doc":"","lib":"","name":"OrderA","fields":[{"doc":"","name":"price","type_":"u32"},{"doc":"","name":"qty","type_":"u32"}]}},{"udt_enum_v0":{"doc":"","lib":"","name":"Side","cases":[{"doc":"","name":"Buy","value":0},{"doc":"","name":"Sell","value":1}]}},{"function_v0":{"doc":"","name":"place","inputs":[{"doc":"","name":"order","type_":{"udt":{"name":"OrderA"}}},{"doc":"","name":"side","type_":{"udt":{"name":"Side"}}}],"outputs":[]}}]`
+	specBJSON := `[{"udt_struct_v0":{"doc":"","lib":"","name":"PointB","fields":[{"doc":"","name":"x","type_":"u32"},{"doc":"","name":"y","type_":"u32"}]}}]`
+
+	specA, err := lens.ParseContractSpec([]byte(specAJSON))
+	if err != nil {
+		t.Fatalf("ParseContractSpec(A): %v", err)
+	}
+	specB, err := lens.ParseContractSpec([]byte(specBJSON))
+	if err != nil {
+		t.Fatalf("ParseContractSpec(B): %v", err)
+	}
+
+	var idABytes, idBBytes, idCBytes xdr.ContractId
+	idABytes[0] = 0xAA
+	idBBytes[0] = 0xBB
+	idCBytes[0] = 0xCC
+
+	idA, _ := strkey.Encode(strkey.VersionByteContract, idABytes[:])
+	idB, _ := strkey.Encode(strkey.VersionByteContract, idBBytes[:])
+
+	set := lens.NewContractSpecSet()
+	set.Add(idA, specA)
+	set.Add(idB, specB)
+
+	orderMap := specMap(
+		xdr.ScMapEntry{Key: specSym("price"), Val: specU32(42)},
+		xdr.ScMapEntry{Key: specSym("qty"), Val: specU32(5)},
+	)
+	pointMap := specMap(
+		xdr.ScMapEntry{Key: specSym("x"), Val: specU32(3)},
+		xdr.ScMapEntry{Key: specSym("y"), Val: specU32(4)},
+	)
+
+	events := []xdr.ContractEvent{
+		{
+			ContractId: &idABytes,
+			Type:       xdr.ContractEventTypeContract,
+			Body: xdr.ContractEventBody{
+				V: 0,
+				V0: &xdr.ContractEventV0{
+					Topics: []xdr.ScVal{specSym("placed")},
+					Data:   orderMap,
+				},
+			},
+		},
+		{
+			ContractId: &idBBytes,
+			Type:       xdr.ContractEventTypeContract,
+			Body: xdr.ContractEventBody{
+				V: 0,
+				V0: &xdr.ContractEventV0{
+					Topics: []xdr.ScVal{specSym("moved")},
+					Data:   pointMap,
+				},
+			},
+		},
+		{
+			ContractId: &idCBytes,
+			Type:       xdr.ContractEventTypeContract,
+			Body: xdr.ContractEventBody{
+				V: 0,
+				V0: &xdr.ContractEventV0{
+					Topics: []xdr.ScVal{specSym("unknown")},
+					Data:   orderMap,
+				},
+			},
+		},
+	}
+
+	opMeta := xdr.OperationMetaV2{Events: events}
+	b64, err := xdr.MarshalBase64(opMeta)
+	if err != nil {
+		t.Fatalf("MarshalBase64: %v", err)
+	}
+	val, err := lens.DecodeAs(b64, "OperationMetaV2")
+	if err != nil {
+		t.Fatalf("DecodeAs: %v", err)
+	}
+	lens.EnrichWithSpecs(val, set)
+
+	evList := val.Node.Child("Events")
+	if evList == nil || len(evList.Children) != 3 {
+		t.Fatalf("expected 3 events, got %v", evList)
+	}
+	dataA := evList.Children[0].Find("Body.V0.Data")
+	if got := dataA.Child("Type").Note; got != "OrderA" {
+		t.Errorf("event A Type note = %q, want OrderA", got)
+	}
+	dataB := evList.Children[1].Find("Body.V0.Data")
+	if got := dataB.Child("Type").Note; got != "PointB" {
+		t.Errorf("event B Type note = %q, want PointB", got)
+	}
+	// Unknown contract C must NOT inherit spec A or spec B.
+	dataC := evList.Children[2].Find("Body.V0.Data")
+	if got := dataC.Child("Type").Note; got != "" {
+		t.Errorf("event C Type note = %q, want empty (no cross-contract leakage)", got)
+	}
+
+	// Verify ApplyToSummary enriches InvokeContract detail and diagnostic events.
+	source := xdr.MustMuxedAddress("GCJNHFXJEQEY54NPKU4DBMT5WOBJUHMYSFBDAQF4OMTEGJN4BQU7ZST6")
+	env := xdr.TransactionEnvelope{
+		Type: xdr.EnvelopeTypeEnvelopeTypeTx,
+		V1: &xdr.TransactionV1Envelope{Tx: xdr.Transaction{
+			SourceAccount: source,
+			Fee:           100,
+			SeqNum:        1,
+			Operations: []xdr.Operation{{Body: xdr.OperationBody{
+				Type: xdr.OperationTypeInvokeHostFunction,
+				InvokeHostFunctionOp: &xdr.InvokeHostFunctionOp{HostFunction: xdr.HostFunction{
+					Type: xdr.HostFunctionTypeHostFunctionTypeInvokeContract,
+					InvokeContract: &xdr.InvokeContractArgs{
+						ContractAddress: xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &idABytes},
+						FunctionName:    "place",
+						Args:            []xdr.ScVal{orderMap, specU32(1)},
+					},
+				}},
+			}}},
+		}},
+	}
+	envB64, err := xdr.MarshalBase64(env)
+	if err != nil {
+		t.Fatalf("MarshalBase64(env): %v", err)
+	}
+	envVal, err := lens.DecodeAs(envB64, "TransactionEnvelope")
+	if err != nil {
+		t.Fatalf("DecodeAs(env): %v", err)
+	}
+	summary, err := lens.Explain(envVal)
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	set.ApplyToSummary(summary, envVal, nil)
+	wantDetail := "order: OrderA{price: 42, qty: 5}, side: Side::Sell"
+	if !strings.Contains(summary.Operations[0].Detail, wantDetail) {
+		t.Errorf("summary op detail = %q, want substring %q", summary.Operations[0].Detail, wantDetail)
+	}
+}
+
+func loadContractWASMFixtureBytes(t testing.TB, name string) []byte {
+	t.Helper()
+	b64Bytes, err := os.ReadFile(filepath.Join("..", "..", "testdata", name))
+	if err != nil {
+		return nil
+	}
+	val, err := lens.DecodeAs(strings.TrimSpace(string(b64Bytes)), "ContractCodeEntry")
+	if err != nil {
+		return nil
+	}
+	entry, ok := val.Raw.(*xdr.ContractCodeEntry)
+	if !ok || entry == nil {
+		return nil
+	}
+	return entry.Code
+}
+
+// FuzzExtractSpecs fuzzes contract spec extraction and parsing across raw XDR,
+// JSON spec exports, base64 payloads, and WASM contractspecv0 sections.
+func FuzzExtractSpecs(f *testing.F) {
+	_, rawSpec := buildSampleSpecEntries()
+	f.Add([]byte{})
+	f.Add(rawSpec)
+	f.Add([]byte(base64.StdEncoding.EncodeToString(rawSpec)))
+	f.Add([]byte(fixtureSpecJSON))
+	f.Add(buildMockWasm(rawSpec))
+	f.Add([]byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x06, 0xFF, 0xFF, 0xFF, 0xFF, 0x07})
+
+	for _, fixture := range []string{"contract_code.txt", "contract_code_v1.txt"} {
+		if code := loadContractWASMFixtureBytes(f, fixture); len(code) > 0 {
+			f.Add(code)
+		}
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _ = lens.ExtractWasmContractSpec(data)
+		cs, err := lens.ParseContractSpec(data)
+		if err == nil && cs != nil {
+			_ = lens.FormatContractSpec(cs.Entries)
+		}
+	})
 }
 
 func TestParseContractSpecJSONErrors(t *testing.T) {

@@ -40,6 +40,7 @@ func newExplainCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Com
 		ledgerCloseMs  int
 		previousArg    string
 		previousFile   string
+		specFlags      []string
 	)
 
 	cmd := &cobra.Command{
@@ -102,7 +103,11 @@ when a previous ConfigUpgradeSet is supplied with --previous or
 
   # Network upgrade proposal, with and without a previous baseline
   lens explain --type ConfigUpgradeSet "$UPGRADE_SET"
-  lens explain --type ConfigUpgradeSet "$UPGRADE_SET" --previous "$CURRENT_SET"`,
+  lens explain --type ConfigUpgradeSet "$UPGRADE_SET" --previous "$CURRENT_SET"
+
+  # Name Soroban arguments and event fields using contract specs
+  lens explain "$ENVELOPE" --spec CXXX:contract.wasm
+  lens explain "$ENVELOPE" --result "$RESULT" --meta "$META" --spec CAAA:a.wasm --spec CBBB:b.wasm`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if ledgerCloseMs < 0 {
@@ -172,6 +177,14 @@ when a previous ConfigUpgradeSet is supplied with --previous or
 			if metaVal != nil {
 				lens.AttachDiagnosticEvents(summary, lens.DiagnosticEventsFromValue(metaVal))
 				lens.AttachAssetEvents(summary, lens.AssetEventsFromValue(metaVal))
+			}
+
+			if len(specFlags) > 0 {
+				specSet, err := lens.LoadContractSpecSet(specFlags)
+				if err != nil {
+					return fmt.Errorf("loading contract spec: %w", err)
+				}
+				specSet.ApplyToSummary(summary, primary, metaVal)
 			}
 
 			var breakdown *lens.ResourceBreakdown
@@ -423,6 +436,8 @@ when a previous ConfigUpgradeSet is supplied with --previous or
 		"base64 ConfigUpgradeSet to compare against; only valid with a ConfigUpgradeSet payload")
 	cmd.Flags().StringVar(&previousFile, "previous-file", "",
 		"read the previous ConfigUpgradeSet from a file; only valid with a ConfigUpgradeSet payload")
+	cmd.Flags().StringArrayVar(&specFlags, "spec", nil,
+		"contract spec as <path> or <contract-id>:<path> (repeatable); accepts WASM, JSON spec export or ScSpecEntry files")
 
 	return cmd
 }

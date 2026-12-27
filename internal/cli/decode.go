@@ -32,7 +32,7 @@ func newDecodeCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comm
 		asCSV         bool
 		csvRaw        bool
 		interactive   bool
-		specPath      string
+		specFlags     []string
 		formatName    string
 		network       string
 		typeName      string
@@ -73,10 +73,11 @@ Use --summary for single-line output suited for grep and shell pipelines.
 Use --txrep for SEP-0011 human-readable representation of transaction envelopes.
 Use --csv for a flat, RFC 4180 row of the high-level transaction fields, which
 is what batch exports concatenate (see pkg/lens/format for the batch API).
-Use --spec to supply a contract WASM, or the JSON spec export printed by
-'stellar contract info interface --output json', so Soroban values render with
-the contract's struct field names, union cases and enum variants; values the
-spec does not describe keep their wire shape.
+Use --spec to supply a contract WASM, JSON spec export (printed by
+'stellar contract info interface --output json'), or ScSpecEntry file, so
+Soroban values render with the contract's struct field names, union cases and
+enum variants; values the spec does not describe keep their wire shape. Repeat
+--spec with contract-id:path to map multiple contracts in one payload.
 Use --validate-only to check syntax without building or rendering the tree,
 which is the fast path for ingestion pipelines.
 Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
@@ -93,6 +94,8 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
   lens decode --format latex "$XDR" > table.tex
   lens decode --format dot "$XDR" | dot -Tsvg > graph.svg
   lens decode --spec contract.wasm "$XDR"
+  lens decode --spec CXXX:contract.wasm "$XDR"
+  lens decode --spec CAAA:token.wasm --spec CBBB:pool.wasm "$XDR"
   lens decode --spec contract.json --type ScVal "$SCVAL"
   lens decode --interactive "$XDR"
   lens decode --type TransactionResult "$XDR"
@@ -182,6 +185,15 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 
 			if formatName == "table" && batchPattern == "" && !listCands && !inspectWASM && selectPath == "" && !rawOutput && !interactive {
 				return runTableInput(stdout, firstArg(args), g.file, stdin, typeName, isHex, columnsExpr)
+			}
+
+			var specSet *lens.ContractSpecSet
+			if len(specFlags) > 0 {
+				var err error
+				specSet, err = lens.LoadContractSpecSet(specFlags)
+				if err != nil {
+					return fmt.Errorf("loading contract spec: %w", err)
+				}
 			}
 
 			isTreeFormat := formatName == "tree"
@@ -303,12 +315,8 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					}
 				}
 
-				if specPath != "" {
-					spec, err := lens.LoadContractSpecFile(specPath)
-					if err != nil {
-						return "", fmt.Errorf("loading contract spec: %w", err)
-					}
-					spec.ApplyToValue(value)
+				if specSet != nil {
+					specSet.ApplyToValue(value)
 				}
 
 				if interactive {
@@ -422,7 +430,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().BoolVar(&csvRaw, "csv-raw", false, "with --csv, do not escape cells that spreadsheets would run as formulas")
 	cmd.Flags().BoolVar(&asCSV, "csv", false, "deprecated alias for --format csv")
 	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "explore the decoded tree interactively")
-	cmd.Flags().StringVar(&specPath, "spec", "", "path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
+	cmd.Flags().StringArrayVar(&specFlags, "spec", nil, "contract spec as <path> or <contract-id>:<path> (repeatable); accepts WASM, JSON spec export or ScSpecEntry files")
 	cmd.Flags().StringVar(&formatName, "format", "",
 		fmt.Sprintf("output format: %s", format.DefaultRegistry.QuotedNames(format.CapValue)))
 	cmd.Flags().StringVar(&fieldsExpr, "fields", "", `comma-separated field paths to select for JSON output (e.g., "Tx.Operations[*].Body.Type,Tx.Fee")`)
@@ -503,8 +511,8 @@ func resolveOutputExt(asJSON, asYAML, asSummary, asTxRep, asCSV bool, formatName
 
 func newExploreCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Command {
 	var (
-		typeName string
-		specPath string
+		typeName  string
+		specFlags []string
 	)
 
 	cmd := &cobra.Command{
@@ -530,12 +538,12 @@ Use arrow keys or j/k to navigate, Enter or Space to toggle node expansion,
 				return err
 			}
 
-			if specPath != "" {
-				spec, err := lens.LoadContractSpecFile(specPath)
+			if len(specFlags) > 0 {
+				specSet, err := lens.LoadContractSpecSet(specFlags)
 				if err != nil {
 					return fmt.Errorf("loading contract spec: %w", err)
 				}
-				spec.ApplyToValue(value)
+				specSet.ApplyToValue(value)
 			}
 
 			palette, err := paletteForOutput(stdout, g.color)
@@ -549,8 +557,8 @@ Use arrow keys or j/k to navigate, Enter or Space to toggle node expansion,
 
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
 		"decode as this XDR type instead of detecting it")
-	cmd.Flags().StringVar(&specPath, "spec", "",
-		"path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
+	cmd.Flags().StringArrayVar(&specFlags, "spec", nil,
+		"contract spec as <path> or <contract-id>:<path> (repeatable); accepts WASM, JSON spec export or ScSpecEntry files")
 
 	return cmd
 }
