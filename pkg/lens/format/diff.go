@@ -206,13 +206,14 @@ type DiffChangeDoc struct {
 
 // DiffDocument represents the full structured diff in the stable JSON schema.
 type DiffDocument struct {
-	LeftType  string          `json:"left_type"`
-	RightType string          `json:"right_type"`
-	Equal     bool            `json:"equal"`
-	Summary   string          `json:"summary"`
-	Changes   []DiffChangeDoc `json:"changes"`
-	Redacted  []string        `json:"redacted,omitempty"`
-	Warnings  []string        `json:"warnings,omitempty"`
+	SchemaVersion int             `json:"schemaVersion"`
+	LeftType      string          `json:"left_type"`
+	RightType     string          `json:"right_type"`
+	Equal         bool            `json:"equal"`
+	Summary       string          `json:"summary"`
+	Changes       []DiffChangeDoc `json:"changes"`
+	Redacted      []string        `json:"redacted,omitempty"`
+	Warnings      []string        `json:"warnings,omitempty"`
 }
 
 // BuildDiffDocument converts a lens.DiffResult into the stable JSON DiffDocument.
@@ -232,13 +233,14 @@ func BuildDiffDocument(d *lens.DiffResult) DiffDocument {
 		})
 	}
 	return DiffDocument{
-		LeftType:  d.LeftType,
-		RightType: d.RightType,
-		Equal:     d.Equal(),
-		Summary:   d.Summary(),
-		Changes:   changes,
-		Redacted:  d.Redacted,
-		Warnings:  d.Warnings,
+		SchemaVersion: 1,
+		LeftType:      d.LeftType,
+		RightType:     d.RightType,
+		Equal:         d.Equal(),
+		Summary:       d.Summary(),
+		Changes:       changes,
+		Redacted:      d.Redacted,
+		Warnings:      d.Warnings,
 	}
 }
 

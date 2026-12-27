@@ -25,7 +25,7 @@ type DiagnosticDetail struct {
 
 // TrappedReason encapsulates the plain-English diagnosis of a trapped host function
 // invocation correlated with Soroban diagnostic events.
-type TrappedReason struct {
+type trappedReason struct {
 	// Trapped reports true if a contract trap or panic was identified.
 	Trapped bool `json:"trapped"`
 	// PanicMessage is the human-readable panic text extracted from diagnostic events.
@@ -48,15 +48,15 @@ type TrappedReason struct {
 
 // DecodeTrapReason inspects a slice of Soroban DiagnosticEvents to extract the
 // root cause, panic message, contract ID, and diagnostic trace of a trapped contract.
-func DecodeTrapReason(events []xdr.DiagnosticEvent) (*TrappedReason, error) {
+func decodeTrapReason(events []xdr.DiagnosticEvent) (*trappedReason, error) {
 	if len(events) == 0 {
-		return &TrappedReason{
+		return &trappedReason{
 			Trapped: false,
 			Summary: "No diagnostic events provided; unable to extract trap reason.",
 		}, nil
 	}
 
-	reason := &TrappedReason{
+	reason := &trappedReason{
 		Trapped: true,
 	}
 
@@ -344,7 +344,7 @@ func formatScAddress(addr xdr.ScAddress) string {
 }
 
 // ExtractDiagnosticEvents retrieves all DiagnosticEvents embedded within a TransactionMeta.
-func ExtractDiagnosticEvents(meta *xdr.TransactionMeta) []xdr.DiagnosticEvent {
+func extractDiagnosticEvents(meta *xdr.TransactionMeta) []xdr.DiagnosticEvent {
 	if meta == nil {
 		return nil
 	}
@@ -374,22 +374,22 @@ func DiagnosticEventsFromValue(meta *Value) []xdr.DiagnosticEvent {
 	if !ok {
 		return nil
 	}
-	return ExtractDiagnosticEvents(m)
+	return extractDiagnosticEvents(m)
 }
 
 // DecodeTrapFromMeta extracts diagnostic events from a TransactionMeta and decodes
 // the trapped host function reason.
-func DecodeTrapFromMeta(meta *xdr.TransactionMeta) (*TrappedReason, error) {
+func decodeTrapFromMeta(meta *xdr.TransactionMeta) (*trappedReason, error) {
 	if meta == nil {
 		return nil, fmt.Errorf("%w: cannot decode trap from nil TransactionMeta", ErrInvalidArgument)
 	}
-	events := ExtractDiagnosticEvents(meta)
-	return DecodeTrapReason(events)
+	events := extractDiagnosticEvents(meta)
+	return decodeTrapReason(events)
 }
 
 // CorrelateTrap inspects a TransactionResult and TransactionMeta to verify whether
 // a host function trapped, and if so, correlates the failure with diagnostic events.
-func CorrelateTrap(res *xdr.TransactionResult, meta *xdr.TransactionMeta) (*TrappedReason, error) {
+func correlateTrap(res *xdr.TransactionResult, meta *xdr.TransactionMeta) (*trappedReason, error) {
 	if res == nil {
 		return nil, fmt.Errorf("%w: cannot correlate trap from nil TransactionResult", ErrInvalidArgument)
 	}
@@ -421,7 +421,7 @@ func CorrelateTrap(res *xdr.TransactionResult, meta *xdr.TransactionMeta) (*Trap
 	}
 
 	if !trapped {
-		return &TrappedReason{
+		return &trappedReason{
 			Trapped: false,
 			Summary: "Transaction did not fail with invoke_host_function_trapped.",
 		}, nil
@@ -429,23 +429,23 @@ func CorrelateTrap(res *xdr.TransactionResult, meta *xdr.TransactionMeta) (*Trap
 
 	var events []xdr.DiagnosticEvent
 	if meta != nil {
-		events = ExtractDiagnosticEvents(meta)
+		events = extractDiagnosticEvents(meta)
 	}
 
 	if len(events) == 0 {
-		return &TrappedReason{
+		return &trappedReason{
 			Trapped: true,
 			Summary: "Contract invocation trapped, but no diagnostic events were provided to extract the panic message.",
 			Hint:    "Run transaction simulation or capture diagnostic events in TransactionMeta to view detailed panic messages.",
 		}, nil
 	}
 
-	return DecodeTrapReason(events)
+	return decodeTrapReason(events)
 }
 
 // CorrelateTrapFromValues correlates a decoded TransactionResult Value with a
 // decoded TransactionMeta Value.
-func CorrelateTrapFromValues(resVal *Value, metaVal *Value) (*TrappedReason, error) {
+func CorrelateTrapFromValues(resVal *Value, metaVal *Value) (*trappedReason, error) {
 	if resVal == nil {
 		return nil, fmt.Errorf("%w: result Value is required", ErrInvalidArgument)
 	}
@@ -461,5 +461,5 @@ func CorrelateTrapFromValues(resVal *Value, metaVal *Value) (*TrappedReason, err
 		}
 	}
 
-	return CorrelateTrap(res, meta)
+	return correlateTrap(res, meta)
 }

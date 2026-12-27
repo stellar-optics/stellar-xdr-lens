@@ -59,7 +59,7 @@ func Fingerprint(v *Value, algorithm FingerprintAlgorithm) (ValueFingerprint, er
 	default:
 		return ValueFingerprint{}, fmt.Errorf("%w: unknown fingerprint algorithm %q (want sha256 or blake2b)", ErrInvalidArgument, algorithm)
 	}
-	canonical, err := CanonicalEncode(v.Raw)
+	canonical, err := canonicalEncode(v.Raw)
 	if err != nil {
 		return ValueFingerprint{}, fmt.Errorf("fingerprinting %s: %w", v.Type, err)
 	}

@@ -11,13 +11,13 @@ import (
 // where the wire structure obscures a value's meaning. ScVal wide integers are
 // normalized to exact decimal integers; existing enrichers provide canonical
 // asset and address identifiers. Unsupported types retain structural behavior.
-func DiffSemantic(left, right *Value) (*DiffResult, error) {
+func diffSemantic(left, right *Value) (*DiffResult, error) {
 	return DiffWithOptions(left, right, DiffOptions{Semantic: true})
 }
 
 // SemanticMemoComparison evaluates whether two Memo variants carry equivalent payload
 // (e.g. MemoText "100" vs MemoId 100) and produces an informative semantic note (#127).
-func SemanticMemoComparison(left, right xdr.Memo) (equivalent bool, note string) {
+func semanticMemoComparison(left, right xdr.Memo) (equivalent bool, note string) {
 	if left.Type == xdr.MemoTypeMemoText && right.Type == xdr.MemoTypeMemoId {
 		if left.Text != nil && right.Id != nil && fmt.Sprintf("%d", *right.Id) == *left.Text {
 			return true, "memo content equivalent: MemoText matches MemoId numeric string"

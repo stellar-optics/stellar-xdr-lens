@@ -53,7 +53,7 @@ func init() {
 // IsProtocol21Code reports whether a result code (either canonical short code
 // like "tx_frozen_key_accessed" or generated constant name) was introduced in
 // Protocol 21 or Protocol 22.
-func IsProtocol21Code(codeOrConstant string) bool {
+func isProtocol21Code(codeOrConstant string) bool {
 	trimmed := strings.TrimSpace(codeOrConstant)
 	if protocol21Constants[trimmed] {
 		return true
@@ -69,7 +69,7 @@ func IsProtocol21Code(codeOrConstant string) bool {
 
 // Protocol21Reasons returns a copy of all Protocol 21 and Protocol 22 diagnostic
 // explanations, keyed by their canonical short code.
-func Protocol21Reasons() map[string]Reason {
+func protocol21Reasons() map[string]Reason {
 	res := make(map[string]Reason, len(protocol21ReasonDefinitions))
 	for constant, text := range protocol21ReasonDefinitions {
 		code := shortCode(constant)
@@ -86,8 +86,8 @@ func Protocol21Reasons() map[string]Reason {
 
 // ExplainProtocol21Code retrieves the plain-English explanation for a Protocol 21+
 // result code or constant. Returns false if the code is not a Protocol 21+ code.
-func ExplainProtocol21Code(codeOrConstant string) (Reason, bool) {
-	if !IsProtocol21Code(codeOrConstant) {
+func explainProtocol21Code(codeOrConstant string) (Reason, bool) {
+	if !isProtocol21Code(codeOrConstant) {
 		return Reason{}, false
 	}
 	// Try short code first
@@ -129,7 +129,7 @@ func ExplainHostErrorType(t xdr.ScErrorType) string {
 }
 
 // ExplainHostErrorCode returns a Reason for a standard Soroban host ScErrorCode.
-func ExplainHostErrorCode(code xdr.ScErrorCode) Reason {
+func explainHostErrorCode(code xdr.ScErrorCode) Reason {
 	switch code {
 	case xdr.ScErrorCodeScecArithDomain:
 		return Reason{
@@ -248,7 +248,7 @@ func ExplainScError(err xdr.ScError) (r Reason) {
 			}
 		}
 		code := *err.Code
-		codeReason := ExplainHostErrorCode(code)
+		codeReason := explainHostErrorCode(code)
 		return Reason{
 			Code:     codeReason.Code,
 			Constant: fmt.Sprintf("%s:%s", err.Type.String(), codeReason.Constant),

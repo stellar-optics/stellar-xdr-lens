@@ -114,7 +114,7 @@ func TTLExpiryAtWithInterval(referenceLedgerSeq, liveUntilLedgerSeq uint32, refe
 // should pass a reference they know is recent — EstimateTTLExpiry uses a
 // recorded Mainnet one. A zero liveUntilLedgerSeq means the entry has already
 // expired and has no future expiry to estimate; ok is false then.
-func TTLExpiryAt(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTime time.Time) (time.Time, bool) {
+func tTLExpiryAt(referenceLedgerSeq, liveUntilLedgerSeq uint32, referenceCloseTime time.Time) (time.Time, bool) {
 	return TTLExpiryAtWithInterval(referenceLedgerSeq, liveUntilLedgerSeq, referenceCloseTime, LedgerCloseInterval)
 }
 
@@ -129,7 +129,7 @@ func EstimateTTLExpiryWithInterval(liveUntilLedgerSeq uint32, interval time.Dura
 // liveUntilLedgerSeq expires, using the Mainnet reference ledger close
 // recorded in this package. It is offline and deterministic; the result is an
 // estimate because real close intervals vary around the target.
-func EstimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
+func estimateTTLExpiry(liveUntilLedgerSeq uint32) (time.Time, bool) {
 	return EstimateTTLExpiryWithInterval(liveUntilLedgerSeq, LedgerCloseInterval)
 }
 
@@ -158,12 +158,8 @@ func FormatTtlRemainingWithInterval(liveUntil uint32, currentLedger uint32, inte
 }
 
 // FormatTtlRemaining formats the remaining life of a Soroban entry relative to
-// the current ledger sequence. It returns a string of the form
-// "~N days remaining (K ledgers)" when the entry is still live, or
-// "EXPIRED / ARCHIVED" when liveUntil <= currentLedger. The duration estimate
-// uses LedgerCloseInterval (5 s per ledger) and is explicitly labelled as
-// approximate.
-func FormatTtlRemaining(liveUntil uint32, currentLedger uint32) string {
+// the current ledger sequence.
+func formatTtlRemaining(liveUntil uint32, currentLedger uint32) string {
 	return FormatTtlRemainingWithInterval(liveUntil, currentLedger, LedgerCloseInterval)
 }
 
@@ -323,7 +319,7 @@ func LedgerToDurationWithInterval(ledgers uint32, interval time.Duration) time.D
 
 // LedgerToDuration converts a count of ledgers to its estimated wall-clock
 // duration based on the target LedgerCloseInterval.
-func LedgerToDuration(ledgers uint32) time.Duration {
+func ledgerToDuration(ledgers uint32) time.Duration {
 	return LedgerToDurationWithInterval(ledgers, LedgerCloseInterval)
 }
 
@@ -475,7 +471,7 @@ func evictionSummary(keys []xdr.LedgerKey) string {
 // or its XDR constant, and code accepts a short result code or its XDR
 // constant. It returns an empty string when the operation type is not a state
 // archival one, the code does not belong to it, or the code is a success.
-func DiagnoseStateArchivalOp(opType string, extendTo uint32, code string) string {
+func diagnoseStateArchivalOp(opType string, extendTo uint32, code string) string {
 	r, ok := stateArchivalReason(code)
 	if !ok || r.Success {
 		return ""

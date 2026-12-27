@@ -16,7 +16,7 @@ import (
 //   - "Window duration: 300s (5m 0s) [Expires: 2026-11-19T15:30:00Z]"
 //   - "No expiration (unbounded max time)"
 //   - "Instantaneous window (minTime == maxTime)"
-func FormatTimeBoundsDuration(tb xdr.TimeBounds) string {
+func formatTimeBoundsDuration(tb xdr.TimeBounds) string {
 	minTime := int64(tb.MinTime)
 	maxTime := int64(tb.MaxTime)
 
@@ -35,6 +35,12 @@ func FormatTimeBoundsDuration(tb xdr.TimeBounds) string {
 	expiry := time.Unix(maxTime, 0).UTC().Format(time.RFC3339)
 	return fmt.Sprintf("Window duration: %ds (%s) [Expires: %s]",
 		int64(dur.Seconds()), dur.String(), expiry)
+}
+
+// formatLedgerBoundsDuration produces a human-readable note for an
+// xdr.LedgerBounds value using the default LedgerCloseInterval.
+func formatLedgerBoundsDuration(lb xdr.LedgerBounds) string {
+	return FormatLedgerBoundsDurationWithInterval(lb, LedgerCloseInterval)
 }
 
 // FormatLedgerBoundsDurationWithInterval produces a human-readable note for an
@@ -56,23 +62,13 @@ func FormatLedgerBoundsDurationWithInterval(lb xdr.LedgerBounds, interval time.D
 		span, approxSecs, interval.String())
 }
 
-// FormatLedgerBoundsDuration produces a human-readable note for an
-// xdr.LedgerBounds value.
-//
-// Examples:
-//   - "Ledger window: 10 ledgers (~50s at 5s/ledger)"
-//   - "No ledger expiration (unbounded max ledger)"
-func FormatLedgerBoundsDuration(lb xdr.LedgerBounds) string {
-	return FormatLedgerBoundsDurationWithInterval(lb, LedgerCloseInterval)
-}
-
 func init() {
 	nodeHooks[reflect.TypeOf(xdr.TimeBounds{})] = func(n *Node, v any) {
 		tb, ok := v.(xdr.TimeBounds)
 		if !ok || n.Note != "" {
 			return
 		}
-		n.Note = FormatTimeBoundsDuration(tb)
+		n.Note = formatTimeBoundsDuration(tb)
 	}
 
 	nodeHooksWithOptions[reflect.TypeOf(xdr.LedgerBounds{})] = func(n *Node, v any, opts EnrichOptions) {

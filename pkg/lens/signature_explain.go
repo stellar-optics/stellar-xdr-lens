@@ -12,7 +12,7 @@ import (
 // AccountMerge and SetOptions; everything else is medium.
 const (
 	// ThresholdLevelLow marks low-threshold operations.
-	ThresholdLevelLow = "low"
+	thresholdLevelLow = "low"
 	// ThresholdLevelMedium marks medium-threshold operations.
 	ThresholdLevelMedium = "medium"
 	// ThresholdLevelHigh marks high-threshold operations.
@@ -20,7 +20,7 @@ const (
 )
 
 // SignerInfo describes one signer on an account and whether it signed.
-type SignerInfo struct {
+type signerInfo struct {
 	// Address is the strkey form of the signer key.
 	Address string `json:"address"`
 	// Weight is the signer's configured weight.
@@ -33,7 +33,7 @@ type SignerInfo struct {
 
 // SignatureDiagnosis explains whether the supplied signatures meet an
 // account's signing threshold.
-type SignatureDiagnosis struct {
+type signatureDiagnosis struct {
 	// RequiredThreshold is the weight threshold the signatures must reach.
 	RequiredThreshold uint8 `json:"requiredThreshold"`
 	// ThresholdLevel names the level the threshold was taken from.
@@ -45,7 +45,7 @@ type SignatureDiagnosis struct {
 	// Sufficient reports whether the accumulated weight meets the threshold.
 	Sufficient bool `json:"sufficient"`
 	// Signers lists every known signer and whether it signed.
-	Signers []SignerInfo `json:"signers,omitempty"`
+	Signers []signerInfo `json:"signers,omitempty"`
 	// UnknownSignatures counts supplied signatures that match no known signer.
 	UnknownSignatures int `json:"unknownSignatures,omitempty"`
 	// Summary is a plain-English account of the shortfall or success.
@@ -58,13 +58,13 @@ type SignatureDiagnosis struct {
 // "high") for an operation type, following the Stellar protocol mapping: low
 // for AllowTrust, SetTrustLineFlags, BumpSequence and ClaimClaimableBalance;
 // high for AccountMerge and SetOptions; medium for everything else.
-func OperationThresholdLevel(opType xdr.OperationType) string {
+func operationThresholdLevel(opType xdr.OperationType) string {
 	switch opType {
 	case xdr.OperationTypeAllowTrust,
 		xdr.OperationTypeSetTrustLineFlags,
 		xdr.OperationTypeBumpSequence,
 		xdr.OperationTypeClaimClaimableBalance:
-		return ThresholdLevelLow
+		return thresholdLevelLow
 	case xdr.OperationTypeAccountMerge,
 		xdr.OperationTypeSetOptions:
 		return ThresholdLevelHigh
@@ -84,10 +84,10 @@ func AccountThresholds(entry *xdr.AccountEntry) (master, low, med, high uint8) {
 
 // RequiredThresholdForLevel returns the configured threshold for a level name
 // ("low", "medium" or "high"). Unknown levels fall back to medium.
-func RequiredThresholdForLevel(entry *xdr.AccountEntry, level string) uint8 {
+func requiredThresholdForLevel(entry *xdr.AccountEntry, level string) uint8 {
 	_, low, med, high := AccountThresholds(entry)
 	switch strings.ToLower(strings.TrimSpace(level)) {
-	case ThresholdLevelLow:
+	case thresholdLevelLow:
 		return low
 	case ThresholdLevelHigh:
 		return high
@@ -140,7 +140,7 @@ func SignerHint(key xdr.SignerKey) (xdr.SignatureHint, error) {
 // offline. Each supplied signature can satisfy at most one signer; signatures
 // matching no known signer are counted as unknown rather than failing the
 // whole diagnosis.
-func DiagnoseSignatures(entry *xdr.AccountEntry, signatures []xdr.DecoratedSignature, requiredThreshold uint8) (*SignatureDiagnosis, error) {
+func diagnoseSignatures(entry *xdr.AccountEntry, signatures []xdr.DecoratedSignature, requiredThreshold uint8) (*signatureDiagnosis, error) {
 	if entry == nil {
 		return nil, fmt.Errorf("%w: cannot diagnose signatures of nil AccountEntry", ErrInvalidArgument)
 	}
@@ -148,20 +148,20 @@ func DiagnoseSignatures(entry *xdr.AccountEntry, signatures []xdr.DecoratedSigna
 
 	// Build the known signer list: master key first (when it has weight),
 	// then every configured signer.
-	var signers []SignerInfo
+	var signers []signerInfo
 	masterAddr := ""
 	if aid, err := entry.AccountId.GetAddress(); err == nil && aid != "" {
 		masterAddr = aid
 	}
 	if master > 0 {
-		signers = append(signers, SignerInfo{Address: masterAddr, Weight: uint32(master), IsMaster: true})
+		signers = append(signers, signerInfo{Address: masterAddr, Weight: uint32(master), IsMaster: true})
 	}
 	for _, s := range entry.Signers {
 		addr := ""
 		if a, err := s.Key.GetAddress(); err == nil {
 			addr = a
 		}
-		signers = append(signers, SignerInfo{Address: addr, Weight: uint32(s.Weight)})
+		signers = append(signers, signerInfo{Address: addr, Weight: uint32(s.Weight)})
 	}
 
 	// Index signers by hint. Collisions on 4-byte hints are possible in
@@ -213,7 +213,7 @@ func DiagnoseSignatures(entry *xdr.AccountEntry, signatures []xdr.DecoratedSigna
 		signers[i].Signed = signed[i]
 	}
 
-	d := &SignatureDiagnosis{
+	d := &signatureDiagnosis{
 		RequiredThreshold: requiredThreshold,
 		AccumulatedWeight: accumulated,
 		Signers:           signers,
@@ -234,12 +234,12 @@ func DiagnoseSignatures(entry *xdr.AccountEntry, signatures []xdr.DecoratedSigna
 
 // DiagnoseSignaturesForLevel is DiagnoseSignatures with the threshold taken
 // from the account's configured level ("low", "medium" or "high").
-func DiagnoseSignaturesForLevel(entry *xdr.AccountEntry, signatures []xdr.DecoratedSignature, level string) (*SignatureDiagnosis, error) {
+func diagnoseSignaturesForLevel(entry *xdr.AccountEntry, signatures []xdr.DecoratedSignature, level string) (*signatureDiagnosis, error) {
 	if entry == nil {
 		return nil, fmt.Errorf("%w: cannot diagnose signatures of nil AccountEntry", ErrInvalidArgument)
 	}
-	threshold := RequiredThresholdForLevel(entry, level)
-	d, err := DiagnoseSignatures(entry, signatures, threshold)
+	threshold := requiredThresholdForLevel(entry, level)
+	d, err := diagnoseSignatures(entry, signatures, threshold)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +260,7 @@ func DiagnoseSignaturesForLevel(entry *xdr.AccountEntry, signatures []xdr.Decora
 // DiagnoseTransactionSignatures checks the signatures on a transaction
 // envelope against an account entry, using the threshold level of the first
 // operation (medium when the envelope carries no operations).
-func DiagnoseTransactionSignatures(env *xdr.TransactionEnvelope, entry *xdr.AccountEntry) (*SignatureDiagnosis, error) {
+func diagnoseTransactionSignatures(env *xdr.TransactionEnvelope, entry *xdr.AccountEntry) (*signatureDiagnosis, error) {
 	if env == nil {
 		return nil, fmt.Errorf("%w: cannot diagnose signatures of nil TransactionEnvelope", ErrInvalidArgument)
 	}
@@ -269,15 +269,15 @@ func DiagnoseTransactionSignatures(env *xdr.TransactionEnvelope, entry *xdr.Acco
 	}
 	level := ThresholdLevelMedium
 	if ops := env.Operations(); len(ops) > 0 {
-		level = OperationThresholdLevel(ops[0].Body.Type)
+		level = operationThresholdLevel(ops[0].Body.Type)
 	}
-	return DiagnoseSignaturesForLevel(entry, env.Signatures(), level)
+	return diagnoseSignaturesForLevel(entry, env.Signatures(), level)
 }
 
 // DiagnoseSignaturesFromValues is the Value-based wrapper around
 // DiagnoseTransactionSignatures: envelopeVal must wrap
 // *xdr.TransactionEnvelope and accountVal must wrap *xdr.AccountEntry.
-func DiagnoseSignaturesFromValues(envelopeVal *Value, accountVal *Value) (*SignatureDiagnosis, error) {
+func diagnoseSignaturesFromValues(envelopeVal *Value, accountVal *Value) (*signatureDiagnosis, error) {
 	if envelopeVal == nil || accountVal == nil {
 		return nil, fmt.Errorf("%w: envelope and account values are required", ErrInvalidArgument)
 	}
@@ -289,7 +289,7 @@ func DiagnoseSignaturesFromValues(envelopeVal *Value, accountVal *Value) (*Signa
 	if !ok {
 		return nil, fmt.Errorf("%w: account value is %T, want *xdr.AccountEntry", ErrInvalidArgument, accountVal.Raw)
 	}
-	return DiagnoseTransactionSignatures(env, entry)
+	return diagnoseTransactionSignatures(env, entry)
 }
 
 func signerKeyForAccount(aid xdr.AccountId) (xdr.SignerKey, error) {
@@ -304,7 +304,7 @@ func signerKeyForAccount(aid xdr.AccountId) (xdr.SignerKey, error) {
 	return key, nil
 }
 
-func renderSignatureSummary(d *SignatureDiagnosis) string {
+func renderSignatureSummary(d *signatureDiagnosis) string {
 	var b strings.Builder
 	if d.Sufficient {
 		fmt.Fprintf(&b, "Signatures supply weight %d, meeting threshold %d.", d.AccumulatedWeight, d.RequiredThreshold)
@@ -353,7 +353,7 @@ func renderSignatureSummary(d *SignatureDiagnosis) string {
 	return b.String()
 }
 
-func renderSignatureHint(d *SignatureDiagnosis) string {
+func renderSignatureHint(d *signatureDiagnosis) string {
 	missing := []string{}
 	for _, s := range d.Signers {
 		if !s.Signed {

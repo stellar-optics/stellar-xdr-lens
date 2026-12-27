@@ -14,7 +14,7 @@ import (
 // EncodedLedgerKey directly, covering decline paths.
 func TestEnrichEncodedLedgerKeyInternal(t *testing.T) {
 	// Get the enricher
-	enricher := lens.GetEnricherForTest(reflect.TypeOf(xdr.EncodedLedgerKey{}))
+	enricher := lens.EnricherForTest(reflect.TypeOf(xdr.EncodedLedgerKey{}))
 	if enricher == nil {
 		t.Fatal("enricher not registered")
 	}
@@ -84,7 +84,7 @@ func TestFieldNotesMechanism(t *testing.T) {
 	t.Run("ledgerCountNote_valid_Uint32", func(t *testing.T) {
 		v := xdr.Uint32(3110400)
 		rv := reflect.ValueOf(v)
-		note, ok := lens.TestFieldNote("MaxEntryTtl", rv)
+		note, ok := lens.FieldNoteForTest("MaxEntryTtl", rv)
 		if !ok {
 			t.Fatal("field note not applied")
 		}
@@ -99,7 +99,7 @@ func TestFieldNotesMechanism(t *testing.T) {
 	t.Run("ledgerCountNote_sub_day", func(t *testing.T) {
 		v := xdr.Uint32(64)
 		rv := reflect.ValueOf(v)
-		note, ok := lens.TestFieldNote("LiveSorobanStateSizeWindowSamplePeriod", rv)
+		note, ok := lens.FieldNoteForTest("LiveSorobanStateSizeWindowSamplePeriod", rv)
 		if !ok {
 			t.Fatal("field note not applied")
 		}
@@ -111,7 +111,7 @@ func TestFieldNotesMechanism(t *testing.T) {
 	t.Run("ledgerCountNote_zero", func(t *testing.T) {
 		v := xdr.Uint32(0)
 		rv := reflect.ValueOf(v)
-		note, ok := lens.TestFieldNote("MaxEntryTtl", rv)
+		note, ok := lens.FieldNoteForTest("MaxEntryTtl", rv)
 		if !ok {
 			t.Fatal("field note not applied")
 		}
@@ -123,7 +123,7 @@ func TestFieldNotesMechanism(t *testing.T) {
 	t.Run("ledgerCountNote_wrong_type_declines", func(t *testing.T) {
 		v := xdr.Int64(3110400)
 		rv := reflect.ValueOf(v)
-		_, ok := lens.TestFieldNote("MaxEntryTtl", rv)
+		_, ok := lens.FieldNoteForTest("MaxEntryTtl", rv)
 		if ok {
 			t.Fatal("wrong type should decline")
 		}
@@ -132,7 +132,7 @@ func TestFieldNotesMechanism(t *testing.T) {
 	t.Run("ledgerCountNote_unknown_field_declines", func(t *testing.T) {
 		v := xdr.Uint32(3110400)
 		rv := reflect.ValueOf(v)
-		_, ok := lens.TestFieldNote("UnknownField", rv)
+		_, ok := lens.FieldNoteForTest("UnknownField", rv)
 		if ok {
 			t.Fatal("unknown field should decline")
 		}
@@ -141,7 +141,7 @@ func TestFieldNotesMechanism(t *testing.T) {
 	t.Run("amountFields_still_work", func(t *testing.T) {
 		v := xdr.Int64(7)
 		rv := reflect.ValueOf(v)
-		note, ok := lens.TestFieldNote("FeeRatePerInstructionsIncrement", rv)
+		note, ok := lens.FieldNoteForTest("FeeRatePerInstructionsIncrement", rv)
 		if !ok {
 			t.Fatal("amount field note not applied")
 		}
@@ -176,7 +176,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 		sv := xdr.ScVal{
 			Type: xdr.ScValTypeScvLedgerKeyContractInstance,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if result != "(instance)" {
 			t.Errorf("got %q, want '(instance)'", result)
 		}
@@ -188,7 +188,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type: xdr.ScValTypeScvSymbol,
 			Sym:  &sym,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if result != "symbol:my_symbol" {
 			t.Errorf("got %q, want 'symbol:my_symbol'", result)
 		}
@@ -200,7 +200,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type: xdr.ScValTypeScvString,
 			Str:  &s,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if !strings.Contains(result, "string:") || !strings.Contains(result, "hello") {
 			t.Errorf("got %q", result)
 		}
@@ -212,7 +212,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type: xdr.ScValTypeScvString,
 			Str:  &s,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if !strings.Contains(result, "…") {
 			t.Errorf("long string should be truncated: %s", result)
 		}
@@ -224,7 +224,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type:  xdr.ScValTypeScvBytes,
 			Bytes: &b,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if !strings.Contains(result, "bytes:") || !strings.Contains(result, "deadbeef") {
 			t.Errorf("got %q", result)
 		}
@@ -239,7 +239,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type:  xdr.ScValTypeScvBytes,
 			Bytes: &b,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if !strings.Contains(result, "…") {
 			t.Errorf("long bytes should be truncated: %s", result)
 		}
@@ -258,7 +258,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type:    xdr.ScValTypeScvAddress,
 			Address: addr,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if result == "" {
 			t.Errorf("got empty result")
 		}
@@ -276,7 +276,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type:    xdr.ScValTypeScvAddress,
 			Address: addr,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if result != "address:<invalid>" {
 			t.Errorf("got %q, want 'address:<invalid>'", result)
 		}
@@ -291,7 +291,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type:    xdr.ScValTypeScvAddress,
 			Address: addr,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if result != "address:<invalid>" {
 			t.Errorf("got %q, want 'address:<invalid>'", result)
 		}
@@ -303,7 +303,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type: xdr.ScValTypeScvU32,
 			U32:  &v,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if !strings.Contains(result, "42") {
 			t.Errorf("got %q", result)
 		}
@@ -315,7 +315,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type: xdr.ScValTypeScvU64,
 			U64:  &v,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if !strings.Contains(result, "123456789") {
 			t.Errorf("got %q", result)
 		}
@@ -327,7 +327,7 @@ func TestScvalShortKeyInternal(t *testing.T) {
 			Type: xdr.ScValTypeScvI64,
 			I64:  &v,
 		}
-		result := lens.TestScvalShortKey(sv)
+		result := lens.ScvalShortKeyForTest(sv)
 		if !strings.Contains(result, "-987654321") {
 			t.Errorf("got %q", result)
 		}
@@ -365,7 +365,7 @@ func TestConfigSettingShortNameInternal(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.want, func(t *testing.T) {
-			result := lens.TestConfigSettingShortName(tc.id)
+			result := lens.ConfigSettingShortNameForTest(tc.id)
 			if result != tc.want {
 				t.Errorf("got %q, want %q", result, tc.want)
 			}
@@ -374,7 +374,7 @@ func TestConfigSettingShortNameInternal(t *testing.T) {
 
 	// Unknown ID
 	t.Run("unknown_id", func(t *testing.T) {
-		result := lens.TestConfigSettingShortName(xdr.ConfigSettingId(999))
+		result := lens.ConfigSettingShortNameForTest(xdr.ConfigSettingId(999))
 		if !strings.Contains(result, "unknown") {
 			t.Errorf("got %q", result)
 		}
@@ -401,7 +401,7 @@ func TestAmountFieldsIncludeConfigSettingFees(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			v := xdr.Int64(12345)
 			rv := reflect.ValueOf(v)
-			note, ok := lens.TestFieldNote(field, rv)
+			note, ok := lens.FieldNoteForTest(field, rv)
 			if !ok {
 				t.Errorf("field %s not in amountFields", field)
 			}
@@ -579,7 +579,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			summary, ok := lens.TestLedgerKeySummary(tc.key)
+			summary, ok := lens.LedgerKeySummaryForTest(tc.key)
 			if !ok {
 				t.Fatalf("ledgerKeySummary declined for %s", tc.name)
 			}
@@ -592,7 +592,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 	// Test nil arm declines
 	t.Run("nil_account_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeAccount}
-		summary, ok := lens.TestLedgerKeySummary(key)
+		summary, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("nil account arm should decline")
 		}
@@ -603,7 +603,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 
 	t.Run("nil_trustline_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeTrustline}
-		_, ok := lens.TestLedgerKeySummary(key)
+		_, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("nil trustline arm should decline")
 		}
@@ -611,7 +611,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 
 	t.Run("nil_offer_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeOffer}
-		_, ok := lens.TestLedgerKeySummary(key)
+		_, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("nil offer arm should decline")
 		}
@@ -619,7 +619,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 
 	t.Run("nil_data_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeData}
-		_, ok := lens.TestLedgerKeySummary(key)
+		_, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("nil data arm should decline")
 		}
@@ -627,7 +627,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 
 	t.Run("nil_claimable_balance_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeClaimableBalance}
-		_, ok := lens.TestLedgerKeySummary(key)
+		_, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("nil claimable balance arm should decline")
 		}
@@ -635,7 +635,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 
 	t.Run("nil_liquidity_pool_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeLiquidityPool}
-		_, ok := lens.TestLedgerKeySummary(key)
+		_, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("nil liquidity pool arm should decline")
 		}
@@ -643,7 +643,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 
 	t.Run("nil_contract_data_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeContractData}
-		_, ok := lens.TestLedgerKeySummary(key)
+		_, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("nil contract data arm should decline")
 		}
@@ -651,7 +651,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 
 	t.Run("nil_contract_code_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeContractCode}
-		_, ok := lens.TestLedgerKeySummary(key)
+		_, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("nil contract code arm should decline")
 		}
@@ -659,7 +659,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 
 	t.Run("nil_config_setting_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeConfigSetting}
-		_, ok := lens.TestLedgerKeySummary(key)
+		_, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("nil config setting arm should decline")
 		}
@@ -667,7 +667,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 
 	t.Run("nil_ttl_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryTypeTtl}
-		_, ok := lens.TestLedgerKeySummary(key)
+		_, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("nil ttl arm should decline")
 		}
@@ -676,7 +676,7 @@ func TestLedgerKeySummaryCoverage(t *testing.T) {
 	// Test unknown type declines
 	t.Run("unknown_type_declines", func(t *testing.T) {
 		key := xdr.LedgerKey{Type: xdr.LedgerEntryType(99)}
-		_, ok := lens.TestLedgerKeySummary(key)
+		_, ok := lens.LedgerKeySummaryForTest(key)
 		if ok {
 			t.Fatal("unknown type should decline")
 		}

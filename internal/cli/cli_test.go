@@ -245,9 +245,10 @@ func TestExplainCommand(t *testing.T) {
 				"--result", fixture(t, "tx_failed.res"), "--markdown",
 			},
 			wantContain: []string{
+				"[STATUS: FAILED]",
 				"| Transaction | Details |",
 				"| Status | Failed |",
-				"| Operation | Source | Description | Result | Status | Hint |",
+				"| # | Operation | Source | Description | Result | Status | Hint |",
 				"invoke_host_function_trapped",
 			},
 		},
@@ -305,6 +306,59 @@ func TestExplainCommand(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExplainMarkdownRendersDiagnosticTrace(t *testing.T) {
+	t.Parallel()
+
+	panicTopic := xdr.ScSymbol("panic")
+	panicMessage := xdr.ScString("assertion failed: balance >= amount")
+	meta := xdr.TransactionMeta{
+		V: 3,
+		V3: &xdr.TransactionMetaV3{
+			SorobanMeta: &xdr.SorobanTransactionMeta{
+				ReturnValue: xdr.ScVal{Type: xdr.ScValTypeScvVoid},
+				DiagnosticEvents: []xdr.DiagnosticEvent{{
+					InSuccessfulContractCall: false,
+					Event: xdr.ContractEvent{
+						Type: xdr.ContractEventTypeDiagnostic,
+						Body: xdr.ContractEventBody{
+							V: 0,
+							V0: &xdr.ContractEventV0{
+								Topics: []xdr.ScVal{{
+									Type: xdr.ScValTypeScvSymbol,
+									Sym:  &panicTopic,
+								}},
+								Data: xdr.ScVal{
+									Type: xdr.ScValTypeScvString,
+									Str:  &panicMessage,
+								},
+							},
+						},
+					},
+				}},
+			},
+		},
+	}
+	metaPayload, err := lens.SafeMarshalBase64(&meta)
+	if err != nil {
+		t.Fatalf("marshalling diagnostic metadata: %v", err)
+	}
+
+	stdout, _, err := run(t, "", "explain", fixture(t, "tx_failed.env"),
+		"--result", fixture(t, "tx_failed.res"), "--meta", metaPayload, "--markdown")
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	for _, want := range []string{
+		"<details>\n<summary>Diagnostic Trace</summary>",
+		"[failed] diagnostic event topics=[panic] data=\"assertion failed: balance >= amount\"",
+		"</details>",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("Markdown output does not contain %q:\n%s", want, stdout)
+		}
 	}
 }
 
@@ -955,16 +1009,23 @@ func TestTypesJSONCommand(t *testing.T) {
 		t.Fatalf("Execute() error = %v", err)
 	}
 
-	var doc []struct {
-		Name        string `json:"name"`
-		Category    string `json:"category"`
-		Description string `json:"description"`
-		Priority    int    `json:"priority"`
-		MinWireSize int    `json:"minWireSize"`
+	var envelope struct {
+		SchemaVersion int `json:"schemaVersion"`
+		Types         []struct {
+			Name        string `json:"name"`
+			Category    string `json:"category"`
+			Description string `json:"description"`
+			Priority    int    `json:"priority"`
+			MinWireSize int    `json:"minWireSize"`
+		} `json:"types"`
 	}
-	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
 		t.Fatalf("types --json output is not valid JSON: %v\n%s", err, stdout)
 	}
+	if envelope.SchemaVersion != 1 {
+		t.Errorf("types --json schemaVersion = %d, want 1", envelope.SchemaVersion)
+	}
+	doc := envelope.Types
 	if len(doc) != plainCount {
 		t.Errorf("types --json lists %d types, plain output lists %d", len(doc), plainCount)
 	}

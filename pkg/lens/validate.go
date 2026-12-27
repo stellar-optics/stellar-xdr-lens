@@ -18,16 +18,16 @@ import (
 var ErrValidationFailed = errors.New("validation failed")
 
 // ErrInvalidPrecondition indicates transaction preconditions that can never be satisfied.
-var ErrInvalidPrecondition = errors.New("invalid precondition")
+var errInvalidPrecondition = errors.New("invalid precondition")
 
 // ValidationError records a schema violation at a specific path.
-type ValidationError struct {
+type validationError struct {
 	Path    string
 	Message string
 	Err     error
 }
 
-func (e ValidationError) Error() string {
+func (e validationError) Error() string {
 	var fieldErr *FieldValidationError
 	if errors.As(e.Err, &fieldErr) {
 		return fieldErr.Error()
@@ -38,7 +38,7 @@ func (e ValidationError) Error() string {
 	return fmt.Sprintf("validation error: %s", e.Message)
 }
 
-func (e ValidationError) Unwrap() error {
+func (e validationError) Unwrap() error {
 	if e.Err != nil {
 		return e.Err
 	}
@@ -46,9 +46,9 @@ func (e ValidationError) Unwrap() error {
 }
 
 // ValidationErrors is a collection of schema violations.
-type ValidationErrors []ValidationError
+type validationErrors []validationError
 
-func (ve ValidationErrors) Error() string {
+func (ve validationErrors) Error() string {
 	if len(ve) == 0 {
 		return "no validation errors"
 	}
@@ -65,12 +65,12 @@ func (ve ValidationErrors) Error() string {
 	return strings.TrimRight(sb.String(), "\n")
 }
 
-func (ve ValidationErrors) Is(target error) bool {
+func (ve validationErrors) Is(target error) bool {
 	return errors.Is(target, ErrValidationFailed)
 }
 
 // Unwrap exposes each violation so errors.As can reach the underlying FieldValidationError.
-func (ve ValidationErrors) Unwrap() []error {
+func (ve validationErrors) Unwrap() []error {
 	errs := make([]error, len(ve))
 	for i, e := range ve {
 		errs[i] = e
@@ -80,7 +80,7 @@ func (ve ValidationErrors) Unwrap() []error {
 
 // newValidationFieldError builds a ValidationError that carries a FieldValidationError
 // naming the offending path, expected schema type, and actual value.
-func newValidationFieldError(path, expected string, actual any, message string) ValidationError {
+func newValidationFieldError(path, expected string, actual any, message string) validationError {
 	fieldErr := &FieldValidationError{
 		Path:     path,
 		Expected: expected,
@@ -89,7 +89,7 @@ func newValidationFieldError(path, expected string, actual any, message string) 
 	if actual != nil {
 		fieldErr.Actual = FormatActualValue(actual)
 	}
-	return ValidationError{Path: path, Message: fieldErr.Detail(), Err: fieldErr}
+	return validationError{Path: path, Message: fieldErr.Detail(), Err: fieldErr}
 }
 
 // SchemaRule defines validation constraints on a JSON property or element.
@@ -117,20 +117,20 @@ type SchemaRule struct {
 // ValidateJSON parses raw JSON and validates it against the rule.
 func ValidateJSON(data []byte, schema *SchemaRule) error {
 	if len(data) == 0 {
-		return ValidationError{Message: "empty JSON payload", Err: ErrValidationFailed}
+		return validationError{Message: "empty JSON payload", Err: ErrValidationFailed}
 	}
 	var root any
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.UseNumber()
 	if err := dec.Decode(&root); err != nil {
-		return ValidationError{Message: fmt.Sprintf("invalid JSON syntax: %v", err), Err: ErrValidationFailed}
+		return validationError{Message: fmt.Sprintf("invalid JSON syntax: %v", err), Err: ErrValidationFailed}
 	}
-	return ValidateValue(root, schema, "")
+	return validateValue(root, schema, "")
 }
 
 // ValidateValue checks a decoded value against the schema rule.
-func ValidateValue(val any, rule *SchemaRule, path string) error {
-	var errs ValidationErrors
+func validateValue(val any, rule *SchemaRule, path string) error {
+	var errs validationErrors
 
 	if rule == nil {
 		return nil
@@ -189,9 +189,9 @@ func ValidateValue(val any, rule *SchemaRule, path string) error {
 		if rule.Items != nil {
 			for i, item := range slice {
 				elemPath := fmt.Sprintf("%s[%d]", path, i)
-				if err := ValidateValue(item, rule.Items, elemPath); err != nil {
-					var subErrs ValidationErrors
-					var ve ValidationError
+				if err := validateValue(item, rule.Items, elemPath); err != nil {
+					var subErrs validationErrors
+					var ve validationError
 					if errors.As(err, &subErrs) {
 						errs = append(errs, subErrs...)
 					} else if errors.As(err, &ve) {
@@ -246,9 +246,9 @@ func ValidateValue(val any, rule *SchemaRule, path string) error {
 					}
 					continue
 				}
-				if err := ValidateValue(propVal, propRule, childPath); err != nil {
-					var subErrs ValidationErrors
-					var ve ValidationError
+				if err := validateValue(propVal, propRule, childPath); err != nil {
+					var subErrs validationErrors
+					var ve validationError
 					if errors.As(err, &subErrs) {
 						errs = append(errs, subErrs...)
 					} else if errors.As(err, &ve) {
@@ -278,7 +278,7 @@ func ValidateValue(val any, rule *SchemaRule, path string) error {
 		if err := rule.Custom(val, path); err != nil {
 			var fieldErr *FieldValidationError
 			if errors.As(err, &fieldErr) {
-				errs = append(errs, ValidationError{Path: fieldErr.Path, Message: fieldErr.Detail(), Err: fieldErr})
+				errs = append(errs, validationError{Path: fieldErr.Path, Message: fieldErr.Detail(), Err: fieldErr})
 			} else {
 				errs = append(errs, newValidationFieldError(path, "", nil, err.Error()))
 			}
@@ -299,7 +299,7 @@ func joinPath(base, child string) string {
 }
 
 // ValidateAccountAddress verifies that a string is a valid Ed25519 account ID (G...) or Muxed account (M...).
-func ValidateAccountAddress(v any, path string) error {
+func validateAccountAddress(v any, path string) error {
 	s, ok := v.(string)
 	if !ok {
 		return fmt.Errorf("account address must be string, got %T", v)
@@ -321,7 +321,7 @@ func ValidateAccountAddress(v any, path string) error {
 }
 
 // ValidateContractAddress verifies that a string is a valid Soroban contract address (C...).
-func ValidateContractAddress(v any, path string) error {
+func validateContractAddress(v any, path string) error {
 	s, ok := v.(string)
 	if !ok {
 		return fmt.Errorf("contract address must be string, got %T", v)
@@ -337,7 +337,7 @@ func ValidateContractAddress(v any, path string) error {
 }
 
 // ValidateNonNegativeNumber verifies a number is >= 0.
-func ValidateNonNegativeNumber(v any, path string) error {
+func validateNonNegativeNumber(v any, path string) error {
 	n, err := CoerceInt64(v)
 	if err != nil {
 		return err
@@ -349,7 +349,7 @@ func ValidateNonNegativeNumber(v any, path string) error {
 }
 
 // ValidatePositiveAmount verifies an amount is > 0.
-func ValidatePositiveAmount(v any, path string) error {
+func validatePositiveAmount(v any, path string) error {
 	n, err := CoerceAmount(v)
 	if err != nil {
 		return err
@@ -373,19 +373,19 @@ func ValidatePreconditions(preconds *xdr.Preconditions) error {
 		return nil
 	case xdr.PreconditionTypePrecondTime:
 		if preconds.TimeBounds == nil {
-			return fmt.Errorf("%w: PRECOND_TIME requires time bounds", ErrInvalidPrecondition)
+			return fmt.Errorf("%w: PRECOND_TIME requires time bounds", errInvalidPrecondition)
 		}
 		return ValidateTimeBounds(preconds.TimeBounds)
 	case xdr.PreconditionTypePrecondV2:
 		if preconds.V2 == nil {
-			return fmt.Errorf("%w: PRECOND_V2 requires a v2 precondition body", ErrInvalidPrecondition)
+			return fmt.Errorf("%w: PRECOND_V2 requires a v2 precondition body", errInvalidPrecondition)
 		}
 		if err := ValidateTimeBounds(preconds.V2.TimeBounds); err != nil {
 			return err
 		}
-		return ValidateLedgerBounds(preconds.V2.LedgerBounds)
+		return validateLedgerBounds(preconds.V2.LedgerBounds)
 	default:
-		return fmt.Errorf("%w: unrecognized precondition type %d", ErrInvalidPrecondition, int32(preconds.Type))
+		return fmt.Errorf("%w: unrecognized precondition type %d", errInvalidPrecondition, int32(preconds.Type))
 	}
 }
 
@@ -396,19 +396,19 @@ func ValidateTimeBounds(tb *xdr.TimeBounds) error {
 		return nil
 	}
 	if tb.MaxTime > 0 && tb.MinTime > tb.MaxTime {
-		return fmt.Errorf("%w: time bounds min_time %d exceeds max_time %d", ErrInvalidPrecondition, int64(tb.MinTime), int64(tb.MaxTime))
+		return fmt.Errorf("%w: time bounds min_time %d exceeds max_time %d", errInvalidPrecondition, int64(tb.MinTime), int64(tb.MaxTime))
 	}
 	return nil
 }
 
 // ValidateLedgerBounds checks that min_ledger does not exceed an explicit max_ledger.
 // A max_ledger of 0 means the bounds have no upper limit.
-func ValidateLedgerBounds(lb *xdr.LedgerBounds) error {
+func validateLedgerBounds(lb *xdr.LedgerBounds) error {
 	if lb == nil {
 		return nil
 	}
 	if lb.MaxLedger > 0 && lb.MinLedger > lb.MaxLedger {
-		return fmt.Errorf("%w: ledger bounds min_ledger %d exceeds max_ledger %d", ErrInvalidPrecondition, uint32(lb.MinLedger), uint32(lb.MaxLedger))
+		return fmt.Errorf("%w: ledger bounds min_ledger %d exceeds max_ledger %d", errInvalidPrecondition, uint32(lb.MinLedger), uint32(lb.MaxLedger))
 	}
 	return nil
 }
@@ -433,17 +433,17 @@ func StrictTxSpecSchema() *SchemaRule {
 			"source_account": {
 				Type:     "string",
 				Required: true,
-				Custom:   ValidateAccountAddress,
+				Custom:   validateAccountAddress,
 			},
 			"fee": {
 				Type:     "number",
 				Required: true,
-				Custom:   ValidateNonNegativeNumber,
+				Custom:   validateNonNegativeNumber,
 			},
 			"sequence": {
 				Type:     "integer",
 				Required: true,
-				Custom:   ValidateNonNegativeNumber,
+				Custom:   validateNonNegativeNumber,
 			},
 			"memo": {
 				Type: "any",
@@ -456,29 +456,29 @@ func StrictTxSpecSchema() *SchemaRule {
 					"maxTime": "max",
 				},
 				Properties: map[string]*SchemaRule{
-					"min": {Type: "integer", Custom: ValidateNonNegativeNumber},
-					"max": {Type: "integer", Custom: ValidateNonNegativeNumber},
+					"min": {Type: "integer", Custom: validateNonNegativeNumber},
+					"max": {Type: "integer", Custom: validateNonNegativeNumber},
 				},
 			},
 			"ledger_bounds": {
 				Type:            "object",
 				DisallowUnknown: true,
 				Properties: map[string]*SchemaRule{
-					"min": {Type: "integer", Custom: ValidateNonNegativeNumber},
-					"max": {Type: "integer", Custom: ValidateNonNegativeNumber},
+					"min": {Type: "integer", Custom: validateNonNegativeNumber},
+					"max": {Type: "integer", Custom: validateNonNegativeNumber},
 				},
 			},
 			"min_seq_num": {
 				Type:   "integer",
-				Custom: ValidateNonNegativeNumber,
+				Custom: validateNonNegativeNumber,
 			},
 			"min_seq_age": {
 				Type:   "integer",
-				Custom: ValidateNonNegativeNumber,
+				Custom: validateNonNegativeNumber,
 			},
 			"min_seq_ledger_gap": {
 				Type:   "integer",
-				Custom: ValidateNonNegativeNumber,
+				Custom: validateNonNegativeNumber,
 			},
 			"extra_signers": {
 				Type:  "array",
@@ -512,13 +512,13 @@ func StrictTxSpecSchema() *SchemaRule {
 					"archivedEntries": "archived_entries",
 				},
 				Properties: map[string]*SchemaRule{
-					"resource_fee":     {Type: "number", Custom: ValidateNonNegativeNumber},
-					"disk_read_bytes":  {Type: "number", Custom: ValidateNonNegativeNumber},
-					"write_bytes":      {Type: "number", Custom: ValidateNonNegativeNumber},
-					"instructions":     {Type: "number", Custom: ValidateNonNegativeNumber},
+					"resource_fee":     {Type: "number", Custom: validateNonNegativeNumber},
+					"disk_read_bytes":  {Type: "number", Custom: validateNonNegativeNumber},
+					"write_bytes":      {Type: "number", Custom: validateNonNegativeNumber},
+					"instructions":     {Type: "number", Custom: validateNonNegativeNumber},
 					"read_only":        {Type: "array", Items: &SchemaRule{Type: "any"}},
 					"read_write":       {Type: "array", Items: &SchemaRule{Type: "any"}},
-					"archived_entries": {Type: "array", Items: &SchemaRule{Type: "integer", Custom: ValidateNonNegativeNumber}},
+					"archived_entries": {Type: "array", Items: &SchemaRule{Type: "integer", Custom: validateNonNegativeNumber}},
 				},
 			},
 			"type": {
@@ -533,8 +533,8 @@ func StrictTxSpecSchema() *SchemaRule {
 					"maxFee":    "max_fee",
 				},
 				Properties: map[string]*SchemaRule{
-					"fee_source": {Type: "string", Required: true, Custom: ValidateAccountAddress},
-					"max_fee":    {Type: "number", Required: true, Custom: ValidateNonNegativeNumber},
+					"fee_source": {Type: "string", Required: true, Custom: validateAccountAddress},
+					"max_fee":    {Type: "number", Required: true, Custom: validateNonNegativeNumber},
 					"inner_tx":   {Type: "any"},
 				},
 			},
@@ -587,7 +587,7 @@ func OperationSpecSchema() *SchemaRule {
 			},
 			"source_account": {
 				Type:   "string",
-				Custom: ValidateAccountAddress,
+				Custom: validateAccountAddress,
 			},
 		},
 		Custom: validateOperationDetails,
@@ -645,11 +645,11 @@ func validateOperationDetails(val any, path string) error {
 		if err := requireField("line", "asset"); err != nil {
 			return err
 		}
-		if err := ValidateChangeTrustLine(firstPresent(m, "line", "asset"), joinPath(path, "line")); err != nil {
+		if err := validateChangeTrustLine(firstPresent(m, "line", "asset"), joinPath(path, "line")); err != nil {
 			return err
 		}
 		if lim, exists := m["limit"]; exists && lim != nil {
-			if err := ValidateNonNegativeAmount(lim, joinPath(path, "limit")); err != nil {
+			if err := validateNonNegativeAmount(lim, joinPath(path, "limit")); err != nil {
 				return err
 			}
 		}
@@ -683,7 +683,7 @@ func validateOperationDetails(val any, path string) error {
 		if err := requireField("buy_amount", "buyAmount"); err != nil {
 			return err
 		}
-		if err := ValidateNonNegativeAmount(firstPresent(m, "buy_amount", "buyAmount"), joinPath(path, "buy_amount")); err != nil {
+		if err := validateNonNegativeAmount(firstPresent(m, "buy_amount", "buyAmount"), joinPath(path, "buy_amount")); err != nil {
 			return err
 		}
 		if err := requireField("price"); err != nil {
@@ -706,7 +706,7 @@ func validateOperationDetails(val any, path string) error {
 		if err := requireField("amount"); err != nil {
 			return err
 		}
-		if err := ValidateNonNegativeAmount(m["amount"], joinPath(path, "amount")); err != nil {
+		if err := validateNonNegativeAmount(m["amount"], joinPath(path, "amount")); err != nil {
 			return err
 		}
 		if err := requireField("price"); err != nil {
@@ -729,7 +729,7 @@ func validateOperationDetails(val any, path string) error {
 		if err := requireField("amount"); err != nil {
 			return err
 		}
-		if err := ValidatePositiveAmount(m["amount"], joinPath(path, "amount")); err != nil {
+		if err := validatePositiveAmount(m["amount"], joinPath(path, "amount")); err != nil {
 			return err
 		}
 		if err := requireField("price"); err != nil {
@@ -751,10 +751,10 @@ func validateOperationDetails(val any, path string) error {
 				return err
 			}
 		}
-		if err := ValidatePositiveAmount(firstPresent(m, "send_max", "sendMax"), joinPath(path, "send_max")); err != nil {
+		if err := validatePositiveAmount(firstPresent(m, "send_max", "sendMax"), joinPath(path, "send_max")); err != nil {
 			return err
 		}
-		if err := ValidatePositiveAmount(firstPresent(m, "dest_amount", "destAmount"), joinPath(path, "dest_amount")); err != nil {
+		if err := validatePositiveAmount(firstPresent(m, "dest_amount", "destAmount"), joinPath(path, "dest_amount")); err != nil {
 			return err
 		}
 		for _, pair := range [][2]string{{"send_asset", "sendAsset"}, {"dest_asset", "destAsset"}} {
@@ -771,10 +771,10 @@ func validateOperationDetails(val any, path string) error {
 				return err
 			}
 		}
-		if err := ValidatePositiveAmount(firstPresent(m, "send_amount", "sendAmount"), joinPath(path, "send_amount")); err != nil {
+		if err := validatePositiveAmount(firstPresent(m, "send_amount", "sendAmount"), joinPath(path, "send_amount")); err != nil {
 			return err
 		}
-		if err := ValidatePositiveAmount(firstPresent(m, "dest_min", "destMin"), joinPath(path, "dest_min")); err != nil {
+		if err := validatePositiveAmount(firstPresent(m, "dest_min", "destMin"), joinPath(path, "dest_min")); err != nil {
 			return err
 		}
 		for _, pair := range [][2]string{{"send_asset", "sendAsset"}, {"dest_asset", "destAsset"}} {
@@ -811,7 +811,7 @@ func validateOperationDetails(val any, path string) error {
 		if err := requireField("sponsored_id", "sponsoredId"); err != nil {
 			return err
 		}
-		if err := ValidateAccountAddress(firstPresent(m, "sponsored_id", "sponsoredId"), joinPath(path, "sponsored_id")); err != nil {
+		if err := validateAccountAddress(firstPresent(m, "sponsored_id", "sponsoredId"), joinPath(path, "sponsored_id")); err != nil {
 			return err
 		}
 	case "end_sponsoring_future_reserves":
@@ -845,7 +845,7 @@ func validateOperationDetails(val any, path string) error {
 		if _, err := CoerceAsset(m["asset"]); err != nil {
 			return fmt.Errorf("clawback asset: %w", err)
 		}
-		if err := ValidatePositiveAmount(m["amount"], joinPath(path, "amount")); err != nil {
+		if err := validatePositiveAmount(m["amount"], joinPath(path, "amount")); err != nil {
 			return err
 		}
 	case "clawback_claimable_balance":
@@ -857,7 +857,7 @@ func validateOperationDetails(val any, path string) error {
 		}
 	case "set_options":
 		if inf := firstPresent(m, "inflation_dest", "inflationDest"); inf != nil {
-			if err := ValidateAccountAddress(inf, joinPath(path, "inflation_dest")); err != nil {
+			if err := validateAccountAddress(inf, joinPath(path, "inflation_dest")); err != nil {
 				return err
 			}
 		}
@@ -968,7 +968,7 @@ func StrictScValSpecSchema() *SchemaRule {
 }
 
 // ValidateNonNegativeAmount verifies an amount is >= 0.
-func ValidateNonNegativeAmount(v any, path string) error {
+func validateNonNegativeAmount(v any, path string) error {
 	n, err := CoerceAmount(v)
 	if err != nil {
 		return err
@@ -980,7 +980,7 @@ func ValidateNonNegativeAmount(v any, path string) error {
 }
 
 // ChangeTrustOpSchema returns the validation schema for ChangeTrust operations.
-func ChangeTrustOpSchema() *SchemaRule {
+func changeTrustOpSchema() *SchemaRule {
 	return &SchemaRule{
 		Type: "object",
 		Aliases: map[string]string{
@@ -995,19 +995,19 @@ func ChangeTrustOpSchema() *SchemaRule {
 			},
 			"source_account": {
 				Type:   "string",
-				Custom: ValidateAccountAddress,
+				Custom: validateAccountAddress,
 			},
 			"line": {
 				Type:   "any",
-				Custom: ValidateChangeTrustLine,
+				Custom: validateChangeTrustLine,
 			},
 			"asset": {
 				Type:   "any",
-				Custom: ValidateChangeTrustLine,
+				Custom: validateChangeTrustLine,
 			},
 			"limit": {
 				Type:   "any",
-				Custom: ValidateNonNegativeAmount,
+				Custom: validateNonNegativeAmount,
 			},
 		},
 		Custom: func(val any, path string) error {
@@ -1024,7 +1024,7 @@ func ChangeTrustOpSchema() *SchemaRule {
 }
 
 // ValidateChangeTrustLine validates an asset or liquidity pool share specification for ChangeTrust.
-func ValidateChangeTrustLine(v any, path string) error {
+func validateChangeTrustLine(v any, path string) error {
 	if v == nil {
 		return fmt.Errorf("change_trust line/asset cannot be nil")
 	}

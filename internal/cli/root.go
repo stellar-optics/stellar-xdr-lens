@@ -33,10 +33,11 @@ var (
 
 // BuildInfo is the machine-readable description printed by `lens version --json`.
 type BuildInfo struct {
-	Version   string `json:"version"`
-	Commit    string `json:"commit"`
-	Date      string `json:"date"`
-	GoVersion string `json:"go_version"`
+	SchemaVersion int    `json:"schemaVersion"`
+	Version       string `json:"version"`
+	Commit        string `json:"commit"`
+	Date          string `json:"date"`
+	GoVersion     string `json:"go_version"`
 }
 
 // currentBuildInfo returns the ldflags values, filling any gaps from the
@@ -45,10 +46,11 @@ type BuildInfo struct {
 // ldflags.
 func currentBuildInfo() BuildInfo {
 	info := BuildInfo{
-		Version:   Version,
-		Commit:    Commit,
-		Date:      Date,
-		GoVersion: runtime.Version(),
+		SchemaVersion: 1,
+		Version:       Version,
+		Commit:        Commit,
+		Date:          Date,
+		GoVersion:     runtime.Version(),
 	}
 	if bi, ok := debug.ReadBuildInfo(); ok {
 		if info.Version == "" || info.Version == "dev" {

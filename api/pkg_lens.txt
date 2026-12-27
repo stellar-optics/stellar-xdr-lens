@@ -1,0 +1,2046 @@
+package lens // import "github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
+
+
+CONSTANTS
+
+const (
+	HostFunctionInvokeContract = "invoke_contract"
+)
+    Host function kinds reported by HostFunctionInvocation.
+
+const (
+	CAP67EventTransfer      = "transfer"
+	CAP67EventMint          = "mint"
+	CAP67EventBurn          = "burn"
+	CAP67EventClawback      = "clawback"
+	CAP67EventSetAuthorized = "set_authorized"
+	CAP67EventFee           = "fee"
+)
+    CAP-67 unified asset event kinds emitted in TransactionMetaV4 and
+    OperationMetaV2 event streams. They use the same ContractEvent shape as
+    Soroban events, distinguished by a well-known topic signature.
+
+const (
+
+	// ThresholdLevelMedium marks medium-threshold operations.
+	ThresholdLevelMedium = "medium"
+	// ThresholdLevelHigh marks high-threshold operations.
+	ThresholdLevelHigh = "high"
+)
+    Threshold levels for Stellar operations. Low covers AllowTrust,
+    SetTrustLineFlags, BumpSequence and ClaimClaimableBalance; high covers
+    AccountMerge and SetOptions; everything else is medium.
+
+const DefaultAuthEntryTTLThreshold uint32 = 10
+    DefaultAuthEntryTTLThreshold is the minimum number of ledgers between the
+    transaction's ledger hint and a Soroban auth entry's expiration ledger.
+    A smaller gap warns that a few ledgers of inclusion delay will expire the
+    authorization and make the transaction fail.
+
+const DefaultBaseFee uint64 = 100
+    DefaultBaseFee is the network base fee in stroops (one stroop is 1e-7 XLM).
+    Stellar Core requires fee >= op_count * base_fee.
+
+const DefaultBaseReserve uint32 = 5000000
+    DefaultBaseReserve is the network base reserve in stroops used when the
+    caller does not supply one. It matches the mainnet value (0.5 XLM) and is
+    only a default: protocol upgrades can change the reserve, so callers with a
+    ledger header should pass its BaseReserve instead.
+
+const DefaultMaxRecordBuffer = 16 * 1024 * 1024
+    DefaultMaxRecordBuffer is the default maximum line size for multi-stream
+    payloads (16 MiB).
+
+const LedgerCloseInterval = 5 * time.Second
+    LedgerCloseInterval is the protocol's target time between ledger closes.
+    Estimates derived from it are approximate: observed Mainnet closes average
+    slightly above the target, and the interval has been lowered by protocol
+    upgrades, so the mark is labelled as an estimate wherever it is rendered.
+
+const (
+	ExportKindFunction wASMExportKind = 0x00
+)
+
+VARIABLES
+
+var (
+	ErrNonCanonical = errors.New("non-canonical XDR serialization")
+
+	ErrNonCanonicalPadding = fmt.Errorf("%w: trailing padding bytes are non-zero", ErrNonCanonical)
+	ErrTrailingGarbage     = fmt.Errorf("%w: trailing unconsumed bytes detected", ErrNonCanonical)
+)
+    Sentinel errors for canonical XDR validation.
+
+var (
+	// ErrInvalidHex is returned when an input contains non-hexadecimal characters.
+	ErrInvalidHex = errors.New("input is not valid hexadecimal")
+	// ErrOddLengthHex is returned when an input contains an odd number of hex digits.
+	ErrOddLengthHex = errors.New("hexadecimal string must have an even length")
+	// ErrEmptyHex is returned when the input hex string is empty.
+	ErrEmptyHex = errors.New("hexadecimal input is empty")
+)
+var (
+
+	// ErrCorruptMultiStreamRecord is returned when a stream record fails to decode.
+	ErrCorruptMultiStreamRecord = errors.New("corrupt record in multi-stream")
+)
+var (
+	ErrRecordTooLarge = errors.New("XDR stream record exceeds maximum allowed size")
+	ErrPrematureEOF   = errors.New("premature end of XDR stream while reading record")
+	ErrInvalidFraming = errors.New("invalid or corrupted XDR stream framing")
+)
+    Sentinel errors for stream parsing.
+
+var ErrCoercionFailed = errors.New("type coercion failed")
+    ErrCoercionFailed is returned when a value cannot be coerced into the
+    requested type.
+
+var ErrEmptyInput error = errorKindEmptyInput
+    ErrEmptyInput is returned when an API receives an empty payload.
+
+var ErrFunctionNotFound error = errorKindFunctionNotFound
+    ErrFunctionNotFound is returned when a function name is not defined in the
+    contract spec.
+
+var ErrInvalidArgument error = errorKindInvalidArgument
+    ErrInvalidArgument is returned when a library function receives an invalid
+    value.
+
+var ErrInvalidBase64 error = errorKindInvalidBase64
+    ErrInvalidBase64 is returned when an XDR payload is not valid base64.
+
+var ErrInvalidContractSpec error = errorKindInvalidContractSpec
+    ErrInvalidContractSpec is returned when contract spec data cannot be parsed.
+
+var ErrInvalidNetworkPassphrase error = errorKindInvalidNetworkPassphrase
+    ErrInvalidNetworkPassphrase is returned when an asset derivation has no
+    network passphrase.
+
+var ErrInvalidTxSpec = errors.New("invalid transaction specification")
+    ErrInvalidTxSpec is returned when a transaction template is missing required
+    fields or malformed.
+
+var ErrInvalidWasm error = errorKindInvalidWasm
+    ErrInvalidWasm is returned when the data does not start with the WASM magic
+    header.
+
+var ErrInvalidXDR error = errorKindInvalidXDR
+    ErrInvalidXDR is returned when a payload cannot be decoded as XDR.
+
+var ErrMalformedAsset error = errorKindMalformedAsset
+    ErrMalformedAsset is returned when an asset contains invalid union data.
+
+var ErrMalformedWASM error = errorKindMalformedWASM
+    ErrMalformedWASM is returned when a module's section structure or an
+    embedded metadata stream is corrupt.
+
+var ErrNoContractSpecSection error = errorKindNoContractSpecSection
+    ErrNoContractSpecSection is returned when a WASM binary contains no
+    contractspecv0 section.
+
+var ErrNoMatch error = errorKindNoMatch
+    ErrNoMatch is returned when a payload does not decode as any known XDR type.
+
+var ErrNotAsset error = errorKindNotAsset
+    ErrNotAsset is returned when a value offered for asset inspection is not a
+    classic Asset.
+
+var ErrNotWASM error = errorKindNotWASM
+    ErrNotWASM is returned when a contract's bytecode is not a version 1 WASM
+    module.
+
+var ErrTypeNotFound error = errorKindTypeNotFound
+    ErrTypeNotFound is returned when a spec type name is not defined in the
+    contract spec.
+
+var ErrUnknownType error = errorKindUnknownType
+    ErrUnknownType is returned when a caller names a type that is not
+    registered.
+
+var ErrUnsupportedType error = errorKindUnsupportedType
+    ErrUnsupportedType is returned when an operation does not support a decoded
+    XDR type.
+
+var ErrValidationFailed = errors.New("validation failed")
+    ErrValidationFailed indicates that input JSON does not conform to the
+    expected schema.
+
+
+FUNCTIONS
+
+func AccountThresholds(entry *xdr.AccountEntry) (master, low, med, high uint8)
+    AccountThresholds extracts the (master weight, low, medium, high) values
+    from an account entry.
+
+func AttachAssetEvents(s *Summary, events []AssetEvent)
+    AttachAssetEvents attaches decoded events to a Summary. Operation events
+    go to the matching OpSummary, and transaction-level events (including fee
+    charges and refunds) go to Summary.Events.
+
+func AttachDiagnosticEvents(s *Summary, events []xdr.DiagnosticEvent)
+    AttachDiagnosticEvents adds the diagnostic events of a failed transaction
+    to its outcome, so the explanation carries the call trace that led to the
+    failure. It does nothing for a summary without an outcome, for a successful
+    transaction, or when there are no events.
+
+func AuthExpirationWarnings(auth []xdr.SorobanAuthorizationEntry, firstValidLedger uint32) []string
+    AuthExpirationWarnings returns one warning for every address-credential
+    entry whose signature expires before firstValidLedger, the lowest ledger
+    the transaction can be included in. Such an entry can never verify, whatever
+    ledger the transaction lands in. A zero firstValidLedger yields no warnings.
+
+func Base64ToHex(b64 string) (string, error)
+    Base64ToHex converts a standard or URL-safe base64 XDR string into a
+    lowercase hexadecimal string.
+
+func BuildScVal(input any) (xdr.ScVal, error)
+    BuildScVal converts intuitive Go literals, maps, or tagged specs into an
+    xdr.ScVal. It is the constructor used by the transaction builders and is
+    equivalent to ParseScVal.
+
+func BuildSorobanCredentials(spec map[string]any) (*xdr.SorobanCredentials, error)
+    BuildSorobanCredentials constructs SorobanCredentials from a
+    simplified map. Supported forms are {"type":"source_account"} and
+    {"type":"address","address":"C..."|"G...","nonce":1,"signature_expiration_ledger":100,"signature":{...}}.
+
+func BuildTransactionEnvelopeFromJSON(data []byte) (xdr.TransactionEnvelope, error)
+    BuildTransactionEnvelopeFromJSON parses JSON bytes and constructs a
+    TransactionEnvelope.
+
+func BuildTransactionEnvelopeFromJSONStrict(data []byte) (xdr.TransactionEnvelope, error)
+    BuildTransactionEnvelopeFromJSONStrict validates JSON against the strict
+    schema before building.
+
+func CheckPreconditionExpiry(v *Value, refTime time.Time) (*PreconditionExpiryResult, error)
+    CheckPreconditionExpiry checks preconditions of a Value (must be
+    TransactionEnvelope).
+
+func ClassifyFlagTransition(oldFlags, newFlags uint32) string
+    ClassifyFlagTransition describes the security implication of a trustline
+    flags change from oldFlags to newFlags. The returned string is intended for
+    display in a diff annotation.
+
+    Recognized transitions (non-exhaustive):
+      - Freeze: authorized → unauthorized (fully revoked)
+      - Restricted: authorized → maintain_liabilities only
+      - Granted: any state → authorized
+      - ClawbackEnabled / ClawbackDisabled: clawback bit flip
+      - Unchanged: same effective flags
+
+func CoerceAccountID(v any) (xdr.AccountId, error)
+    CoerceAccountID parses a Stellar strkey (G...), hex string, or raw 32 bytes
+    into an xdr.AccountId.
+
+func CoerceAmount(v any) (int64, error)
+    CoerceAmount parses an amount into stroops (int64). Accepts integer stroops
+    (e.g. 10000000), stringified stroops ("10000000"), or decimal amounts
+    ("1.5", "1.5 XLM").
+
+func CoerceAsset(v any) (xdr.Asset, error)
+    CoerceAsset parses native, "CODE:ISSUER", or object specifications into an
+    xdr.Asset.
+
+func CoerceBigInt(v any) (*big.Int, error)
+    CoerceBigInt parses big integers from numbers or strings, supporting
+    negative, hex, or base-10 strings.
+
+func CoerceBool(v any) (bool, error)
+    CoerceBool converts booleans, strings ("true"/"false", "1"/"0", "yes"/"no"),
+    and numbers (1/0) into bool.
+
+func CoerceBytes(v any) ([]byte, error)
+    CoerceBytes converts bytes, hex strings ("0x...", or raw hex), base64
+    strings, or number slices into []byte.
+
+func CoerceChangeTrustAsset(v any) (xdr.ChangeTrustAsset, error)
+    CoerceChangeTrustAsset parses assets for ChangeTrust operations.
+
+func CoerceHash(v any) ([32]byte, error)
+    CoerceHash coerces a 32-byte hash from hex, base64, or byte slice.
+
+func CoerceInt32(v any) (int32, error)
+    CoerceInt32 converts arbitrary numbers or stringified values into an int32.
+
+func CoerceInt64(v any) (int64, error)
+    CoerceInt64 converts arbitrary numbers, stringified integers, or hex into an
+    int64.
+
+func CoerceMuxedAccount(v any) (xdr.MuxedAccount, error)
+    CoerceMuxedAccount parses G... (ed25519) or M... (med25519) or composite
+    structures into an xdr.MuxedAccount.
+
+func CoercePrice(v any) (xdr.Price, error)
+    CoercePrice converts "n/d", float, or map into a canonical xdr.Price.
+
+func CoerceString(v any) (string, error)
+    CoerceString converts string, []byte, or stringer to a string.
+
+func CoerceUint32(v any) (uint32, error)
+    CoerceUint32 converts arbitrary numbers or stringified values into a uint32.
+
+func CoerceUint64(v any) (uint64, error)
+    CoerceUint64 converts arbitrary numbers, stringified integers, or hex into a
+    uint64.
+
+func CorrelateTrapFromValues(resVal *Value, metaVal *Value) (*trappedReason, error)
+    CorrelateTrapFromValues correlates a decoded TransactionResult Value with a
+    decoded TransactionMeta Value.
+
+func Decode(payload string) (*Value, error)
+    Decode decodes payload using the best-scoring detected type.
+
+    Use Detect when the caller needs to know that the input was ambiguous,
+    or DecodeAs when the type is already known.
+
+func DecodeAs(payload, typeName string) (*Value, error)
+    DecodeAs decodes payload as the named XDR type. The name is matched
+    case-insensitively against TypeNames.
+
+func DecodeHex(hexStr string) (*Value, error)
+    DecodeHex decodes a hexadecimal XDR payload using the best-scoring detected
+    type.
+
+func DecodeHexAs(hexStr, typeName string) (*Value, error)
+    DecodeHexAs decodes a hexadecimal XDR payload as the named XDR type.
+
+func DecodeMulti(payload string, typeName string) ([]*Value, error)
+    DecodeMulti decodes a raw byte stream that contains one or more concatenated
+    XDR values of the named type. It returns every value in stream order.
+
+    The type name is required because raw XDR has no framing: the decoder needs
+    the type to know where one value ends and the next begins. Use an empty
+    typeName only with line-based payloads through DecodeMultiStream instead.
+
+func DecodeMultiStream(r io.Reader, opts ...MultiStreamOption) ([]*Value, error)
+    DecodeMultiStream decodes all records from an io.Reader and returns a slice
+    of Values.
+
+func DescribeAsset(payload, networkPassphrase string) (*assetDetails, error)
+    DescribeAsset decodes a base64-encoded classic Asset and derives its Stellar
+    Asset Contract id for the supplied network passphrase.
+
+func DescribeClaimPredicate(p xdr.ClaimPredicate) string
+    DescribeClaimPredicate renders a claim predicate union as a boolean
+    expression. A predicate with a dangling or unknown arm falls back to the
+    constant name rather than to an invented rendering.
+
+func Detect(payload string) ([]Candidate, error)
+    Detect decodes payload against every registered XDR type and returns the
+    candidates that succeeded, best first.
+
+    More than one candidate is normal and not a bug: short XDR values are
+    genuinely ambiguous because distinct types can share an encoding.
+    An empty Memo and a native Asset, for example, are both the four zero bytes
+    "AAAAAA==". Callers that need certainty should use DecodeAs.
+
+func DetectAll(payload string) ([]Candidate, error)
+    DetectAll decodes payload against every registered XDR type and returns
+    all candidates that succeeded, ranked by confidence score, best first.
+    Each candidate includes its score, registry priority and decoded node count,
+    so callers can explain why detection chose a type or let users pick another.
+
+    More than one candidate is normal and not a bug: short XDR values are
+    genuinely ambiguous because distinct types can share an encoding.
+    An empty Memo and a native Asset, for example, are both the four zero bytes
+    "AAAAAA==". Callers that need certainty should use DecodeAs.
+
+func DiagnoseClawbackFailure(fromAccount string, asset xdr.Asset, clawbackAmount xdr.Int64, code string) string
+    DiagnoseClawbackFailure explains a failed Clawback or
+    ClawbackClaimableBalance operation, pointing at the issuer's
+    AUTH_CLAWBACK_ENABLED_FLAG requirement where that is the cause. code is
+    the result code in either spelling: the XDR constant or the short form,
+    such as "clawback_not_clawback_enabled".
+
+    For a Clawback, fromAccount is the account being clawed back from. A
+    ClawbackClaimableBalance has no such account and carries no asset or amount,
+    so for those codes fromAccount holds the balance id and the other arguments
+    are ignored. The diagnosis is built from these arguments alone, without any
+    ledger or network access, and is "" for a code it does not explain.
+
+func DiagnoseSimulationResponse(resp *SimulationResponse) (*simulationDiagnosis, error)
+    DiagnoseSimulationResponse diagnoses a full simulation response, preferring
+    structured fields (missing keys, resource counters) over error-text matching
+    when both are present.
+
+func DiagnosticEventsFromValue(meta *Value) []xdr.DiagnosticEvent
+    DiagnosticEventsFromValue returns the diagnostic events of a decoded
+    TransactionMeta, or nil for any other value.
+
+func Diff(left, right *Value) (*DiffResult, error)
+    Diff structurally compares two decoded XDR values and reports every
+    differing path.
+
+    Unlike a byte or ordering comparison, this walks both trees together and
+    names the fields that actually changed, which is what makes it useful for
+    answering "what is different about these two envelopes".
+
+    Values of different XDR types can still be compared; the type difference
+    is reported and the walk proceeds, since a TransactionV0 and a Transaction
+    often share most of their structure.
+
+func DiffBase64WithOptions(leftPayload, rightPayload, typeName string, options DiffOptions) (*DiffResult, error)
+    DiffBase64WithOptions decodes and compares two payloads using the supplied
+    structural diff options. When typeName is empty, each side is detected
+    independently.
+
+func DiffContractData(left, right *xdr.ContractDataEntry, opts DiffOptions) (*DiffResult, error)
+    DiffContractData compares two ContractDataEntry values by durability and
+    the Val ScVal recursively. Durability is compared as a plain string change;
+    the Val field uses the same ScVal differ so nested vectors and maps get
+    key-based matching rather than positional matching.
+
+func DiffEnvelopeResultValues(envelopeVal, resultVal *Value) (*envelopeResultDiff, error)
+    DiffEnvelopeResultValues is the Value-based wrapper around
+    DiffEnvelopeResult: envelopeVal must wrap *xdr.TransactionEnvelope and
+    resultVal must wrap *xdr.TransactionResult.
+
+func DiffFootprints(left, right xdr.LedgerFootprint) (*FootprintDiff, error)
+    DiffFootprints computes the read-only and read-write set differences between
+    two footprints.
+
+func DiffThreeWay(base, left, right *Value) (*ThreeWayDiffResult, error)
+    DiffThreeWay compares left and right against a common base and classifies
+    each changed path as left-only, right-only, both-same, or conflict.
+
+func DiffTransactionMetaBalances(meta *xdr.TransactionMeta) (*MetaBalanceDiffResult, error)
+    DiffTransactionMetaBalances derives account, trustline and claimable-balance
+    deltas from a decoded TransactionMeta. No ledger or network lookups occur.
+
+func DiffWithOptions(left, right *Value, options DiffOptions) (*DiffResult, error)
+    DiffWithOptions structurally compares two values using the supplied options.
+    The default Diff function remains positional for ordered XDR sequences.
+
+func Encode(v *Value) (string, error)
+    Encode serializes a decoded value back to base64 XDR. It is the inverse of
+    Decode and DecodeAs: the result decodes to the same type and, for canonical
+    input, to the same bytes.
+
+func EncodeDataValue(v any) (*xdr.DataValue, error)
+    EncodeDataValue encodes a ManageData value into *xdr.DataValue. A nil value
+    returns nil (entry deletion). Plain strings (except 0x-prefixed hex) are
+    validated as UTF-8 and encoded directly; objects with a "base64" field are
+    base64-decoded. All encoded values must be at most 64 bytes.
+
+func EncodeJSON(data []byte) (string, error)
+    EncodeJSON decodes a stable JSON document of the form
+
+        {"type": "TransactionResult", "value": {...}}
+
+    and returns base64 XDR. The "type" field is optional for the two simplified
+    inputs the CLI already understands: transaction templates and ScVal
+    literals, which are detected from their shape. A document carrying an "xdr",
+    "base64" or "payload" field is passed through, which makes YAML-style
+    documents round-trip as well.
+
+func EncodeJSONAs(typeName string, data []byte) (string, error)
+    EncodeJSONAs encodes a raw JSON value as typeName. It first tries the
+    structural encoder that matches the stable JSON shape. If that fails for the
+    two simplified input types, it falls back to the existing transaction and
+    ScVal builders so both JSON dialects keep working.
+
+func EncodeJSONValue(typeName string, value any) (encoded string, err error)
+    EncodeJSONValue encodes an already-parsed JSON value (maps, slices and
+    scalars as produced by encoding/json with UseNumber) as typeName.
+
+func Explain(v *Value) (*Summary, error)
+    Explain summarises a single decoded value.
+
+    It accepts a TransactionEnvelope or a TransactionResult, and the
+    compound history types that carry a result: TransactionResultPair,
+    TransactionResultMeta and TransactionHistoryResultEntry. Compound values
+    are unwrapped automatically, so operators can feed history-archive and
+    Horizon payloads straight in. For any other type it returns an error,
+    since a general-purpose explanation of an arbitrary XDR struct would be no
+    better than the decoded tree.
+
+func ExplainHostErrorType(t xdr.ScErrorType) string
+    ExplainHostErrorType returns a descriptive plain-English category name for a
+    Soroban host ScErrorType.
+
+func ExplainPair(envelope, result *Value) (*Summary, error)
+    ExplainPair summarises an envelope together with its result, attributing
+    each result code to the operation it belongs to.
+
+    This is the most useful form of explanation and the reason the command
+    exists: it answers "which operation failed, what was it trying to do,
+    and why did it fail" in one pass.
+
+func ExplainResourcesWithMeta(value, meta *Value, limits resourceLimits) (*ResourceBreakdown, error)
+    ExplainResourcesWithMeta is ExplainResources plus optional TransactionMeta.
+    The metadata supplies the rent, refundable and non-refundable fees actually
+    charged; without it the breakdown reports the envelope's declared resource
+    fee only. A zero-value limits is replaced with DefaultResourceLimits.
+    The function reads only the supplied values and makes no network calls.
+
+func ExtractRawBytesFromNode(n *Node) ([]byte, string, error)
+    ExtractRawBytesFromNode extracts raw bytes from a Node's Value field if it
+    represents bytes.
+
+func ExtractWASMFromXDR(v *Value) ([]byte, error)
+    ExtractWASMFromXDR attempts to locate and extract embedded WASM bytecode
+    from a decoded XDR Value or raw struct.
+
+func FootprintFromEnvelope(env *xdr.TransactionEnvelope) (xdr.LedgerFootprint, bool)
+    FootprintFromEnvelope extracts the ledger footprint declared by a
+    transaction envelope, for either a classic V1 transaction or the inner
+    transaction of a fee bump. It reports false when the envelope carries no
+    Soroban data.
+
+func FootprintFromValue(v *Value) (xdr.LedgerFootprint, bool)
+    FootprintFromValue extracts the footprint from a decoded value that is
+    either a TransactionEnvelope or a SorobanTransactionData. It reports false
+    for any other type or when no footprint is present.
+
+func FormatActualValue(val any) string
+    FormatActualValue renders a decoded JSON value for inclusion in a field
+    error.
+
+func FormatAuthTree(inv xdr.SorobanAuthorizedInvocation) string
+    FormatAuthTree renders a SorobanAuthorizedInvocation hierarchy as an
+    indented ASCII tree.
+
+func FormatAuthorizationEntries(entries []xdr.SorobanAuthorizationEntry) string
+    FormatAuthorizationEntries renders multiple SorobanAuthorizationEntry root
+    invocations as indented ASCII trees.
+
+func FormatScError(e xdr.ScError) string
+    FormatScError renders an ScError the way the Soroban host and SDK print it:
+    Error(Contract, #3) for a contract error code, Error(Auth, InvalidAction)
+    for a host error.
+
+func FormatScValShort(v xdr.ScVal) string
+    FormatScValShort formats an ScVal into a concise human-readable argument
+    string.
+
+func FormatSpecEntrySignature(entry xdr.ScSpecEntry) string
+    FormatSpecEntrySignature renders a single spec entry as a one-line
+    declaration, such as "fn increment(caller: Address) -> u32" or "struct Point
+    { x: u32, y: u32 }". Doc comments are left out.
+
+func HexToBase64(hexStr string) (string, error)
+    HexToBase64 converts a hexadecimal XDR string into a standard base64 string.
+
+func HexToBytes(s string) ([]byte, error)
+    HexToBytes decodes a hexadecimal string into raw bytes.
+
+func InnerTransactionHash(env *xdr.TransactionEnvelope, passphrase string) ([32]byte, error)
+    InnerTransactionHash returns the hash of the transaction wrapped by a
+    fee-bump envelope.
+
+func InspectXDR(raw []byte, typeName string) ([]RecordStats, error)
+    InspectXDR summarizes a binary XDR record without building a Node tree. A
+    LedgerCloseMetaBatch yields one entry per ledger (or one for the batch when
+    it is empty); every other record yields exactly one. An empty typeName tries
+    the types that carry transaction metrics, then falls back to the registry,
+    reporting only the type and size.
+
+func IsHexString(s string) bool
+    IsHexString reports whether s is a valid hexadecimal string, ignoring
+    whitespace and an optional "0x" or "0X" prefix. It returns false for empty
+    strings or odd lengths.
+
+func IsolateFailureFromValue(resultVal *Value, envelopeVal *Value) (*isolatedFailure, error)
+    IsolateFailureFromValue isolates failure details from decoded Value
+    instances.
+
+func LedgerHeaderHash(header *xdr.LedgerHeader) ([32]byte, error)
+    LedgerHeaderHash returns the SHA-256 of the XDR-encoded ledger header.
+    For a LedgerHeaderHistoryEntry, pass its Header field.
+
+func LoadContractSpecFile(path string) (*contractSpec, error)
+    LoadContractSpecFile loads and parses a contract specification from a local
+    file. The file can be a contract WASM (.wasm), the JSON interface export
+    printed by `stellar contract info interface --output json`, or base64/raw
+    XDR ScSpecEntry data.
+
+func NewPathFilter(include, exclude []string) (*PathFilter, error)
+    NewPathFilter validates include and exclude patterns and returns a filter.
+    Each element may itself contain several comma-separated patterns.
+    A malformed pattern returns an error wrapping ErrInvalidArgument.
+
+    Regex patterns are compiled here, once per pattern, so that a diff with
+    thousands of changes does not recompile them on every Matches call.
+
+func NodeJSONScalar(n *Node) any
+    NodeJSONScalar returns the machine-readable JSON form of a scalar node.
+
+    Most scalars use their Value unchanged. A binary account data value is the
+    exception: the tree renders its bytes as bare hex, while the encoder treats
+    an unprefixed string as UTF-8 text. Machine-readable output therefore adds
+    the explicit "0x" hex prefix, so that `lens decode --json | lens encode`
+    keeps the original bytes instead of encoding the hex digits as text.
+
+func NodeToGeneric(n *Node, annotate bool) any
+    NodeToGeneric converts a Node tree into generic Go maps, slices, and
+    scalars.
+
+func ParseAccountFlags(v any) (xdr.Uint32, error)
+    ParseAccountFlags parses account flag bitmasks from integers or flag name
+    strings/slices.
+
+func ParseClaimPredicate(expr string) (xdr.ClaimPredicate, error)
+    ParseClaimPredicate parses a boolean claim predicate expression into an
+    xdr.ClaimPredicate. Both infix and function forms are accepted:
+
+        UNCONDITIONAL
+        BEFORE_ABS(unix_timestamp)
+        BEFORE_REL(seconds)
+        NOT(predicate)  or  NOT predicate
+        AND(left, right)  or  left AND right
+        OR(left, right)   or  left OR right
+
+    Operator names are case-insensitive and whitespace around tokens is ignored.
+    AND and OR accept exactly two predicates, matching the protocol limit.
+
+func ParsePriceFraction(v any) (xdr.Price, error)
+    ParsePriceFraction parses a fraction string ("3/2"), decimal string ("1.5"),
+    float, integer, or {n, d} object into a canonical xdr.Price.
+
+func ParseScAddress(input any) (xdr.ScAddress, error)
+    ParseScAddress converts a strkey address or tagged address object
+    into an xdr.ScAddress. Accepted forms are "C..." contract IDs,
+    "G..." account IDs, {"type":"contract","contract_id":"C..."},
+    {"type":"account","account_id":"G..."} and {"address":"G..."|"C..."}.
+
+func ParseScValJSON(jsonData []byte) (xdr.ScVal, error)
+    ParseScValJSON deserialises JSON bytes and constructs the corresponding
+    xdr.ScVal.
+
+func ParseSigner(v any) (*xdr.Signer, error)
+    ParseSigner parses a signer object {"key": ..., "weight": ...} into
+    *xdr.Signer.
+
+func ParseSignerKey(v any) (xdr.SignerKey, error)
+    ParseSignerKey parses a Stellar strkey (G..., T..., X..., P...), 32-byte hex
+    string, or typed map into an xdr.SignerKey.
+
+func ParseTrustLineFlags(v any) (xdr.Uint32, error)
+    ParseTrustLineFlags parses a trustline flag specification: an integer mask,
+    a single flag name, or a list of flag names.
+
+func ParseWASM(data []byte) (*wASMModule, error)
+    ParseWASM parses a raw WebAssembly bytecode binary.
+
+func ReadStdinPayload(r io.Reader) (string, error)
+    ReadStdinPayload reads a whole piped payload as text in one pass and is
+    the helper behind the CLI's argument/--file/stdin resolution. It is the
+    buffered equivalent of `strings.TrimSpace(string(io.ReadAll(stdin)))` with
+    a pre-sized read-ahead so typical pipelines (an envelope, a batch of one)
+    avoid the doubling-growth copies of io.ReadAll's 512-byte bootstrap.
+
+func RedactAddresses(text string) string
+    RedactAddresses replaces every Stellar strkey address in text with its
+    masked form. It is the stream-level counterpart of RedactAddress and is what
+    the CLI's --redact-addresses flag applies to formatted output, so text,
+    JSON and tree formatters all get the same treatment.
+
+    Strkey addresses (G..., C..., M..., ...) are recognized by the strkey
+    pattern above. Hex-encoded ed25519 public keys (32 bytes, rendered as a
+    standalone 64-character hex string in raw XDR fields) are not strkey-shaped,
+    so they are redacted separately: any maximal run of exactly 64 hex digits
+    is treated as a candidate public key and masked. Longer runs (for example a
+    128-character signature) are left intact, and shorter runs are not keys.
+
+func RedactionPolicyFromNames(names []string) (RedactionPolicy, error)
+    RedactionPolicyFromNames builds a policy from category names, which is
+    how the CLI parses its --redact flag. Recognized names are "hashes",
+    "signatures", "identifiers" and "all"; matching is case-insensitive and
+    surrounding whitespace is ignored. An empty list enables nothing, and an
+    unknown name wraps ErrInvalidArgument.
+
+func ReserveRequirement(numSubEntries, numSponsoring, numSponsored uint32, baseReserve uint32) int64
+    ReserveRequirement computes the minimum native balance an account must
+    retain: (2 + numSubEntries + numSponsoring - numSponsored) * baseReserve.
+
+    Sponsored entries are paid for by another account, so they reduce the
+    requirement; entries this account sponsors for others increase it.
+    The result saturates at zero rather than underflowing when sponsored exceeds
+    the rest.
+
+func SACContractID(asset xdr.Asset, networkPassphrase string) (string, error)
+    SACContractID returns the strkey C... address of the Stellar Asset Contract
+    for asset on the network identified by networkPassphrase.
+
+    The address is derived by hashing the network id and the asset into a
+    contract id preimage, so it can be computed offline and is stable for as
+    long as the network passphrase is.
+
+func SafeMarshalBase64(v any) (s string, err error)
+    SafeMarshalBase64 wraps xdr.MarshalBase64 with panic recovery.
+
+func ScValToString(v xdr.ScVal) string
+    ScValToString converts an ScVal into a concise, human-readable string
+    representation.
+
+func SignerHint(key xdr.SignerKey) (xdr.SignatureHint, error)
+    SignerHint derives the 4-byte signature hint for a signer key: the last four
+    bytes of the underlying 32-byte key. For signed-payload signers the hint
+    comes from the embedded ed25519 key, matching stellar-core behaviour.
+
+func SummarizeSimulationResponse(resp *SimulationResponse) (*simulationExplanation, error)
+    SummarizeSimulationResponse explains a parsed simulateTransaction response.
+
+func TTLDeltaNote(before, after any) string
+    TTLDeltaNote computes the signed ledger delta between two LiveUntilLedgerSeq
+    values and returns a short human-readable annotation such as "+17280 ledgers
+    (~24h)" or "-100 ledgers (~8m20s)". It returns the empty string when the
+    values cannot be interpreted as ledger sequence numbers or when the delta is
+    zero.
+
+func TransactionHash(env *xdr.TransactionEnvelope, passphrase string) ([32]byte, error)
+    TransactionHash returns the hash that is signed for a V0, V1 or fee-bump
+    envelope on the network identified by passphrase. For a fee bump this is the
+    outer hash; see InnerTransactionHash.
+
+func TypeNames() []string
+    TypeNames returns every registered XDR type name, sorted, for use in help
+    text, shell completion and the --type flag.
+
+func Validate(payload, typeName string) (*validationResult, error)
+    Validate checks that payload is syntactically valid XDR without building a
+    Node tree, applying enrichers or formatting anything. It is the fast path
+    behind `lens decode --validate-only`.
+
+    When typeName is empty the payload is matched against the registry without
+    materialising trees. The returned error is a *DecodeDiagnostic whenever
+    the failure has a byte offset, so callers can report exactly where decoding
+    stopped.
+
+func ValidateCanonicalXDR(data []byte) error
+    ValidateCanonicalXDR checks whether the provided raw XDR byte sequence
+    adheres to RFC 4506 canonical standards: 1. Length must be a multiple of
+    4 bytes. 2. All padding bytes in opaque and string slices must strictly be
+    0x00. 3. Trailing byte boundaries must be consistent with declared record
+    lengths.
+
+func ValidateClaimPredicate(p xdr.ClaimPredicate) error
+    ValidateClaimPredicate verifies that a ClaimPredicate has valid
+    discriminants, non-nil inner fields for active arms, non-negative relative
+    offsets, and does not exceed the Stellar protocol maximum recursion depth of
+    4.
+
+func ValidateClaimPredicateContradiction(predicate xdr.ClaimPredicate) (bool, string)
+    ValidateClaimPredicateContradiction evaluates whether a claim predicate
+    contains mathematical contradictions, impossible time windows, negative/zero
+    relative offsets, direct double negations, or permanently unsatisfiable
+    conditions. It returns true and a diagnostic reason if a contradiction is
+    detected.
+
+func ValidateClaimantPredicates(claimants []xdr.Claimant) []string
+    ValidateClaimantPredicates inspects all claimants of a claimable balance
+    operation, returning warning strings for any claimant whose predicate is
+    mathematically unsatisfiable.
+
+func ValidateDataName(name string) error
+    ValidateDataName validates that a ManageData key name is non-empty and at
+    most 64 bytes.
+
+func ValidateJSON(data []byte, schema *SchemaRule) error
+    ValidateJSON parses raw JSON and validates it against the rule.
+
+func ValidatePreconditions(preconds *xdr.Preconditions) error
+    ValidatePreconditions checks that transaction preconditions are internally
+    consistent and can be satisfied. It rejects reversed time or ledger bounds,
+    where the minimum lies beyond an explicit maximum, with an error wrapping
+    ErrInvalidPrecondition.
+
+func ValidateThresholdRange(v any, path string) error
+    ValidateThresholdRange is a SchemaRule.Custom validator for 0-255 thresholds
+    and weights.
+
+func ValidateThresholdWeight(v any, field string) (xdr.Uint32, error)
+    ValidateThresholdWeight validates that a threshold or signer weight fits in
+    [0, 255].
+
+func ValidateTimeBounds(tb *xdr.TimeBounds) error
+    ValidateTimeBounds checks that min_time does not exceed an explicit
+    max_time. A max_time of 0 means the bounds have no upper limit.
+
+func ValidateTypeCanonicalXDR(raw []byte, typeName string) error
+    ValidateTypeCanonicalXDR decodes raw XDR as the specified registered type
+    and verifies its canonical encoding.
+
+func ValueToYAML(v *Value, annotate bool) ([]byte, error)
+    ValueToYAML formats a decoded Value into a clean YAML document with type and
+    tree value.
+
+func WriteRecordMarking(w io.Writer, record []byte, maxFragmentSize uint32) error
+    WriteRecordMarking writes a record into w using RFC 5531 / RFC 4506 Record
+    Marking framing. If maxFragmentSize is greater than 0 and smaller than
+    len(record), the record is split across multiple fragments.
+
+func DiffAccountFlags(before, after xdr.AccountFlags) *accountFlagsDiff
+    DiffAccountFlags returns the authorization flag changes between before
+    and after. It also appends security warnings when dangerous flags like
+    AUTH_IMMUTABLE or AUTH_CLAWBACK_ENABLED are granted.
+
+func NewMultiStreamDecoder(r io.Reader, opts ...MultiStreamOption) *multiStreamDecoder
+    NewMultiStreamDecoder creates a new decoder reading from r.
+
+    Options are applied after the scanner and its default 64 KiB buffer are
+    created. WithMultiStreamMaxBuffer adjusts the maximum size of that same
+    buffer without allocating another one.
+
+func DiagnosePathPaymentOperation(op xdr.Operation) *pathInefficiencyDiagnosis
+    DiagnosePathPaymentOperation checks an operation for path inefficiencies if
+    it is PathPaymentStrictSend or PathPaymentStrictReceive.
+
+func DefaultResourceLimits() resourceLimits
+    DefaultResourceLimits returns the current Mainnet per-transaction limits.
+    They are a deterministic, offline reference snapshot, not a live network
+    query: callers that know the target network's settings can supply their own
+    ResourceLimits instead.
+
+func ParseSACStorageKey(key xdr.ScVal) (sACStorageKey, bool)
+    ParseSACStorageKey recognises the storage keys a Stellar Asset Contract
+    uses: Vec[Symbol("Balance"), Address], Vec[Symbol("State"), Address],
+    Vec[Symbol("Admin")] and Allowance. The Allowance key is accepted in both
+    shapes seen in practice: the flat Vec[Symbol("Allowance"), Address(from),
+    Address(spender)] and the contract-type encoding Vec[Symbol("Allowance"),
+    Map{from, spender}]. Anything else, including a Vec of the right shape with
+    non-address elements, is reported as not recognised.
+
+    The encoding is shared by any contract that uses the same DataKey enum,
+    so a custom token contract's keys are labelled "SAC" too.
+
+func NewStdinPipe(r io.Reader, opts ...stdinPipeOption) *stdinPipe
+    NewStdinPipe wraps r in the buffered stdin front-end.
+
+func NewStreamParser(r io.Reader, opts ...streamOption) *streamParser
+    NewStreamParser constructs a new streaming XDR parser.
+
+func RegistryIndex() []typeInfo
+    RegistryIndex returns an introspection entry for every registered XDR type,
+    sorted by name. The index is derived from the live registry, so it can never
+    list a type that DecodeAs rejects, and TestRegistryIndexCoversRegistry keeps
+    the descriptions exhaustive.
+
+    The size estimate is computed from the Go types rather than from a value,
+    which keeps the index usable without decoding anything and keeps the
+    offline-first property: no fixtures or network access are involved.
+
+func TypesByCategory(category string) []typeInfo
+    TypesByCategory returns all registered types in the given category,
+    sorted by name. An empty category returns an empty slice (not all types).
+    Category strings are the Category* constants defined in this file.
+
+
+TYPES
+
+type AssetEvent struct {
+	// Kind is transfer, mint, burn, clawback, set_authorized, fee, or
+	// "unknown" for an event outside CAP-67.
+	Kind string `json:"kind"`
+	// ContractID is the SAC contract id that emitted the event, if present.
+	ContractID string `json:"contractId,omitempty"`
+	// Asset is the SEP-11 asset string from the topics, or "native" for fee
+	// events.
+	Asset string `json:"asset,omitempty"`
+	// Amount is the formatted decimal amount, for example "10.0000000".
+	Amount string `json:"amount,omitempty"`
+	// AmountStroops is the raw integer amount in stroops when it fits int64.
+	AmountStroops int64 `json:"amountStroops,omitempty"`
+	// From is the source address for transfer, burn, clawback and fee events.
+	From string `json:"from,omitempty"`
+	// To is the destination address for transfer and mint events.
+	To string `json:"to,omitempty"`
+	// ToMuxedID carries the optional CAP-67 muxed id or memo from map data.
+	ToMuxedID string `json:"toMuxedId,omitempty"`
+	// Authorized is the trustline authorization flag for set_authorized.
+	Authorized *bool `json:"authorized,omitempty"`
+	// Stage is the TransactionEventStage label for transaction-level events.
+	Stage string `json:"stage,omitempty"`
+	// OperationIndex is the zero-based operation index for per-operation
+	// events, or -1 for transaction-level events.
+	OperationIndex int `json:"operationIndex"`
+	// Refund reports a fee event at AFTER_ALL_TXS (or with a negative amount).
+	Refund bool `json:"refund,omitempty"`
+	// Unknown marks an event whose shape is not part of the CAP-67 set.
+	Unknown bool `json:"unknown,omitempty"`
+	// Topics and Data preserve the raw human-readable event payload.
+	Topics []string `json:"topics,omitempty"`
+	Data   string   `json:"data,omitempty"`
+	// Raw is the original contract event for callers that need the wire shape.
+	Raw *xdr.ContractEvent `json:"-"`
+}
+    AssetEvent is one decoded CAP-67 unified asset event. Events outside the
+    CAP-67 vocabulary are returned with Unknown set and their topics/data kept,
+    so consumers never silently lose an event.
+
+func AssetEventsFromValue(v *Value) []AssetEvent
+    AssetEventsFromValue returns decoded asset events for a decoded
+    TransactionMeta Value, or nil for any other value.
+
+func DecodeAssetEvents(meta *xdr.TransactionMeta) []AssetEvent
+    DecodeAssetEvents extracts CAP-67 unified asset events from a
+    TransactionMeta.
+
+    TransactionMetaV4 contributes per-operation events (OperationMetaV2.Events)
+    and transaction-level events (TransactionMetaV4.Events). V3 has only Soroban
+    contract events in SorobanMeta.Events, which are decoded on a best effort
+    basis. Unknown event shapes are passed through with Unknown set.
+
+func (e *AssetEvent) Summary() string
+    Summary renders the event as a one-line human-readable label.
+
+type AuthFailure struct {
+	// FailureKind is the category of authorization failure.
+	FailureKind string
+	// OperationIndex is the index of the failing operation.
+	OperationIndex int
+	// MissingAuthenticator describes what authenticator is missing, if known.
+	MissingAuthenticator string
+	// NonceExpiry explains if and when a nonce expired, if applicable.
+	NonceExpiry string
+	// Summary plain-English summary of the failure.
+	Summary string
+	// Hint suggests the next debugging step.
+	Hint string
+	// ExpiredLedger is the ledger at which the authorization signature expired.
+	ExpiredLedger uint32
+	// CurrentLedger is the ledger sequence against which expiration was verified.
+	CurrentLedger uint32
+}
+    AuthFailure explains a Soroban contract authorization failure. This covers
+    invalid signatures, expired nonce sequences, and missing authorization
+    entries that prevent a transaction from executing.
+
+func DiagnoseInvokeHostFunctionAuth(op xdr.InvokeHostFunctionOp, currentLedger uint32, operationIndex int) *AuthFailure
+    DiagnoseInvokeHostFunctionAuth checks an InvokeHostFunctionOp for expired
+    authorization signatures.
+
+func (a *AuthFailure) DiagnosticReport() string
+    DiagnosticReport renders a multi-line report suitable for CLI output.
+
+func (a *AuthFailure) String() string
+    String renders the diagnosis as a single line.
+
+type BalanceDelta struct {
+	EntryKey    string `json:"entryKey"`
+	Holder      string `json:"holder"`
+	Asset       string `json:"asset"`
+	Before      int64  `json:"before"`
+	After       int64  `json:"after"`
+	Delta       int64  `json:"delta"`
+	BeforeKnown bool   `json:"beforeKnown"`
+	AfterKnown  bool   `json:"afterKnown"`
+}
+    BalanceDelta describes the balance change for one ledger entry. Amounts are
+    stored in stroops for XLM and in the asset's smallest ledger unit otherwise.
+
+type CAP67AssetEvent = AssetEvent
+    CAP67AssetEvent is kept as an alias for callers written before the type was
+    renamed to AssetEvent.
+
+func ParseCAP67Event(event xdr.ContractEvent) (parsed *CAP67AssetEvent, ok bool)
+    ParseCAP67Event recognises a CAP-67 unified asset event by its topic
+    signature and extracts the asset, amount and participating addresses.
+    It returns ok=false for any other contract event.
+
+type Candidate struct {
+	// Type is the registered XDR type name.
+	Type string
+	// Score ranks candidates; higher is more likely. See scoreCandidate.
+	Score int
+	// Priority is the registry priority of the candidate type.
+	Priority int
+	// Nodes is the number of nodes in the decoded tree.
+	Nodes int
+	// Value is the decoded payload for this candidate.
+	Value *Value
+}
+    Candidate is a type that a payload successfully decoded into, together with
+    a confidence score used to rank ambiguous inputs.
+
+type Change struct {
+	// Path locates the change, e.g. "V1.Tx.Operations[0].Body.PaymentOp.Amount".
+	Path string
+	// Op is the kind of change.
+	Op ChangeOp
+	// Before is the left-hand value; nil when Op is ChangeAdded.
+	Before any
+	// After is the right-hand value; nil when Op is ChangeRemoved.
+	After any
+	// BeforeNote and AfterNote carry the enriched renderings, so a diff of
+	// two amounts can show "100.0000000" rather than only the stroop count.
+	BeforeNote string
+	AfterNote  string
+}
+    Change is one difference between two decoded XDR values.
+
+func FilterChanges(changes []Change, filter *PathFilter) []Change
+    FilterChanges returns the subset of changes selected by filter, preserving
+    the original order. A nil or empty filter returns the changes unchanged.
+
+func (c Change) String() string
+    String renders a change as a single line.
+
+type ChangeOp uint8
+    ChangeOp classifies a single difference between two XDR values.
+
+const (
+	// ChangeModified means the path exists on both sides with different values.
+	ChangeModified ChangeOp = iota
+	// ChangeAdded means the path exists only on the right-hand side.
+	ChangeAdded
+	// ChangeRemoved means the path exists only on the left-hand side.
+	ChangeRemoved
+	// ChangeTypeChanged means the path exists on both sides but holds a
+	// different kind of value, such as a scalar replaced by a struct. This
+	// is the usual signal that a union switched arms.
+	ChangeTypeChanged
+	// ChangeReordered means the element exists on both sides with identical
+	// content but at different sequence positions.
+	ChangeReordered
+)
+func (c ChangeOp) String() string
+
+type ContractCode struct {
+	// Size is the length of the module in bytes.
+	Size int
+	// Spec holds the contract interface declarations: the streamed
+	// ScSpecEntry values from contractspecv0.
+	Spec []xdr.ScSpecEntry
+	// EnvMeta holds the host interface versions from contractenvmetav0.
+	EnvMeta []xdr.ScEnvMetaEntry
+	// Meta holds the free-form contract metadata from contractmetav0.
+	Meta []xdr.ScMetaEntry
+}
+    ContractCode is the metadata embedded in a Soroban contract's WASM bytecode.
+    Empty slices mean the corresponding custom section was absent, which is
+    legitimate: older contracts predate the optional metadata section, and a
+    contract may export nothing.
+
+type DiagnosticEventSummary struct {
+	// Index is the event's position in the diagnostic event list.
+	Index int `json:"index"`
+	// Kind is the core topic (fn_call, fn_return, error, log, core_metrics),
+	// or contract/system for other events.
+	Kind string `json:"kind"`
+	// Failed reports that the event was emitted inside a contract call that
+	// did not succeed: the call trace that led to the failure.
+	Failed bool `json:"failed"`
+	// ContractID is the C... strkey of the contract the event concerns: the
+	// callee for fn_call, the emitting contract otherwise.
+	ContractID string `json:"contractId,omitempty"`
+	// Function is the contract function called or returning.
+	Function string `json:"function,omitempty"`
+	// Error is the ScError in Soroban notation, such as
+	// "Error(WasmVm, MissingValue)" or "Error(Contract, #3)".
+	Error string `json:"error,omitempty"`
+	// Topics and Data are the event's topics and payload as text.
+	Topics []string `json:"topics,omitempty"`
+	Data   string   `json:"data,omitempty"`
+	// Text is the one-line rendering produced by FormatDiagnosticEvent.
+	Text string `json:"text"`
+}
+    DiagnosticEventSummary is a decoded DiagnosticEvent: the core topic it
+    carries, the contract and function it concerns, and the error it reports,
+    all rendered as text.
+
+func DecodeDiagnosticEvents(events []xdr.DiagnosticEvent) []DiagnosticEventSummary
+    DecodeDiagnosticEvents decodes each diagnostic event into a summary, keeping
+    the order the host emitted them in.
+
+type DiffDetailedSummary struct {
+	// SchemaVersion is the version of the detailed summary JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
+	// TotalChanges is the total number of changed paths.
+	TotalChanges int `json:"total_changes"`
+	// ByOp counts changes by operation kind. Only kinds that occurred are
+	// present.
+	ByOp map[string]int `json:"by_op"`
+	// ByDepth groups change paths into depth buckets "0-1", "2-3" and "4+".
+	ByDepth map[string]int `json:"by_depth"`
+	// BySection groups changes by their logical section, for example
+	// "Tx.Operations" or "Tx.Fee". Only sections that changed are present.
+	BySection map[string]int `json:"by_section"`
+	// AffectedOperations lists the distinct operation indexes seen in the
+	// changed paths, in ascending order.
+	AffectedOperations []int `json:"affected_operations"`
+	// DeepestPath is the path of the most deeply nested change, if any.
+	DeepestPath string `json:"deepest_path"`
+}
+    DiffDetailedSummary is the granular change breakdown returned by
+    DiffResult.DetailedSummary. It answers how many changes occurred, how they
+    split by kind, depth and section, which operations were affected, and where
+    the deepest change sits. The JSON tags match the documented wire shape.
+
+type DiffOptions struct {
+	// AlignLists matches unchanged list elements with a longest-common-
+	// subsequence pass before comparing them. It is useful when insertions
+	// would otherwise shift every later positional diff.
+	AlignLists bool
+	// AlignOps enables operation parameter alignment and reordering detection.
+	// When set, identical operations that appear at different indices in the
+	// two sequences are reported as ChangeReordered rather than separate
+	// removal and addition pairs.
+	AlignOps bool
+	// Semantic compares supported ScVal integers as exact decimal values and
+	// pairs ScVal map entries by canonical key instead of list position.
+	Semantic bool
+	// UnorderedSigners compares signature and signer collections as unordered
+	// multisets, so reordering them is not reported as a difference. Only the
+	// fields the protocol defines as sets (Signatures, Signers and
+	// ExtraSigners) are affected; every other list stays positional.
+	UnorderedSigners bool
+	// Filter restricts the reported changes to the paths it selects. A nil
+	// filter reports every change. Filtering happens after the walk, so it
+	// only narrows the output; it never changes how the values are compared.
+	Filter *PathFilter
+	// MaskPaths excludes changes matching glob-like patterns (e.g. *.Signatures, Tx.SeqNum)
+	// from diff evaluation (#126).
+	MaskPaths []string
+	// IgnorePaths is an alias for MaskPaths to suppress volatile fields in CI diffs.
+	// Matching paths are omitted from diff evaluation entirely, so differences do not affect Equal().
+	// This is useful for suppressing volatile fields in CI diffs, such as sequence numbers.
+	IgnorePaths []string
+	// Mask excludes matching paths from diff evaluation entirely. Unlike
+	// Filter which only narrows output, masked paths are never compared,
+	// so differences in masked paths do not affect the Equal() result.
+	// Patterns use the same glob syntax as Filter (*, ?, **, [index]).
+	Mask *PathFilter
+	// Threshold ignores scalar numeric differences below or equal to the given delta.
+	Threshold float64
+	// DiffThreshold is an alias for Threshold.
+	//
+	// Deprecated: Use Threshold instead.
+	DiffThreshold float64
+	// Redaction normalizes dynamic cryptographic values — hashes, signatures
+	// and derived identifiers — before the walk, so that two values which
+	// differ only in those fields compare equal. The zero value redacts
+	// nothing and preserves the historical behavior. See diff_redact.go.
+	Redaction RedactionPolicy
+	// NormalizeVersions maps compatible transaction versions onto a common
+	// shape before comparison, so a TransactionV0 envelope and the equivalent
+	// TransactionV1 envelope compare equal instead of reporting structural
+	// noise for the V0-to-V1 field renames.
+	NormalizeVersions bool
+
+	// Has unexported fields.
+}
+    DiffOptions configures structural comparison behavior.
+
+type DiffResult struct {
+	// LeftType and RightType are the XDR types compared. They may differ,
+	// which is itself worth reporting.
+	LeftType  string
+	RightType string
+	// Changes lists every difference, in document order.
+	Changes []Change
+	// Redacted lists the paths whose values were normalized away by
+	// DiffOptions.Redaction, in first-seen document order. It is nil unless
+	// redaction was requested, and is reported for transparency: those paths
+	// may still differ on the wire even though the diff does not show it.
+	Redacted []string
+	// Warnings lists non-fatal security or configuration warnings discovered
+	// during diff analysis, such as quorum degradation or threshold violations.
+	Warnings []string
+}
+    DiffResult is the outcome of comparing two decoded values.
+
+func (d *DiffResult) DetailedSummary() DiffDetailedSummary
+    DetailedSummary returns granular statistics for the diff: counts by change
+    kind, path depth and section, the operation indexes affected, and the
+    deepest changed path.
+
+func (d *DiffResult) Equal() bool
+    Equal reports whether the two values were structurally identical.
+
+func (d *DiffResult) Filter(filter *PathFilter) *DiffResult
+    Filter returns a copy of the diff with only the changes selected by filter.
+    The receiver is not modified. A nil filter or receiver returns the receiver
+    unchanged.
+
+func (d *DiffResult) Summary() string
+    Summary renders a one-line description of the diff, suitable for a CI log.
+
+type DiffStats struct {
+	// SchemaVersion is the version of the diff statistics JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
+	// LeftType and RightType are the XDR types that were compared.
+	LeftType  string `json:"leftType"`
+	RightType string `json:"rightType"`
+	// Equal reports whether the two values were identical.
+	Equal bool `json:"equal"`
+	// Total is the number of changes across every kind.
+	Total int `json:"total"`
+	// Modified counts paths present on both sides with different values.
+	Modified int `json:"modified"`
+	// Added counts paths that exist only on the right-hand side.
+	Added int `json:"added"`
+	// Removed counts paths that exist only on the left-hand side.
+	Removed int `json:"removed"`
+	// TypeChanged counts paths whose value changed kind, such as a union
+	// switching arms.
+	TypeChanged int `json:"typeChanged"`
+	// Reordered counts list elements that moved to a different index without
+	// changing their content.
+	Reordered int `json:"reordered"`
+	// Sections aggregates the changes by their top-level path segment, in
+	// the order they first appear in the diff.
+	Sections []diffSection `json:"sections,omitempty"`
+	// DeepestPath is the path of the most deeply nested change. It is empty
+	// when there are no changes.
+	DeepestPath string `json:"deepestPath,omitempty"`
+}
+    DiffStats is a compact statistical summary of a structural diff.
+
+    Where DiffResult lists every changed path, DiffStats answers the
+    higher-level question a reviewer or a CI job asks first: how much changed,
+    what kind of changes they were, and which parts of the value moved.
+    It is derived entirely from an existing DiffResult and adds no new decoding,
+    so it stays offline and deterministic.
+
+func SummarizeChanges(leftType, rightType string, changes []Change) DiffStats
+    SummarizeChanges computes statistics for a raw change list. It is the
+    primitive behind SummarizeDiff and is useful to callers that already hold a
+    []Change rather than a DiffResult.
+
+func SummarizeDiff(result *DiffResult) DiffStats
+    SummarizeDiff computes statistics for a DiffResult. A nil result is treated
+    as no differences, which makes the helper safe to call on the optional
+    output of a comparison.
+
+func (s DiffStats) Section(path string) (diffSection, bool)
+    Section returns the aggregate for a top-level path segment, if present.
+
+func (s DiffStats) String() string
+    String renders a multi-line report: the compared type, the one-line summary,
+    and the per-section breakdown. Sections are emitted in the order they first
+    appear in the diff, so the output is deterministic.
+
+func (s DiffStats) Summary() string
+    Summary renders a one-line description of the statistics, suitable for a CI
+    log. It mirrors DiffResult.Summary but includes type changes explicitly and
+    the total number of changes.
+
+type Enricher func(rv reflect.Value) (display string, raw any, ok bool)
+    Enricher turns a decoded XDR value into a human-friendly rendering.
+
+    It receives the reflected value and returns the display string plus the
+    underlying raw value to retain in machine-readable output. Returning
+    ok=false leaves the value to the generic tree walker.
+
+    Enrichers are the primary extension point of this package. To teach the
+    tool to render a new XDR type nicely, write an Enricher and register it with
+    registerEnricher — nothing else needs to change, and every output format
+    picks it up at once. See docs/architecture.md.
+
+type FieldValidationError struct {
+	// Path is the dot/bracket JSON path of the offending field, e.g. "operations[0].amount".
+	Path string
+	// Expected describes the value the schema requires, e.g. "positive decimal string".
+	Expected string
+	// Actual is the offending value rendered for humans, e.g. "-5.0".
+	Actual string
+	// Message overrides the default "expected X, got Y" wording when set.
+	Message string
+	// Err is an optional underlying cause.
+	Err error
+}
+    FieldValidationError reports a schema violation at a specific JSON field
+    path. It names the offending path and, where known, the expected and actual
+    values so callers can point users at the exact field that failed validation.
+
+func (e *FieldValidationError) Detail() string
+    Detail returns the reason without the path prefix.
+
+func (e *FieldValidationError) Error() string
+    Error formats the violation as "at <path>: <reason>" so the invalid field is
+    obvious.
+
+func (e *FieldValidationError) Unwrap() error
+    Unwrap exposes the underlying cause, defaulting to ErrValidationFailed.
+
+type FootprintDiff struct {
+	// SchemaVersion is the version of the footprint diff JSON shape.
+	SchemaVersion int `json:"schemaVersion"`
+	// ReadOnly is the difference between the two read-only key sets.
+	ReadOnly FootprintKeySetDiff `json:"readOnly"`
+	// ReadWrite is the difference between the two read-write key sets.
+	ReadWrite FootprintKeySetDiff `json:"readWrite"`
+}
+    FootprintDiff is the read-only and read-write set differences between two
+    Soroban ledger footprints.
+
+func (d FootprintDiff) Equal() bool
+    Equal reports whether both halves of the footprint were identical.
+
+func (d FootprintDiff) Summary() string
+    Summary renders a one-line description of both halves.
+
+type FootprintKeySetDiff struct {
+	// Added holds keys present only on the right-hand side.
+	Added []string `json:"added,omitempty"`
+	// Removed holds keys present only on the left-hand side.
+	Removed []string `json:"removed,omitempty"`
+	// Common holds keys present on both sides.
+	Common []string `json:"common,omitempty"`
+	// AddedBytes, RemovedBytes and CommonBytes are the summed XDR sizes of
+	// the keys in each group.
+	AddedBytes   int `json:"addedBytes,omitempty"`
+	RemovedBytes int `json:"removedBytes,omitempty"`
+	CommonBytes  int `json:"commonBytes,omitempty"`
+}
+    FootprintKeySetDiff is the set-theoretic (Venn) difference between two
+    collections of ledger keys. Keys are identified by their canonical XDR
+    encoding, so a key that appears in both footprints is common regardless of
+    its position, and a duplicate is counted once.
+
+func (d FootprintKeySetDiff) Equal() bool
+    Equal reports whether the two key sets were identical.
+
+func (d FootprintKeySetDiff) NetBytes() int
+    NetBytes is the change in serialized key bytes: added minus removed.
+
+func (d FootprintKeySetDiff) Summary() string
+    Summary renders a one-line description of the set difference.
+
+type HostFunctionInvocation struct {
+	// Kind is one of HostFunctionInvokeContract, HostFunctionCreateContract
+	// or HostFunctionUploadContractWasm.
+	Kind string `json:"kind"`
+	// ContractID is the C... strkey of the contract being called.
+	ContractID string `json:"contractId,omitempty"`
+	// FunctionName is the exported contract function being called.
+	FunctionName string `json:"functionName,omitempty"`
+	// ArgCount is the number of arguments passed to the function.
+	ArgCount int `json:"argCount,omitempty"`
+	// WasmSize is the size in bytes of uploaded contract code.
+	WasmSize int `json:"wasmSize,omitempty"`
+	// AuthEntries is the number of Soroban authorization entries attached,
+	// and AddressAuthEntries how many of them carry their own signature
+	// (address credentials) rather than relying on the source account.
+	AuthEntries        int `json:"authEntries,omitempty"`
+	AddressAuthEntries int `json:"addressAuthEntries,omitempty"`
+}
+    HostFunctionInvocation is what an InvokeHostFunction operation asked the
+    host to do: which host function, against which contract and function,
+    and with how many authorization entries attached.
+
+func DescribeHostFunctionInvocation(op xdr.InvokeHostFunctionOp) HostFunctionInvocation
+    DescribeHostFunctionInvocation extracts the invocation context of an
+    InvokeHostFunction operation, the part a failure explanation has to name for
+    a developer to recognise their call.
+
+func (h HostFunctionInvocation) Context() string
+    Context renders the invocation as one line of detail for a Reason.
+
+func (h HostFunctionInvocation) Target() string
+    Target names the invocation the way failure messages refer to it: "contract
+    C...::transfer", "contract creation" or "contract upload".
+
+type Kind uint8
+    Kind classifies a Node in the neutral tree.
+
+const (
+	// KindScalar is a leaf value: number, string, bool, enum name, hex blob.
+	KindScalar Kind = iota
+	// KindStruct is a named record with ordered fields.
+	KindStruct
+	// KindList is an ordered sequence of values.
+	KindList
+	// KindBytes is a leaf binary value whose Value is []byte. Using a distinct
+	// kind allows the differ to normalize representations (hex, base64, raw
+	// byte slices) before comparing, so that encoding differences are not
+	// reported as semantic changes.
+	KindBytes
+)
+func (k Kind) String() string
+
+type LintConfig struct {
+	// BaseFee is the minimum fee per operation in stroops. Zero selects
+	// DefaultBaseFee.
+	BaseFee uint64
+	// AuthEntryTTLThreshold is the minimum acceptable gap, in ledgers,
+	// between the current-ledger hint and SignatureExpirationLedger.
+	AuthEntryTTLThreshold uint32
+	// Rules limits the run to the named rules. An empty list runs every
+	// registered rule.
+	Rules []string
+	// DisableRules skips the named rules after Rules selection.
+	DisableRules []string
+	// SeverityOverrides replaces the severity of findings for a rule. Keys
+	// are rule names and values are LintError or LintWarning.
+	SeverityOverrides map[string]LintSeverity
+}
+    LintConfig controls which lint rules run and how they report findings.
+
+func (cfg LintConfig) Validate() error
+    Validate checks that the configuration names only registered rules and uses
+    valid severity values. It returns ErrInvalidArgument on any mistake.
+
+type LintIssue struct {
+	// Rule is the stable identifier of the rule that produced the finding.
+	Rule string `json:"rule"`
+	// Severity is ERROR or WARN.
+	Severity LintSeverity `json:"severity"`
+	// Path locates the finding within the envelope, using the same dotted
+	// notation as the decoder and differ (e.g. "V1.Tx.Operations[0]").
+	Path string `json:"path"`
+	// Line is a 1-based position in the decoded transaction: 1 for
+	// transaction-level findings, or the 1-based operation index for
+	// findings attached to an operation.
+	Line int `json:"line"`
+	// Message is the plain-language description of the problem.
+	Message string `json:"message"`
+	// Hint is the remediation advice.
+	Hint string `json:"hint"`
+}
+    LintIssue is one finding produced by the linter.
+
+func LintEnvelopeWithConfig(env *xdr.TransactionEnvelope, cfg LintConfig) []LintIssue
+    LintEnvelopeWithConfig is the explicit form of LintEnvelope that takes a
+    LintConfig. Unknown rule names are ignored so a library caller and a CLI
+    caller see the same findings; use LintConfig.Validate to reject typos.
+
+func (i LintIssue) String() string
+    String renders the issue as a single line, matching the CLI layout.
+
+type LintRule struct {
+	// Name is the stable identifier used in LintIssue.Rule.
+	Name string
+	// Description explains what the rule detects.
+	Description string
+	// Check inspects an envelope and returns zero or more findings.
+	Check func(env *xdr.TransactionEnvelope) []LintIssue
+	// CheckWithConfig optionally inspects an envelope with configuration such
+	// as a custom base fee. When set it is used instead of Check.
+	CheckWithConfig func(env *xdr.TransactionEnvelope, cfg LintConfig) []LintIssue
+}
+    LintRule is one named static check.
+
+func LintRules() []LintRule
+    LintRules returns a copy of the registered rules, for documentation,
+    introspection and tests.
+
+type LintSeverity string
+    LintSeverity classifies a finding.
+
+const (
+	// LintError marks a condition that will make the transaction invalid.
+	LintError LintSeverity = "ERROR"
+	// LintWarning marks a suspicious condition that may still be valid.
+	LintWarning LintSeverity = "WARN"
+)
+type MetaBalanceDiffResult struct {
+	SchemaVersion int            `json:"schemaVersion"`
+	Changes       []BalanceDelta `json:"changes"`
+}
+    MetaBalanceDiffResult contains deterministic balance changes extracted from
+    transaction metadata.
+
+type MultiStreamOption func(*multiStreamDecoder)
+    MultiStreamOption configures a MultiStreamDecoder.
+
+    Options are applied after the decoder's scanner is created and its default
+    buffer is allocated. WithMultiStreamMaxBuffer only changes the maximum size
+    and reuses that buffer, so options can be passed in any order.
+
+func WithMultiStreamHex(allowHex bool) MultiStreamOption
+    WithMultiStreamHex enables automatic hexadecimal decoding for lines in the
+    stream.
+
+func WithMultiStreamStopOnError(stop bool) MultiStreamOption
+    WithMultiStreamStopOnError dictates whether the decoder stops immediately on
+    the first malformed record or yields a record with Err set.
+
+func WithMultiStreamType(typeName string) MultiStreamOption
+    WithMultiStreamType enforces decoding as a specific registered XDR type
+    name.
+
+type MultiStreamRecord struct {
+	// Index is the 0-indexed count of records yielded from this stream.
+	Index int
+	// LineNumber is the 1-indexed source line number where this record appeared.
+	LineNumber int
+	// RawLine is the trimmed line string from the stream.
+	RawLine string
+	// Value is the decoded XDR Value, if decoding succeeded.
+	Value *Value
+	// Err is the decoding error, if decoding failed and StopOnError is false.
+	Err error
+}
+    MultiStreamRecord represents a single record decoded from a multi-stream
+    source.
+
+type Node struct {
+	// Name is the field name within the parent. Empty at the root and for
+	// list elements (which are addressed by index).
+	Name string
+	// Kind determines whether Value or Children carries the payload.
+	Kind Kind
+	// TypeName is the originating XDR type, e.g. "TransactionEnvelope".
+	// It is best-effort and may be empty for anonymous values.
+	TypeName string
+	// Value holds the payload for KindScalar. It is one of: string, bool,
+	// int64, uint64, or float64, so that formatters need no reflection.
+	Value any
+	// Note carries a human-friendly rendering derived by an enricher, such
+	// as a strkey address or a formatted amount. Formatters show it
+	// alongside the raw Value.
+	Note string
+	// Children holds the members of a struct or the elements of a list.
+	Children []*Node
+}
+    Node is the neutral, format-independent representation of a decoded XDR
+    value. Every formatter and the differ consume Node trees rather than the
+    concrete xdr.* Go types, which keeps rendering and diffing decoupled from
+    the 400-odd generated XDR structs.
+
+    A Node is a tree: Children is populated for KindStruct and KindList,
+    and Value is populated for KindScalar.
+
+func FilterByAccount(root *Node, targetAccount string) *Node
+    FilterByAccount returns a new Node tree containing only nodes that reference
+    the given account strkey address (G...). It recursively walks the tree
+    and keeps nodes where an AccountID enricher matches the target, plus their
+    ancestors up to the root. If the target is empty, the original tree is
+    returned unchanged.
+
+func FilterByOpType(root *Node, opType string) *Node
+    FilterByOpType returns a new Node tree containing only operation
+    nodes that match the given operation type name (e.g., "payment",
+    "invoke_host_function"). The match is case-insensitive and supports both
+    snake_case and camelCase variants. If opType is empty, the original tree is
+    returned unchanged.
+
+func (n *Node) Child(name string) *Node
+    Child returns the first direct child with the given name, or nil.
+
+func (n *Node) Find(path string) *Node
+    Find walks a dotted path such as "Result.Results[0].Code" and returns the
+    node at that location, or nil when the path does not resolve.
+
+func (n *Node) IsZero() bool
+    IsZero reports whether the node carries no meaningful payload.
+
+func (n *Node) QueryPath(path string) *Node
+    QueryPath walks a path such as "tx.seqNum" or "V1.Tx.Fee" and returns the
+    node at that location, or nil when the path does not resolve. Matching is
+    case-insensitive and tolerates the union-variant wrappers and "Op" suffixes
+    that appear in the underlying XDR struct field names, so shell-friendly
+    paths like "tx.seqNum" resolve to the same node as "V1.Tx.SeqNum".
+
+func (n *Node) String() string
+    String renders the scalar payload for display. Struct and list nodes render
+    as a short type summary rather than their full contents.
+
+type OpSummary struct {
+	// Index is the zero-based position in the transaction.
+	Index int `json:"index"`
+	// Type is the snake_case operation name, e.g. "payment".
+	Type string `json:"type"`
+	// Source is the operation-level source account override, when present.
+	Source string `json:"source,omitempty"`
+	// Detail is a one-line description of what the operation does.
+	Detail string `json:"detail,omitempty"`
+	// Result is the operation's outcome, present only when a result was
+	// supplied and covers this operation.
+	Result *Reason `json:"result,omitempty"`
+	// PathPayment provides contextual diagnostics for path payment slippage.
+	PathPayment *PathPaymentSlippageDiagnosis `json:"pathPayment,omitempty"`
+	// TrustLine provides contextual diagnostics for SetTrustLineFlags failures.
+	TrustLine *setTrustLineFlagsDiagnosis `json:"trustLine,omitempty"`
+	// Deprecation is a banner for operations the protocol has permanently
+	// retired. It is set whether or not a result was supplied.
+	Deprecation string `json:"deprecation,omitempty"`
+	// Warnings lists operation-level diagnostic warnings.
+	Warnings []string `json:"warnings,omitempty"`
+	// Auth provides contextual diagnostics for Soroban contract authorization failures.
+	Auth *AuthFailure `json:"auth,omitempty"`
+	// Events lists per-operation CAP-67 asset events when metadata was supplied.
+	Events []AssetEvent `json:"events,omitempty"`
+}
+    OpSummary describes one operation.
+
+type Outcome struct {
+	// Success reports whether the transaction as a whole succeeded.
+	Success bool `json:"success"`
+	// Reason explains the transaction-level result code.
+	Reason Reason `json:"reason"`
+	// InnerReason is set for fee-bump transactions, and explains the result
+	// of the inner transaction that the fee bump paid for.
+	InnerReason *Reason `json:"innerReason,omitempty"`
+	// FailedOps lists the indexes of operations that did not succeed.
+	FailedOps []int `json:"failedOperations,omitempty"`
+	// Diagnostics is the Soroban diagnostic event trace of a failed
+	// transaction, present when transaction meta was supplied (see
+	// AttachDiagnosticEvents). Events with Failed set were emitted inside
+	// the contract call that failed.
+	Diagnostics []DiagnosticEventSummary `json:"diagnostics,omitempty"`
+}
+    Outcome is the resolved result of a transaction.
+
+type PathFilter struct {
+	// Has unexported fields.
+}
+    PathFilter selects which changed paths a structural diff reports.
+
+    A filter is built from include and exclude patterns. A pattern is a
+    dot-separated field path with optional [index] segments, for example
+    "V1.Tx.SeqNum" or "V1.Tx.Operations[0].Body". Within a segment the usual
+    shell glob metacharacters are understood (*, ?, [...]), and a segment of
+    "**" matches any number of path segments.
+
+    A pattern matches a change when it matches the change's path or a prefix
+    of it, so "V1.Tx" selects every change anywhere beneath V1.Tx while
+    "V1.Tx.SeqNum" selects exactly that scalar. An empty include set selects
+    everything. A path is reported when it matches at least one include pattern
+    (or there are no includes) and matches no exclude pattern: excludes always
+    take precedence over includes.
+
+    A filter is read-only once built and safe to use from multiple goroutines.
+
+func (f *PathFilter) Empty() bool
+    Empty reports whether the filter selects every path, that is, it has no
+    include and no exclude patterns.
+
+func (f *PathFilter) Matches(changePath string) bool
+    Matches reports whether a change at the given path is selected by the
+    filter. A nil filter selects every path.
+
+type PathPaymentDiagnosis struct {
+	// Code is the short result code, e.g. "path_payment_strict_receive_no_issuer".
+	Code string `json:"code"`
+	// SendAsset and SendMax are the asset spent and the most that may be spent.
+	SendAsset string `json:"sendAsset"`
+	SendMax   string `json:"sendMax"`
+	// SendMaxStroops is SendMax in stroops.
+	SendMaxStroops int64 `json:"sendMaxStroops"`
+	// DestAsset and DestAmount are the asset and exact amount to deliver.
+	DestAsset  string `json:"destAsset"`
+	DestAmount string `json:"destAmount"`
+	// DestAmountStroops is DestAmount in stroops.
+	DestAmountStroops int64 `json:"destAmountStroops"`
+	// Destination is the receiving account.
+	Destination string `json:"destination"`
+	// Path lists the intermediate assets in route order.
+	Path []string `json:"path,omitempty"`
+	// Hops lists each conversion the route needs.
+	Hops []PathPaymentHop `json:"hops"`
+	// MaxSendPerDest is the worst rate SendMax accepts: units of SendAsset per
+	// unit of DestAsset. It is empty when either amount is not positive.
+	MaxSendPerDest string `json:"maxSendPerDest,omitempty"`
+	// NoIssuerAsset is the asset whose issuer is missing, for no-issuer failures.
+	NoIssuerAsset string `json:"noIssuerAsset,omitempty"`
+	// NoIssuerHop is the first hop that touches NoIssuerAsset.
+	NoIssuerHop *PathPaymentHop `json:"noIssuerHop,omitempty"`
+	// Context is the plain-English account of the failure.
+	Context string `json:"context"`
+	// Hint suggests a fix when the failure calls for specific advice.
+	Hint string `json:"hint,omitempty"`
+}
+    PathPaymentDiagnosis breaks a failed PathPaymentStrictReceive down into its
+    route and limits. Everything in it comes from the operation and its result.
+
+func DiagnosePathPaymentStrictReceiveFailure(op *xdr.PathPaymentStrictReceiveOp, res *xdr.PathPaymentStrictReceiveResult) *PathPaymentDiagnosis
+    DiagnosePathPaymentStrictReceiveFailure explains a failed strict-receive
+    path payment from the operation and its typed result. It returns nil when
+    either is missing or the operation succeeded.
+
+    A failed result does not report the amount the route would have cost or,
+    for liquidity failures, which book fell short, so the diagnosis lists every
+    hop to check rather than guessing at one.
+
+func (d *PathPaymentDiagnosis) SlippageTolerance(quoted xdr.Price) (string, bool)
+    SlippageTolerance reports how far above a quoted price, in percent, sendMax
+    still allows the route to execute. quoted is the send asset per destination
+    asset price the path was quoted at. It reports false when the diagnosis
+    has no usable rate or the quote is not positive; a negative tolerance means
+    sendMax was already below the quote.
+
+type PathPaymentHop struct {
+	Index   int    `json:"index"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Summary string `json:"summary"`
+}
+    PathPaymentHop describes an intermediate conversion step in a path payment
+    route.
+
+type PathPaymentSlippageDiagnosis struct {
+	OperationIndex int              `json:"operationIndex"`
+	PaymentType    string           `json:"paymentType"` // "strict_receive" or "strict_send"
+	SendAsset      string           `json:"sendAsset"`
+	DestAsset      string           `json:"destAsset"`
+	SendMax        string           `json:"sendMax,omitempty"`
+	DestMin        string           `json:"destMin,omitempty"`
+	Amount         string           `json:"amount"`
+	Destination    string           `json:"destination"`
+	Hops           []PathPaymentHop `json:"hops,omitempty"`
+	Summary        string           `json:"summary"`
+	Explanation    string           `json:"explanation"`
+	Hint           string           `json:"hint"`
+	// StrictReceive carries the route and limits of a failed strict-receive payment.
+	StrictReceive *PathPaymentDiagnosis `json:"strictReceive,omitempty"`
+	// StrictSend carries the route and limits of a failed strict-send payment.
+	StrictSend *PathPaymentStrictSendDiagnosis `json:"strictSend,omitempty"`
+}
+    PathPaymentSlippageDiagnosis provides contextual diagnostics breaking down
+    intermediate hops and order book slippage in a path payment.
+
+func (d *PathPaymentSlippageDiagnosis) DiagnosticReport() string
+
+func (d *PathPaymentSlippageDiagnosis) String() string
+
+type PathPaymentStrictSendDiagnosis struct {
+	// Code is the short result code, e.g. "path_payment_strict_send_under_destmin".
+	Code string `json:"code"`
+	// SendAsset and SendAmount are the asset and exact amount spent.
+	SendAsset  string `json:"sendAsset"`
+	SendAmount string `json:"sendAmount"`
+	// SendAmountStroops is SendAmount in stroops.
+	SendAmountStroops int64 `json:"sendAmountStroops"`
+	// DestAsset and DestMin are the asset delivered and the least acceptable.
+	DestAsset string `json:"destAsset"`
+	DestMin   string `json:"destMin"`
+	// DestMinStroops is DestMin in stroops.
+	DestMinStroops int64 `json:"destMinStroops"`
+	// Destination is the receiving account.
+	Destination string `json:"destination"`
+	// Path lists the intermediate assets in route order.
+	Path []string `json:"path,omitempty"`
+	// Hops lists each conversion the route needs.
+	Hops []PathPaymentHop `json:"hops"`
+	// MinDestPerSend is the worst rate destMin accepts: units of DestAsset per
+	// unit of SendAsset. It is empty when either amount is not positive.
+	MinDestPerSend string `json:"minDestPerSend,omitempty"`
+	// NoIssuerAsset is the asset whose issuer is missing, for no-issuer failures.
+	NoIssuerAsset string `json:"noIssuerAsset,omitempty"`
+	// NoIssuerHop is the first hop that touches NoIssuerAsset.
+	NoIssuerHop *PathPaymentHop `json:"noIssuerHop,omitempty"`
+	// Context is the plain-English account of the failure.
+	Context string `json:"context"`
+	// Hint suggests a fix when the failure calls for specific advice.
+	Hint string `json:"hint,omitempty"`
+}
+    PathPaymentStrictSendDiagnosis breaks a failed PathPaymentStrictSend down
+    into its route and limits. Everything in it comes from the operation and its
+    result.
+
+func DiagnosePathPaymentStrictSendFailure(op *xdr.PathPaymentStrictSendOp, res *xdr.PathPaymentStrictSendResult) *PathPaymentStrictSendDiagnosis
+    DiagnosePathPaymentStrictSendFailure explains a failed strict-send path
+    payment from the operation and its typed result. It returns nil when either
+    is missing or the operation succeeded.
+
+    A failed result does not report what the route would have delivered,
+    so the shortfall against destMin needs a quote from the caller: see
+    DestMinShortfall.
+
+func (d *PathPaymentStrictSendDiagnosis) DestMinShortfall(quoted xdr.Int64) int64
+    DestMinShortfall returns how many stroops a quoted delivery falls short of
+    destMin, or 0 when the quote meets it.
+
+type PreconditionExpiryResult struct {
+	// Valid is true when both TimeBounds and LedgerBounds are currently satisfied.
+	Valid bool `json:"valid"`
+	// Expired is true if the maximum time or ledger bound has already passed.
+	Expired bool `json:"expired"`
+	// NotYetValid is true if the minimum time or ledger bound is in the future.
+	NotYetValid bool `json:"notYetValid"`
+	// ReferenceTime is the UTC timestamp used for the check.
+	ReferenceTime time.Time `json:"referenceTime"`
+	// Warning carries a prominent warning message when the window is expired or not yet valid.
+	Warning string `json:"warning,omitempty"`
+	// Details contains human-readable bullet points explaining the bounds evaluation.
+	Details []string `json:"details,omitempty"`
+}
+    PreconditionExpiryResult reports the verification status of transaction
+    preconditions (TimeBounds and LedgerBounds) evaluated against a reference
+    time.
+
+type Reason struct {
+	// Code is the canonical short form, e.g. "tx_bad_seq" or
+	// "payment_underfunded". It is derived from the XDR constant name.
+	Code string `json:"code"`
+	// Constant is the generated XDR constant, e.g.
+	// "PaymentResultCodePaymentUnderfunded". Useful when cross-referencing
+	// the protocol definition.
+	Constant string `json:"constant"`
+	// Summary explains what went wrong in one sentence, in the terms a
+	// developer debugging the transaction would use.
+	Summary string `json:"summary"`
+	// Hint suggests what to do about it. It is empty when the code is a
+	// success, or when no general advice applies.
+	Hint string `json:"hint,omitempty"`
+	// Context carries argument-specific detail resolved from the envelope,
+	// when the result code alone is not enough to diagnose the failure. For
+	// manage_data it names the entry key and, for low-reserve failures, the
+	// reserve that entry needs. It is empty when no envelope was supplied or
+	// the code has no argument-dependent detail.
+	Context string `json:"context,omitempty"`
+	// Success reports whether this code represents a successful outcome.
+	Success bool `json:"success"`
+}
+    Reason is a plain-English account of a single Stellar result code.
+
+func ExplainCode(constant string) Reason
+    ExplainCode returns the plain-English Reason for an XDR result-code constant
+    name, as produced by the constant's String() method.
+
+    Unknown codes still yield a usable Reason: the short code is derived from
+    the constant name and the summary says plainly that no description is on
+    file. That keeps the tool useful against a network newer than this build.
+
+func ExplainScError(err xdr.ScError) (r Reason)
+    ExplainScError converts an XDR ScError into a human-readable Reason.
+    It is panic-safe against unpopulated union arms.
+
+func ReasonByCode(short string) (Reason, bool)
+    ReasonByCode returns the plain-English Reason for a short result code,
+    such as "tx_bad_seq" or "payment_underfunded". It returns false if the code
+    is not known to this version of lens.
+
+    Lookup is performed in O(1) time using a precomputed lookup table, designed
+    for high-throughput downstream tools like focus.
+
+type RecordStats struct {
+	Type                string  `json:"type"`
+	Bytes               int     `json:"bytes"`
+	TxCount             int     `json:"txCount"`
+	OpCount             int     `json:"opCount"`
+	FailedTxCount       int     `json:"failedTxCount"`
+	FeeCharged          *int64  `json:"feeCharged"`
+	SorobanInstructions *uint64 `json:"sorobanInstructions"`
+}
+    RecordStats is the one-line summary of a single XDR record. FeeCharged and
+    SorobanInstructions are nil when the record carries no such information.
+
+func (s *RecordStats) Add(other RecordStats)
+    Add accumulates other into s.
+
+type RedactionPolicy struct {
+	// Hashes redacts xdr.Hash values and fields typed as a 32-byte hash.
+	Hashes bool
+	// Signatures redacts xdr.Signature values and signature hint components.
+	Signatures bool
+	// Identifiers redacts derived identifiers: contract ids, pool ids and
+	// claimable balance ids.
+	Identifiers bool
+	// Fields lists additional field names to redact. A name may be an exact
+	// field name or a shell glob (as understood by path.Match) matched against
+	// the field name alone.
+	Fields []string
+}
+    RedactionPolicy selects which dynamic cryptographic values are normalized
+    before a structural comparison. The zero value redacts nothing.
+
+    Hash, signature and identifier matching is by the decoded XDR type, which
+    is what makes it reliable: a Hash field is recognized wherever it appears,
+    not only at a known path. Fields adds name-based matching for the cases
+    where a value is not carried by a self-describing type, such as an anonymous
+    byte array named Hint.
+
+func (p RedactionPolicy) Enabled() bool
+    Enabled reports whether the policy redacts anything.
+
+type ResourceBreakdown struct {
+	Source   string             `json:"source"`
+	Rows     []resourceUsageRow `json:"rows"`
+	Exceeded []string           `json:"exceeded,omitempty"`
+	Limits   resourceLimits     `json:"limits"`
+	// Footprint is the serialized size of the declared footprint keys.
+	Footprint *footprintBytes `json:"footprint,omitempty"`
+	// Warnings lists discrepancies between declared byte limits and the
+	// footprint key sizes.
+	Warnings []string `json:"warnings,omitempty"`
+}
+    ResourceBreakdown is a Soroban transaction's declared resource allocation
+    compared with per-transaction protocol limits. It is derived only from the
+    supplied XDR (and, optionally, transaction metadata for charged fees).
+
+func (b *ResourceBreakdown) HasExceeded() bool
+    HasExceeded reports whether any declared resource is above its limit.
+
+func (b *ResourceBreakdown) String() string
+    String renders the breakdown as a stable, human-readable table. Columns are
+    aligned with tabs, and an exceeded resource is called out explicitly rather
+    than relying on colour.
+
+func (b *ResourceBreakdown) WriteTo(w io.Writer) (int64, error)
+    WriteTo writes the rendered breakdown and reports any write error.
+
+type SchemaRule struct {
+	// Type specifies the expected primitive type: "string", "number", "integer", "boolean", "object", "array", "any".
+	Type string
+	// Required indicates if the property must be present and non-nil.
+	Required bool
+	// DisallowUnknown when set on an "object" rule flags any undeclared keys as errors.
+	DisallowUnknown bool
+	// Properties defines rules for child fields when Type is "object".
+	Properties map[string]*SchemaRule
+	// Aliases maps alternate field names (e.g. "sourceAccount" -> "source_account").
+	Aliases map[string]string
+	// Items defines rules for array elements when Type is "array".
+	Items *SchemaRule
+	// Enum specifies allowed discrete values.
+	Enum []any
+	// Pattern validates string values against a regular expression.
+	Pattern *regexp.Regexp
+	// Custom allows domain-specific validations (e.g. strkey checksums).
+	Custom func(val any, path string) error
+}
+    SchemaRule defines validation constraints on a JSON property or element.
+
+func OperationSpecSchema() *SchemaRule
+    OperationSpecSchema returns a schema that validates individual operations.
+
+func StrictScValSpecSchema() *SchemaRule
+    StrictScValSpecSchema returns a validation rule for ScVal JSON literals.
+
+func StrictTxSpecSchema() *SchemaRule
+    StrictTxSpecSchema returns a strict validation schema for
+    TransactionEnvelope JSON templates.
+
+type SimulationResponse struct {
+	// Error is the RPC error string. Empty means simulation succeeded.
+	Error string `json:"error,omitempty"`
+	// MissingKeys lists footprint keys the error names, when known.
+	MissingKeys []string `json:"missingKeys,omitempty"`
+	// CPUInstructionsUsed and CPUInstructionsLimit describe the CPU budget.
+	CPUInstructionsUsed uint64 `json:"cpuInstructionsUsed,omitempty"`
+	// CPUInstructionsLimit is the declared CPU budget, when known.
+	CPUInstructionsLimit uint64 `json:"cpuInstructionsLimit,omitempty"`
+	// MemoryBytesUsed and MemoryBytesLimit describe the memory budget.
+	MemoryBytesUsed uint64 `json:"memoryBytesUsed,omitempty"`
+	// MemoryBytesLimit is the declared memory budget, when known.
+	MemoryBytesLimit uint64 `json:"memoryBytesLimit,omitempty"`
+	// MinResourceFee is the minimum refundable fee simulation recommends, in
+	// stroops. The RPC sends it as a JSON string; UnmarshalJSON accepts both
+	// string and numeric forms.
+	MinResourceFee int64 `json:"minResourceFee,omitempty"`
+	// TransactionData is the base64 SorobanTransactionData the RPC recommends
+	// for the transaction (the real simulateTransaction field name).
+	TransactionData string `json:"transactionData,omitempty"`
+	// RestorePreamble is set when a restore-footprint operation must run first.
+	RestorePreamble *simulationRestorePreamble `json:"restorePreamble,omitempty"`
+	// LatestLedger is the ledger the RPC simulated against.
+	LatestLedger uint32 `json:"latestLedger,omitempty"`
+}
+    SimulationResponse is the offline subset of a Soroban RPC
+    simulateTransaction response that lens diagnoses. It mirrors the JSON field
+    names so callers can unmarshal an RPC payload directly, but lens never
+    fetches it: callers supply the response they already hold.
+
+func (r *SimulationResponse) UnmarshalJSON(data []byte) error
+    UnmarshalJSON accepts the real simulateTransaction response schema,
+    including string-encoded minResourceFee and legacy cost counters, while
+    keeping the lens-specific structured fields usable.
+
+type Summary struct {
+	// SchemaVersion is the version of the explain JSON shape. Additive
+	// changes keep the version; breaking changes bump it.
+	SchemaVersion int `json:"schemaVersion"`
+	// Kind is the sort of value summarised: "transaction_envelope",
+	// "transaction_result", or "transaction" when the two were paired.
+	Kind string `json:"kind"`
+	// Headline is the single most important sentence, suitable for a log
+	// line or a CI failure message.
+	Headline string `json:"headline"`
+	// Source is the strkey address that submitted the transaction.
+	Source string `json:"source,omitempty"`
+	// FeeBumpSource is set when the transaction was wrapped in a fee bump.
+	FeeBumpSource string `json:"feeBumpSource,omitempty"`
+	// Fee is the fee bid in stroops, and FeeCharged what was actually taken.
+	Fee         int64    `json:"fee,omitempty"`
+	FeeCharged  int64    `json:"feeCharged,omitempty"`
+	SeqNum      int64    `json:"seqNum,omitempty"`
+	Memo        string   `json:"memo,omitempty"`
+	Preconds    []string `json:"preconditions,omitempty"`
+	SignatureCt int      `json:"signatureCount,omitempty"`
+	// Expiry carries precondition expiry analysis when requested.
+	Expiry *PreconditionExpiryResult `json:"expiry,omitempty"`
+	// Operations describes each operation, with its outcome when a result
+	// was supplied.
+	Operations []OpSummary `json:"operations,omitempty"`
+	// Outcome is present whenever a result was supplied.
+	Outcome *Outcome `json:"outcome,omitempty"`
+	// Warnings lists non-fatal diagnostic warnings discovered across operations.
+	Warnings []string `json:"warnings,omitempty"`
+	// AutoRestoredEntries lists archived read-write footprint entries that
+	// Protocol 23 restores automatically when the transaction applies.
+	AutoRestoredEntries []autoRestoredEntry `json:"autoRestoredEntries,omitempty"`
+	// AutoRestoreCostNote explains the rent implications of automatic
+	// restoration.
+	AutoRestoreCostNote string `json:"autoRestoreCostNote,omitempty"`
+	// Events lists transaction-level CAP-67 asset events, including fee
+	// charges and refunds, when metadata was supplied.
+	Events []AssetEvent `json:"events,omitempty"`
+	// Resources carries the Soroban resource breakdown when --resources is
+	// requested.
+	Resources *ResourceBreakdown `json:"resources,omitempty"`
+}
+    Summary is a human-readable account of an XDR value.
+
+    A Summary is produced from an envelope, from a result, or from both
+    together. Pairing the two is what makes the output genuinely useful:
+    an envelope alone cannot say what failed, and a result alone cannot say what
+    the failing operation was trying to do.
+
+type ThreeWayDiffResult struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	BaseType      string `json:"base_type,omitempty"`
+	LeftType      string `json:"left_type,omitempty"`
+	RightType     string `json:"right_type,omitempty"`
+	// Changes lists every path changed on at least one side, sorted by path.
+	Changes []threeWayChange `json:"changes"`
+}
+    ThreeWayDiffResult is the outcome of comparing left and right against a
+    common ancestor.
+
+func (r *ThreeWayDiffResult) Equal() bool
+    Equal reports whether both sides match the common base at every path.
+
+func (r *ThreeWayDiffResult) HasConflicts() bool
+    HasConflicts reports whether both sides changed the same path differently.
+
+type ThreeWayKind string
+    ThreeWayKind classifies how a path changed relative to a common base.
+
+const (
+	// ThreeWayLeftOnly means the path changed only on the left side.
+	ThreeWayLeftOnly ThreeWayKind = "left-only"
+	// ThreeWayRightOnly means the path changed only on the right side.
+	ThreeWayRightOnly ThreeWayKind = "right-only"
+	// ThreeWayBothSame means both sides changed the path identically.
+	ThreeWayBothSame ThreeWayKind = "both-same"
+	// ThreeWayConflict means the two sides changed the path differently.
+	ThreeWayConflict ThreeWayKind = "conflict"
+)
+type Value struct {
+	// Type is the registered XDR type name, e.g. "TransactionEnvelope".
+	Type string
+	// Node is the neutral tree used by formatters and the differ.
+	Node *Node
+	// Raw is the concrete decoded xdr.* value, for callers that want to
+	// work with the SDK types directly. It is always a pointer.
+	Raw any
+}
+    Value is a successfully decoded XDR payload.
+
+func ResultValue(v *Value) *Value
+    ResultValue returns a Value carrying the TransactionResult inside v,
+    or nil when v does not carry one. Compound history values are unwrapped,
+    which lets callers that need a plain TransactionResult (failure isolation,
+    diagnostic event correlation) accept them without special-casing.
+
+type WASMExport struct {
+	Name      string
+	Kind      wASMExportKind
+	Index     uint32
+	Signature string
+	Type      *wASMFunctionType
+}
+    WASMExport represents an export in the WASM module.
+
+type WASMImport struct {
+	Module    string
+	Field     string
+	Kind      wASMExportKind
+	TypeIndex uint32
+	Signature string
+}
+    WASMImport represents an imported declaration.
+

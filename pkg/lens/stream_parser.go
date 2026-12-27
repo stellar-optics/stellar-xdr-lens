@@ -18,42 +18,42 @@ var (
 	ErrRecordTooLarge = errors.New("XDR stream record exceeds maximum allowed size")
 	ErrPrematureEOF   = errors.New("premature end of XDR stream while reading record")
 	ErrInvalidFraming = errors.New("invalid or corrupted XDR stream framing")
-	ErrStreamClosed   = errors.New("stream parser is closed")
+	errStreamClosed   = errors.New("stream parser is closed")
 )
 
 // Default limits for streaming parser.
 const (
-	DefaultMaxRecordSize  = 64 * 1024 * 1024 // 64 MB maximum record size
-	DefaultBufferSize     = 64 * 1024        // 64 KB read buffer
-	RFC5531LastFragMask   = 0x80000000       // Highest bit indicates final fragment
-	RFC5531LengthMask     = 0x7FFFFFFF       // Lower 31 bits encode fragment length
+	defaultMaxRecordSize  = 64 * 1024 * 1024 // 64 MB maximum record size
+	defaultBufferSize     = 64 * 1024        // 64 KB read buffer
+	rFC5531LastFragMask   = 0x80000000       // Highest bit indicates final fragment
+	rFC5531LengthMask     = 0x7FFFFFFF       // Lower 31 bits encode fragment length
 	maxFragmentsPerRecord = 65536            // Maximum RFC 5531 fragments per single record
 )
 
 // StreamFraming defines the framing protocol used by the stream.
-type StreamFraming int
+type streamFraming int
 
 const (
 	// FramingAuto automatically detects RFC 5531, length-prefixed, or base64 lines.
-	FramingAuto StreamFraming = iota
+	framingAuto streamFraming = iota
 	// FramingRecordMarking uses RFC 5531 / RFC 4506 4-byte fragment headers.
-	FramingRecordMarking
+	framingRecordMarking
 	// FramingLengthPrefixed uses simple 4-byte big-endian uint32 length prefixes.
-	FramingLengthPrefixed
+	framingLengthPrefixed
 	// FramingBase64Lines parses newline-delimited base64 XDR strings.
-	FramingBase64Lines
+	framingBase64Lines
 )
 
 // String returns the name of the framing mode.
-func (f StreamFraming) String() string {
+func (f streamFraming) String() string {
 	switch f {
-	case FramingAuto:
+	case framingAuto:
 		return "auto"
-	case FramingRecordMarking:
+	case framingRecordMarking:
 		return "record-marking (RFC 5531)"
-	case FramingLengthPrefixed:
+	case framingLengthPrefixed:
 		return "length-prefixed"
-	case FramingBase64Lines:
+	case framingBase64Lines:
 		return "base64-lines"
 	default:
 		return "unknown"
@@ -61,18 +61,18 @@ func (f StreamFraming) String() string {
 }
 
 // StreamOption configures a StreamParser.
-type StreamOption func(*StreamParser)
+type streamOption func(*streamParser)
 
 // WithFraming configures the framing protocol.
-func WithFraming(f StreamFraming) StreamOption {
-	return func(p *StreamParser) {
+func withFraming(f streamFraming) streamOption {
+	return func(p *streamParser) {
 		p.framing = f
 	}
 }
 
 // WithMaxRecordSize sets the maximum allowed size in bytes for a single XDR record.
-func WithMaxRecordSize(maxSize uint32) StreamOption {
-	return func(p *StreamParser) {
+func withMaxRecordSize(maxSize uint32) streamOption {
+	return func(p *streamParser) {
 		if maxSize > 0 {
 			p.maxRecordSize = maxSize
 		}
@@ -80,8 +80,8 @@ func WithMaxRecordSize(maxSize uint32) StreamOption {
 }
 
 // WithBufferSize sets the size of the internal buffered reader.
-func WithBufferSize(size int) StreamOption {
-	return func(p *StreamParser) {
+func withBufferSize(size int) streamOption {
+	return func(p *streamParser) {
 		if size > 0 {
 			p.bufSize = size
 		}
@@ -89,11 +89,11 @@ func WithBufferSize(size int) StreamOption {
 }
 
 // StreamParser parses framed XDR streams item by item without buffering entire files in memory.
-type StreamParser struct {
+type streamParser struct {
 	r             io.Reader
 	reader        *bufio.Reader
-	framing       StreamFraming
-	detected      StreamFraming
+	framing       streamFraming
+	detected      streamFraming
 	maxRecordSize uint32
 	bufSize       int
 	chunkIndex    int64
@@ -102,12 +102,12 @@ type StreamParser struct {
 }
 
 // NewStreamParser constructs a new streaming XDR parser.
-func NewStreamParser(r io.Reader, opts ...StreamOption) *StreamParser {
-	p := &StreamParser{
+func NewStreamParser(r io.Reader, opts ...streamOption) *streamParser {
+	p := &streamParser{
 		r:             r,
-		framing:       FramingAuto,
-		maxRecordSize: DefaultMaxRecordSize,
-		bufSize:       DefaultBufferSize,
+		framing:       framingAuto,
+		maxRecordSize: defaultMaxRecordSize,
+		bufSize:       defaultBufferSize,
 	}
 
 	for _, opt := range opts {
@@ -119,31 +119,31 @@ func NewStreamParser(r io.Reader, opts ...StreamOption) *StreamParser {
 }
 
 // Framing returns the detected or configured framing mechanism.
-func (p *StreamParser) Framing() StreamFraming {
-	if p.framing != FramingAuto {
+func (p *streamParser) Framing() streamFraming {
+	if p.framing != framingAuto {
 		return p.framing
 	}
 	return p.detected
 }
 
 // ChunkIndex returns the index of the most recently read record (0-based).
-func (p *StreamParser) ChunkIndex() int64 {
+func (p *streamParser) ChunkIndex() int64 {
 	return p.chunkIndex
 }
 
 // BytesRead returns the total number of bytes read from the underlying stream.
-func (p *StreamParser) BytesRead() int64 {
+func (p *streamParser) BytesRead() int64 {
 	return p.totalBytes
 }
 
 // Next reads and returns the next complete XDR record bytes from the stream.
 // Returns io.EOF when the end of the stream is reached cleanly.
-func (p *StreamParser) Next() ([]byte, error) {
+func (p *streamParser) Next() ([]byte, error) {
 	if p.closed {
-		return nil, ErrStreamClosed
+		return nil, errStreamClosed
 	}
 
-	if p.framing == FramingAuto && p.detected == FramingAuto {
+	if p.framing == framingAuto && p.detected == framingAuto {
 		detected, err := p.detectFraming()
 		if err != nil {
 			return nil, err
@@ -152,7 +152,7 @@ func (p *StreamParser) Next() ([]byte, error) {
 	}
 
 	effectiveFraming := p.framing
-	if effectiveFraming == FramingAuto {
+	if effectiveFraming == framingAuto {
 		effectiveFraming = p.detected
 	}
 
@@ -160,11 +160,11 @@ func (p *StreamParser) Next() ([]byte, error) {
 	var err error
 
 	switch effectiveFraming {
-	case FramingRecordMarking:
+	case framingRecordMarking:
 		record, err = p.readRecordMarking()
-	case FramingLengthPrefixed:
+	case framingLengthPrefixed:
 		record, err = p.readLengthPrefixed()
-	case FramingBase64Lines:
+	case framingBase64Lines:
 		record, err = p.readBase64Line()
 	default:
 		return nil, fmt.Errorf("%w: unrecognized framing type", ErrInvalidFraming)
@@ -182,7 +182,7 @@ func (p *StreamParser) Next() ([]byte, error) {
 }
 
 // NextNode reads the next record and converts it to a neutral Node tree using type auto-detection.
-func (p *StreamParser) NextNode() (*Node, error) {
+func (p *streamParser) NextNode() (*Node, error) {
 	record, err := p.Next()
 	if err != nil {
 		return nil, err
@@ -198,7 +198,7 @@ func (p *StreamParser) NextNode() (*Node, error) {
 }
 
 // NextInto reads the next record and unmarshals it into the destination struct.
-func (p *StreamParser) NextInto(dest any) error {
+func (p *streamParser) NextInto(dest any) error {
 	record, err := p.Next()
 	if err != nil {
 		return err
@@ -216,7 +216,7 @@ func (p *StreamParser) NextInto(dest any) error {
 }
 
 // Drain reads all remaining records in the stream, returning the total count of records.
-func (p *StreamParser) Drain() (int64, error) {
+func (p *streamParser) Drain() (int64, error) {
 	count := int64(0)
 	for {
 		_, err := p.Next()
@@ -230,13 +230,13 @@ func (p *StreamParser) Drain() (int64, error) {
 	}
 }
 
-func (p *StreamParser) detectFraming() (StreamFraming, error) {
+func (p *streamParser) detectFraming() (streamFraming, error) {
 	peekBytes, err := p.reader.Peek(4)
 	if err != nil {
 		if errors.Is(err, io.EOF) && len(peekBytes) == 0 {
-			return FramingAuto, io.EOF
+			return framingAuto, io.EOF
 		}
-		return FramingAuto, fmt.Errorf("%w: failed reading initial bytes: %w", ErrPrematureEOF, err)
+		return framingAuto, fmt.Errorf("%w: failed reading initial bytes: %w", ErrPrematureEOF, err)
 	}
 
 	// Check if printable ASCII characters indicating base64 text
@@ -248,19 +248,19 @@ func (p *StreamParser) detectFraming() (StreamFraming, error) {
 		}
 	}
 	if isASCII {
-		return FramingBase64Lines, nil
+		return framingBase64Lines, nil
 	}
 
 	header := binary.BigEndian.Uint32(peekBytes)
 	// In RFC 5531, bit 31 is the last-fragment bit. If set, header & RFC5531LastFragMask != 0.
-	if (header & RFC5531LastFragMask) != 0 {
-		return FramingRecordMarking, nil
+	if (header & rFC5531LastFragMask) != 0 {
+		return framingRecordMarking, nil
 	}
 
-	return FramingLengthPrefixed, nil
+	return framingLengthPrefixed, nil
 }
 
-func (p *StreamParser) readRecordMarking() ([]byte, error) {
+func (p *streamParser) readRecordMarking() ([]byte, error) {
 	var record bytes.Buffer
 	var totalSize uint64
 	fragments := 0
@@ -282,8 +282,8 @@ func (p *StreamParser) readRecordMarking() ([]byte, error) {
 		}
 
 		header := binary.BigEndian.Uint32(headerBuf[:])
-		isLast := (header & RFC5531LastFragMask) != 0
-		fragLen := header & RFC5531LengthMask
+		isLast := (header & rFC5531LastFragMask) != 0
+		fragLen := header & rFC5531LengthMask
 
 		if fragLen == 0 && isLast {
 			break
@@ -308,7 +308,7 @@ func (p *StreamParser) readRecordMarking() ([]byte, error) {
 	return record.Bytes(), nil
 }
 
-func (p *StreamParser) readLengthPrefixed() ([]byte, error) {
+func (p *streamParser) readLengthPrefixed() ([]byte, error) {
 	var headerBuf [4]byte
 	n, err := io.ReadFull(p.reader, headerBuf[:])
 	p.totalBytes += int64(n)
@@ -341,7 +341,7 @@ func (p *StreamParser) readLengthPrefixed() ([]byte, error) {
 // ErrRecordTooLarge once the line is longer than any record of the configured
 // maximum size could be when base64-encoded. Without the bound a stream with no
 // newline would be buffered whole.
-func (p *StreamParser) readBoundedLine() (string, error) {
+func (p *streamParser) readBoundedLine() (string, error) {
 	limit := (int64(p.maxRecordSize)+2)/3*4 + 2 // encoded record plus "\r\n"
 	var line []byte
 	for {
@@ -357,7 +357,7 @@ func (p *StreamParser) readBoundedLine() (string, error) {
 	}
 }
 
-func (p *StreamParser) readBase64Line() ([]byte, error) {
+func (p *streamParser) readBase64Line() ([]byte, error) {
 	for {
 		rawLine, err := p.readBoundedLine()
 		p.totalBytes += int64(len(rawLine))
@@ -391,14 +391,14 @@ func (p *StreamParser) readBase64Line() ([]byte, error) {
 func WriteRecordMarking(w io.Writer, record []byte, maxFragmentSize uint32) error {
 	if len(record) == 0 {
 		var header [4]byte
-		binary.BigEndian.PutUint32(header[:], RFC5531LastFragMask)
+		binary.BigEndian.PutUint32(header[:], rFC5531LastFragMask)
 		_, err := w.Write(header[:])
 		return err
 	}
 
 	if maxFragmentSize == 0 || maxFragmentSize >= uint32(len(record)) {
 		var header [4]byte
-		headerVal := RFC5531LastFragMask | uint32(len(record))
+		headerVal := rFC5531LastFragMask | uint32(len(record))
 		binary.BigEndian.PutUint32(header[:], headerVal)
 		if _, err := w.Write(header[:]); err != nil {
 			return err
@@ -422,7 +422,7 @@ func WriteRecordMarking(w io.Writer, record []byte, maxFragmentSize uint32) erro
 
 		headerVal := chunkSize
 		if isLast {
-			headerVal |= RFC5531LastFragMask
+			headerVal |= rFC5531LastFragMask
 		}
 
 		var header [4]byte
@@ -441,7 +441,7 @@ func WriteRecordMarking(w io.Writer, record []byte, maxFragmentSize uint32) erro
 }
 
 // WriteLengthPrefixed writes a record into w using 4-byte big-endian uint32 length prefix.
-func WriteLengthPrefixed(w io.Writer, record []byte) error {
+func writeLengthPrefixed(w io.Writer, record []byte) error {
 	var header [4]byte
 	binary.BigEndian.PutUint32(header[:], uint32(len(record)))
 	if _, err := w.Write(header[:]); err != nil {
@@ -452,7 +452,7 @@ func WriteLengthPrefixed(w io.Writer, record []byte) error {
 }
 
 // WriteBase64Line writes a record into w as a base64 encoded line.
-func WriteBase64Line(w io.Writer, record []byte) error {
+func writeBase64Line(w io.Writer, record []byte) error {
 	b64 := base64.StdEncoding.EncodeToString(record)
 	_, err := fmt.Fprintln(w, b64)
 	return err
