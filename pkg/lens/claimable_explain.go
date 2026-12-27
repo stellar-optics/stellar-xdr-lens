@@ -12,14 +12,14 @@ import (
 // ClaimablePredicateContext supplies the ledger times required to evaluate a
 // claim predicate. Both values are Unix seconds; the creation time is the
 // close time of the ledger that created the claimable balance.
-type ClaimablePredicateContext struct {
+type claimablePredicateContext struct {
 	LedgerCloseTime         int64
 	BalanceCreatedCloseTime int64
 }
 
 // ClaimablePredicateDiagnosis explains whether a claim predicate is currently
 // satisfied and lists the conditions preventing a claim when it is not.
-type ClaimablePredicateDiagnosis struct {
+type claimablePredicateDiagnosis struct {
 	Predicate        string   `json:"predicate"`
 	Satisfied        bool     `json:"satisfied"`
 	Summary          string   `json:"summary"`
@@ -30,7 +30,7 @@ type ClaimablePredicateDiagnosis struct {
 // DiagnoseClaimablePredicate evaluates a nested Stellar claim predicate at
 // the supplied ledger close time. Relative predicates use the balance's
 // creation-ledger close time. The evaluation is local and deterministic.
-func DiagnoseClaimablePredicate(predicate xdr.ClaimPredicate, context ClaimablePredicateContext) (*ClaimablePredicateDiagnosis, error) {
+func diagnoseClaimablePredicate(predicate xdr.ClaimPredicate, context claimablePredicateContext) (*claimablePredicateDiagnosis, error) {
 	if context.LedgerCloseTime < 0 || context.BalanceCreatedCloseTime < 0 {
 		return nil, fmt.Errorf("%w: claim predicate ledger times must not be negative", ErrInvalidArgument)
 	}
@@ -38,7 +38,7 @@ func DiagnoseClaimablePredicate(predicate xdr.ClaimPredicate, context ClaimableP
 	if err != nil {
 		return nil, err
 	}
-	d := &ClaimablePredicateDiagnosis{
+	d := &claimablePredicateDiagnosis{
 		Predicate:        DescribeClaimPredicate(predicate),
 		Satisfied:        satisfied,
 		FailedConditions: failures,
@@ -140,7 +140,7 @@ func claimableBalanceIDLabel(id xdr.ClaimableBalanceId) string {
 
 const maxClaimPredicateDepth = 64
 
-func evaluateClaimPredicate(predicate xdr.ClaimPredicate, context ClaimablePredicateContext, depth int) (bool, []string, error) {
+func evaluateClaimPredicate(predicate xdr.ClaimPredicate, context claimablePredicateContext, depth int) (bool, []string, error) {
 	if depth > maxClaimPredicateDepth {
 		return false, nil, fmt.Errorf("%w: claim predicate exceeds maximum depth %d", ErrInvalidXDR, maxClaimPredicateDepth)
 	}

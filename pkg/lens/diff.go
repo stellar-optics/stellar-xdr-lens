@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,15 +37,15 @@ const (
 )
 
 // LedgerEntryTransitionType classifies high-level LedgerEntry state transitions.
-type LedgerEntryTransitionType string
+type ledgerEntryTransitionType string
 
 const (
 	// TransitionCreated indicates a LedgerEntry was created from scratch.
-	TransitionCreated LedgerEntryTransitionType = "created"
+	transitionCreated ledgerEntryTransitionType = "created"
 	// TransitionUpdated indicates a LedgerEntry was updated in place.
-	TransitionUpdated LedgerEntryTransitionType = "updated"
+	transitionUpdated ledgerEntryTransitionType = "updated"
 	// TransitionDeleted indicates a LedgerEntry was deleted.
-	TransitionDeleted LedgerEntryTransitionType = "deleted"
+	transitionDeleted ledgerEntryTransitionType = "deleted"
 )
 
 func (c ChangeOp) String() string {
@@ -251,17 +252,17 @@ func Diff(left, right *Value) (*DiffResult, error) {
 // DiffWithOptions structurally compares two values using the supplied options.
 // The default Diff function remains positional for ordered XDR sequences.
 func DiffWithOptions(left, right *Value, options DiffOptions) (*DiffResult, error) {
-	return DiffWithOptionsContext(context.Background(), left, right, options)
+	return diffWithOptionsContext(context.Background(), left, right, options)
 }
 
 // DiffContext is Diff bounded by ctx.
-func DiffContext(ctx context.Context, left, right *Value) (*DiffResult, error) {
-	return DiffWithOptionsContext(ctx, left, right, DiffOptions{})
+func diffContext(ctx context.Context, left, right *Value) (*DiffResult, error) {
+	return diffWithOptionsContext(ctx, left, right, DiffOptions{})
 }
 
 // DiffWithOptionsContext is DiffWithOptions bounded by ctx, which is checked
 // throughout the walk and inside list alignment.
-func DiffWithOptionsContext(ctx context.Context, left, right *Value, options DiffOptions) (*DiffResult, error) {
+func diffWithOptionsContext(ctx context.Context, left, right *Value, options DiffOptions) (*DiffResult, error) {
 	if err := interrupted(ctx, "diff"); err != nil {
 		return nil, err
 	}
@@ -738,17 +739,17 @@ func memoValuesEquivalent(leftType string, leftVal any, rightType string, rightV
 }
 
 // LedgerEntryTransition represents the high-level state transition of a LedgerEntry.
-type LedgerEntryTransition string
+type ledgerEntryTransition string
 
 const (
-	LedgerEntryCreated LedgerEntryTransition = "CREATED"
-	LedgerEntryUpdated LedgerEntryTransition = "UPDATED"
-	LedgerEntryDeleted LedgerEntryTransition = "DELETED"
-	LedgerEntryUnknown LedgerEntryTransition = "UNKNOWN"
+	ledgerEntryCreated ledgerEntryTransition = "CREATED"
+	ledgerEntryUpdated ledgerEntryTransition = "UPDATED"
+	ledgerEntryDeleted ledgerEntryTransition = "DELETED"
+	ledgerEntryUnknown ledgerEntryTransition = "UNKNOWN"
 )
 
 // String returns the string representation of the transition.
-func (t LedgerEntryTransition) String() string {
+func (t ledgerEntryTransition) String() string {
 	return string(t)
 }
 
@@ -763,9 +764,12 @@ func isLedgerEntryStruct(a, b *Node) bool {
 // diffLedgerEntryTransition classifies the state transition between two LedgerEntries
 // and adds a high-level transition header change before delegating to normal struct diff.
 func diffLedgerEntryTransition(a, b *Node, path string, out *[]Change, options DiffOptions) {
-	// First, do the detailed field-by-field diff to a temporary slice
-	var detailedChanges []Change
-	diffStructsWithOptionsFallback(a, b, path, &detailedChanges, options)
+	// The field-by-field changes go straight into out, and the transition
+	// header that must precede them is spliced in afterwards. Collecting them
+	// in a scratch slice first would cost an allocation and a copy for every
+	// LedgerEntry in the tree.
+	start := len(*out)
+	diffStructsWithOptionsFallback(a, b, path, out, options)
 
 	// Determine the transition type
 	transition := classifyLedgerEntryTransition(a, b)
@@ -773,37 +777,38 @@ func diffLedgerEntryTransition(a, b *Node, path string, out *[]Change, options D
 	// Only add transition header if there are actual detailed changes,
 	// or if the transition is CREATED/DELETED (structural changes).
 	// For UPDATED with no detailed changes, don't add a header (they're equal).
-	hasDetailedChanges := len(detailedChanges) > 0
-	isStructuralChange := transition == LedgerEntryCreated || transition == LedgerEntryDeleted
-
-	if hasDetailedChanges || isStructuralChange {
-		// Add a high-level transition change at the LedgerEntry path
-		*out = append(*out, Change{
-			Path:       path,
-			Op:         ChangeModified,
-			Before:     transition.String(),
-			After:      transition.String(),
-			BeforeNote: fmt.Sprintf("LedgerEntry transition: %s", transition),
-			AfterNote:  fmt.Sprintf("LedgerEntry transition: %s", transition),
-		})
-
-		// Also include the LedgerKey and entry type for context
-		ledgerKey := extractLedgerKey(a)
-		entryType := extractLedgerEntryType(a)
-		if ledgerKey != "" && entryType != "" {
-			*out = append(*out, Change{
-				Path:       path + ".LedgerKey",
-				Op:         ChangeModified,
-				Before:     ledgerKey,
-				After:      ledgerKey,
-				BeforeNote: fmt.Sprintf("%s (%s)", entryType, ledgerKey),
-				AfterNote:  fmt.Sprintf("%s (%s)", entryType, ledgerKey),
-			})
-		}
+	hasDetailedChanges := len(*out) > start
+	isStructuralChange := transition == ledgerEntryCreated || transition == ledgerEntryDeleted
+	if !hasDetailedChanges && !isStructuralChange {
+		return
 	}
 
-	// Append the detailed changes
-	*out = append(*out, detailedChanges...)
+	// A high-level transition change at the LedgerEntry path, then the
+	// LedgerKey and entry type for context.
+	var header [2]Change
+	header[0] = Change{
+		Path:       path,
+		Op:         ChangeModified,
+		Before:     transition.String(),
+		After:      transition.String(),
+		BeforeNote: fmt.Sprintf("LedgerEntry transition: %s", transition),
+		AfterNote:  fmt.Sprintf("LedgerEntry transition: %s", transition),
+	}
+	headers := header[:1]
+	ledgerKey := extractLedgerKey(a)
+	entryType := extractLedgerEntryType(a)
+	if ledgerKey != "" && entryType != "" {
+		header[1] = Change{
+			Path:       path + ".LedgerKey",
+			Op:         ChangeModified,
+			Before:     ledgerKey,
+			After:      ledgerKey,
+			BeforeNote: fmt.Sprintf("%s (%s)", entryType, ledgerKey),
+			AfterNote:  fmt.Sprintf("%s (%s)", entryType, ledgerKey),
+		}
+		headers = header[:2]
+	}
+	*out = slices.Insert(*out, start, headers...)
 }
 
 // isTrustLineEntryStruct reports whether the nodes represent a TrustLineEntry.
@@ -818,6 +823,7 @@ func isTrustLineEntryStruct(a, b *Node) bool {
 // TrustLineEntry, then appends a flag-transition annotation whenever the
 // Flags field changes.
 func diffTrustLineEntryWithFlags(a, b *Node, path string, out *[]Change, options DiffOptions) {
+	start := len(*out)
 	diffStructsWithOptionsFallback(a, b, path, out, options)
 
 	// Annotate any Flags change with the security classification.
@@ -828,12 +834,16 @@ func diffTrustLineEntryWithFlags(a, b *Node, path string, out *[]Change, options
 	}
 	classification := ClassifyFlagTransition(*aFlags, *bFlags)
 	flagsPath := join(path, "Flags")
-	for i := range *out {
-		if (*out)[i].Path == flagsPath && (*out)[i].Op == ChangeModified {
-			if (*out)[i].AfterNote != "" {
-				(*out)[i].AfterNote += "; " + classification
+	// Only this entry's own changes are searched: out is shared by the whole
+	// walk, so scanning it from the start would make the cost grow with every
+	// change already reported elsewhere in the tree.
+	own := (*out)[start:]
+	for i := range own {
+		if own[i].Path == flagsPath && own[i].Op == ChangeModified {
+			if own[i].AfterNote != "" {
+				own[i].AfterNote += "; " + classification
 			} else {
-				(*out)[i].AfterNote = classification
+				own[i].AfterNote = classification
 			}
 			return
 		}
@@ -861,20 +871,20 @@ func extractTrustLineFlags(n *Node) *uint32 {
 }
 
 // classifyLedgerEntryTransition determines whether a LedgerEntry was created, updated, or deleted.
-func classifyLedgerEntryTransition(a, b *Node) LedgerEntryTransition {
+func classifyLedgerEntryTransition(a, b *Node) ledgerEntryTransition {
 	aHasData := hasLedgerEntryData(a)
 	bHasData := hasLedgerEntryData(b)
 
 	switch {
 	case !aHasData && bHasData:
-		return LedgerEntryCreated
+		return ledgerEntryCreated
 	case aHasData && !bHasData:
-		return LedgerEntryDeleted
+		return ledgerEntryDeleted
 	case aHasData && bHasData:
 		// Both have data - classify as UPDATED (the detailed diff will show if there are actual changes)
-		return LedgerEntryUpdated
+		return ledgerEntryUpdated
 	default:
-		return LedgerEntryUnknown
+		return ledgerEntryUnknown
 	}
 }
 
@@ -1590,7 +1600,7 @@ func join(path, name string) string {
 // DiffBase64 is a convenience wrapper that decodes both payloads and diffs
 // them. When typeName is empty the type is auto-detected for each side
 // independently.
-func DiffBase64(leftPayload, rightPayload, typeName string) (*DiffResult, error) {
+func diffBase64(leftPayload, rightPayload, typeName string) (*DiffResult, error) {
 	return DiffBase64WithOptions(leftPayload, rightPayload, typeName, DiffOptions{})
 }
 
@@ -1701,11 +1711,19 @@ func diffOperationLists(a, b *Node, path string, out *[]Change, options DiffOpti
 	}
 
 	// Pass 2: permutation matching for operations with identical body shifted in index.
-	type reorderMatch struct {
-		from int
-		to   int
+	//
+	// Changes must come out ordered by the right-hand index they describe.
+	// Rather than diffing each operation into its own scratch slice and
+	// sorting the copied changes, record one small work item per operation,
+	// sort those, and let each item write straight into out. A stable sort
+	// keeps items that share an index in the order they were recorded:
+	// reorders, then matched pairs, then removals, then additions.
+	type opWork struct {
+		pos         int
+		reorderFrom int // index the operation moved from; -1 when not a reorder
+		left, right *Node
 	}
-	var reordered []reorderMatch
+	var work []opWork
 	for i := 0; i < len(leftOps); i++ {
 		if matchedLeft[i] {
 			continue
@@ -1720,33 +1738,14 @@ func diffOperationLists(a, b *Node, path string, out *[]Change, options DiffOpti
 			if sameNodeWithOptions(leftOps[i], rightOps[j], options) {
 				matchedLeft[i] = true
 				matchedRight[j] = true
-				reordered = append(reordered, reorderMatch{from: i, to: j})
+				work = append(work, opWork{pos: j, reorderFrom: i})
 				break
 			}
 		}
 	}
 
-	// Pass 3: record reordered changes and diff remaining unmatched operations.
-	type indexedChange struct {
-		pos int
-		c   Change
-	}
-	var indexed []indexedChange
-
-	for _, rm := range reordered {
-		indexed = append(indexed, indexedChange{
-			pos: rm.to,
-			c: Change{
-				Path:       path + "[" + strconv.Itoa(rm.to) + "]",
-				Op:         ChangeReordered,
-				Before:     rm.from,
-				After:      rm.to,
-				BeforeNote: fmt.Sprintf("index %d", rm.from),
-				AfterNote:  fmt.Sprintf("index %d", rm.to),
-			},
-		})
-	}
-
+	// Pass 3: pair the remaining unmatched operations, then diff everything
+	// in right-hand index order.
 	var unmatchedLeft, unmatchedRight []int
 	for i, m := range matchedLeft {
 		if !m {
@@ -1764,36 +1763,35 @@ func diffOperationLists(a, b *Node, path string, out *[]Change, options DiffOpti
 		pairs = len(unmatchedRight)
 	}
 	for k := 0; k < pairs; k++ {
-		li := unmatchedLeft[k]
 		rj := unmatchedRight[k]
-		var sub []Change
-		diffNodesWithOptions(leftOps[li], rightOps[rj], path+"["+strconv.Itoa(rj)+"]", &sub, options)
-		for _, sc := range sub {
-			indexed = append(indexed, indexedChange{pos: rj, c: sc})
-		}
+		work = append(work, opWork{pos: rj, reorderFrom: -1, left: leftOps[unmatchedLeft[k]], right: rightOps[rj]})
 	}
 	for k := pairs; k < len(unmatchedLeft); k++ {
 		li := unmatchedLeft[k]
-		var sub []Change
-		diffNodesWithOptions(leftOps[li], nil, path+"["+strconv.Itoa(li)+"]", &sub, options)
-		for _, sc := range sub {
-			indexed = append(indexed, indexedChange{pos: li, c: sc})
-		}
+		work = append(work, opWork{pos: li, reorderFrom: -1, left: leftOps[li]})
 	}
 	for k := pairs; k < len(unmatchedRight); k++ {
 		rj := unmatchedRight[k]
-		var sub []Change
-		diffNodesWithOptions(nil, rightOps[rj], path+"["+strconv.Itoa(rj)+"]", &sub, options)
-		for _, sc := range sub {
-			indexed = append(indexed, indexedChange{pos: rj, c: sc})
-		}
+		work = append(work, opWork{pos: rj, reorderFrom: -1, right: rightOps[rj]})
 	}
 
-	sort.SliceStable(indexed, func(i, j int) bool {
-		return indexed[i].pos < indexed[j].pos
+	sort.SliceStable(work, func(i, j int) bool {
+		return work[i].pos < work[j].pos
 	})
-	for _, ic := range indexed {
-		*out = append(*out, ic.c)
+	for _, w := range work {
+		opPath := path + "[" + strconv.Itoa(w.pos) + "]"
+		if w.reorderFrom >= 0 {
+			*out = append(*out, Change{
+				Path:       opPath,
+				Op:         ChangeReordered,
+				Before:     w.reorderFrom,
+				After:      w.pos,
+				BeforeNote: fmt.Sprintf("index %d", w.reorderFrom),
+				AfterNote:  fmt.Sprintf("index %d", w.pos),
+			})
+			continue
+		}
+		diffNodesWithOptions(w.left, w.right, opPath, out, options)
 	}
 }
 
@@ -2012,7 +2010,7 @@ func diffEventListsByPosition(left, right []*Node, path string, out *[]Change, o
 
 // DiffContractEvents structurally compares two slices of Soroban ContractEvent elements,
 // matching them by contract ID and topic signatures to highlight altered data values and topic mutations cleanly.
-func DiffContractEvents(left, right []xdr.ContractEvent) (*DiffResult, error) {
+func diffContractEvents(left, right []xdr.ContractEvent) (*DiffResult, error) {
 	leftNode := &Node{Name: "Events", Kind: KindList, TypeName: "ContractEventList"}
 	for _, ev := range left {
 		leftNode.Children = append(leftNode.Children, nodeFor("", ev))
@@ -2027,7 +2025,7 @@ func DiffContractEvents(left, right []xdr.ContractEvent) (*DiffResult, error) {
 }
 
 // SignerQuorumAnalysis details effective signing power and quorum status.
-type SignerQuorumAnalysis struct {
+type signerQuorumAnalysis struct {
 	BeforeWeight  uint32   `json:"before_weight"`
 	AfterWeight   uint32   `json:"after_weight"`
 	WeightDelta   int64    `json:"weight_delta"`
@@ -2041,7 +2039,7 @@ type SignerQuorumAnalysis struct {
 
 // AnalyzeAccountSigners computes effective signing power changes between two
 // account entries and warns if total signer weight falls below medium or high threshold.
-func AnalyzeAccountSigners(left, right *xdr.AccountEntry) SignerQuorumAnalysis {
+func analyzeAccountSigners(left, right *xdr.AccountEntry) signerQuorumAnalysis {
 	var beforeWeight, afterWeight uint32
 	var low, med, high uint8
 
@@ -2077,7 +2075,7 @@ func AnalyzeAccountSigners(left, right *xdr.AccountEntry) SignerQuorumAnalysis {
 		warnings = append(warnings, fmt.Sprintf("total signer weight (%d) falls below high threshold (%d)", afterWeight, high))
 	}
 
-	return SignerQuorumAnalysis{
+	return signerQuorumAnalysis{
 		BeforeWeight:  beforeWeight,
 		AfterWeight:   afterWeight,
 		WeightDelta:   delta,
@@ -2092,8 +2090,8 @@ func AnalyzeAccountSigners(left, right *xdr.AccountEntry) SignerQuorumAnalysis {
 
 // DiffAccountSigners performs signer diff analysis on two AccountEntry values, computing
 // effective signing power changes and generating quorum drift warnings.
-func DiffAccountSigners(left, right *xdr.AccountEntry) SignerQuorumAnalysis {
-	return AnalyzeAccountSigners(left, right)
+func diffAccountSigners(left, right *xdr.AccountEntry) signerQuorumAnalysis {
+	return analyzeAccountSigners(left, right)
 }
 
 func analyzeAccountQuorum(left, right *Value, leftNode, rightNode *Node, changes *[]Change, warnings *[]string) {
@@ -2102,7 +2100,7 @@ func analyzeAccountQuorum(left, right *Value, leftNode, rightNode *Node, changes
 	if leftEntry == nil && rightEntry == nil {
 		return
 	}
-	analysis := AnalyzeAccountSigners(leftEntry, rightEntry)
+	analysis := analyzeAccountSigners(leftEntry, rightEntry)
 	if analysis.BeforeWeight != analysis.AfterWeight {
 		*changes = append(*changes, Change{
 			Path:       "Thresholds.EffectiveSigningPower",

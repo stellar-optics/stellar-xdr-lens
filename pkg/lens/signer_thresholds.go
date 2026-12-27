@@ -133,14 +133,14 @@ func annotateAccountSignerThresholds(n *Node, v any) {
 // or lockout warnings; a successful one gets only the warnings, since both
 // problems are legal on-chain. The source account is not part of the operation,
 // so use DiagnoseSetOptionsFromSource to detect an account signing for itself.
-func DiagnoseSetOptions(op *xdr.SetOptionsOp, code xdr.SetOptionsResultCode) string {
-	return DiagnoseSetOptionsFromSource("", op, code)
+func diagnoseSetOptions(op *xdr.SetOptionsOp, code xdr.SetOptionsResultCode) string {
+	return diagnoseSetOptionsFromSource("", op, code)
 }
 
 // DiagnoseSetOptionsFromSource is DiagnoseSetOptions for a known source account
 // address. It returns an empty string for a nil operation, or for a successful
 // operation with nothing to warn about.
-func DiagnoseSetOptionsFromSource(source string, op *xdr.SetOptionsOp, code xdr.SetOptionsResultCode) string {
+func diagnoseSetOptionsFromSource(source string, op *xdr.SetOptionsOp, code xdr.SetOptionsResultCode) string {
 	if op == nil {
 		return ""
 	}

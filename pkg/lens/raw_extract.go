@@ -10,20 +10,20 @@ import (
 
 var (
 	// ErrNoRawBytes is returned when the selected node does not correspond to raw bytes.
-	ErrNoRawBytes = errors.New("selected node does not contain raw bytes")
+	errNoRawBytes = errors.New("selected node does not contain raw bytes")
 )
 
 // ExtractRawBytes extracts the raw bytes from a Value's Raw field at the given path.
 // The path uses the same syntax as Node.Find (e.g., "Signatures[0].Hint").
 // Returns the raw bytes and the encoding format used ("base64" or "hex").
-func ExtractRawBytes(v *Value, path string) ([]byte, string, error) {
+func extractRawBytes(v *Value, path string) ([]byte, string, error) {
 	if v == nil || v.Raw == nil {
-		return nil, "", ErrNoRawBytes
+		return nil, "", errNoRawBytes
 	}
 
 	// First, try to find the node in the neutral tree
 	if v.Node == nil {
-		return nil, "", ErrNoRawBytes
+		return nil, "", errNoRawBytes
 	}
 
 	targetNode := v.Node.Find(path)
@@ -51,14 +51,14 @@ func extractRawBytesFromReflect(root any, path string) ([]byte, string, error) {
 	for _, seg := range segs {
 		if rv.Kind() == reflect.Pointer {
 			if rv.IsNil() {
-				return nil, "", ErrNoRawBytes
+				return nil, "", errNoRawBytes
 			}
 			rv = rv.Elem()
 		}
 
 		if seg.name != "" {
 			if rv.Kind() != reflect.Struct {
-				return nil, "", ErrNoRawBytes
+				return nil, "", errNoRawBytes
 			}
 			rv = rv.FieldByName(seg.name)
 			if !rv.IsValid() {
@@ -68,7 +68,7 @@ func extractRawBytesFromReflect(root any, path string) ([]byte, string, error) {
 
 		if seg.index >= 0 {
 			if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
-				return nil, "", ErrNoRawBytes
+				return nil, "", errNoRawBytes
 			}
 			if seg.index >= rv.Len() {
 				return nil, "", fmt.Errorf("index %d out of bounds (len=%d)", seg.index, rv.Len())
@@ -87,19 +87,19 @@ func extractBytesFromValue(rv reflect.Value) ([]byte, string, error) {
 	// Unwrap pointers
 	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
-			return nil, "", ErrNoRawBytes
+			return nil, "", errNoRawBytes
 		}
 		rv = rv.Elem()
 	}
 
 	if !rv.IsValid() {
-		return nil, "", ErrNoRawBytes
+		return nil, "", errNoRawBytes
 	}
 
 	// Handle []byte
 	if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
 		if rv.IsNil() {
-			return nil, "", ErrNoRawBytes
+			return nil, "", errNoRawBytes
 		}
 		return rv.Bytes(), "base64", nil
 	}
@@ -160,13 +160,13 @@ func extractBytesFromValue(rv reflect.Value) ([]byte, string, error) {
 		}
 	}
 
-	return nil, "", ErrNoRawBytes
+	return nil, "", errNoRawBytes
 }
 
 // ExtractRawBytesFromNode extracts raw bytes from a Node's Value field if it represents bytes.
 func ExtractRawBytesFromNode(n *Node) ([]byte, string, error) {
 	if n == nil {
-		return nil, "", ErrNoRawBytes
+		return nil, "", errNoRawBytes
 	}
 
 	// If the node's Value is a hex string (from byte array rendering), decode it
@@ -200,5 +200,5 @@ func ExtractRawBytesFromNode(n *Node) ([]byte, string, error) {
 		}
 	}
 
-	return nil, "", ErrNoRawBytes
+	return nil, "", errNoRawBytes
 }

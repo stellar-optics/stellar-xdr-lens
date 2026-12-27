@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens"
+	"github.com/stellar-optics/stellar-xdr-lens/pkg/lens/format"
 )
 
 // Shell autocompletion engine.
@@ -74,11 +75,11 @@ func choiceCompletions(values ...string) func(*cobra.Command, []string, string) 
 func staticChoices() map[string]map[string][]string {
 	return map[string]map[string][]string{
 		"decode": {
-			"format":  {"tree", "json", "summary", "txrep", "csv", "html", "mermaid", "junit", "latex", "dot"},
+			"format":  format.DefaultRegistry.Names(format.CapValue),
 			"network": networkFlagValues,
 		},
 		"explain": {
-			"format":  {"sarif"},
+			"format":  format.DefaultRegistry.Names(format.CapSummary),
 			"network": networkFlagValues,
 		},
 		"asset": {
@@ -87,8 +88,11 @@ func staticChoices() map[string]map[string][]string {
 		"hash": {
 			"network": networkFlagValues,
 		},
+		"fingerprint": {
+			"algorithm": fingerprintAlgorithmValues(),
+		},
 		"diff": {
-			"format": {"text", "json", "json-patch", "unified", "side-by-side", "stats"},
+			"format": format.DefaultRegistry.Names(format.CapDiff),
 			"redact": redactFlagValues,
 		},
 	}
@@ -103,15 +107,25 @@ var (
 	redactFlagValues  = []string{"hashes", "signatures", "identifiers", "all"}
 )
 
+// fingerprintAlgorithmValues lists the values --algorithm accepts.
+func fingerprintAlgorithmValues() []string {
+	var names []string
+	for _, algorithm := range lens.FingerprintAlgorithms() {
+		names = append(names, string(algorithm))
+	}
+	return names
+}
+
 // typeFlaggedCommands lists the commands carrying an XDR-type flag, mapped to
 // the exact flag names, so a new command only needs one line here.
 func typeFlaggedCommands() map[string][]string {
 	return map[string][]string{
-		"decode":  {"type", "t"},
-		"explore": {"type", "t"},
-		"diff":    {"type", "t"},
-		"encode":  {"type", "t"},
-		"inspect": {"type", "t"},
+		"decode":      {"type", "t"},
+		"explore":     {"type", "t"},
+		"diff":        {"type", "t"},
+		"encode":      {"type", "t"},
+		"inspect":     {"type", "t"},
+		"fingerprint": {"type", "t"},
 	}
 }
 

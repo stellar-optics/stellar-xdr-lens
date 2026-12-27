@@ -49,6 +49,7 @@ func newDecodeCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comm
 		rawFormat     string
 		accountFilter string
 		opTypeFilter  string
+		envName       string
 	)
 
 	cmd := &cobra.Command{
@@ -92,11 +93,16 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
   lens decode --candidates "AAAAAA=="
   lens decode --stream --file records.xdr
   lens decode --canonical "$XDR"
+  lens decode --env TX_ENVELOPE
   lens decode --validate-only "$XDR"
   echo "$XDR" | lens decode --validate-only -q || exit 1
   echo "$XDR" | lens decode --depth 3`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			arg, err := payloadArg(cmd, args, g.file, envName)
+			if err != nil {
+				return err
+			}
 			if validateOnly && interactive {
 				return fmt.Errorf("%w: --validate-only cannot be combined with --interactive", lens.ErrInvalidArgument)
 			}
@@ -107,6 +113,14 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				if interactive {
 					return fmt.Errorf("%w: --output-dir cannot be combined with --interactive", lens.ErrInvalidArgument)
 				}
+			}
+
+			formatName = resolveDecodeFormat(formatName, asJSON, asYAML, asSummary, asTxRep, asCSV)
+			if entry, ok := format.DefaultRegistry.Lookup(formatName); !ok || !entry.Capabilities.Supports(format.CapValue) || entry.NewValue == nil {
+				return fmt.Errorf("%w: unknown format %q (allowed: %s)",
+					lens.ErrInvalidArgument, formatName, format.DefaultRegistry.QuotedNames(format.CapValue))
+			} else {
+				formatName = entry.Name
 			}
 
 			var dirSink *DirectoryOutputSink
@@ -124,13 +138,13 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				if g.file != "" {
 					return fmt.Errorf("%w: --batch reads files itself; do not also pass --file", lens.ErrInvalidArgument)
 				}
-				if firstArg(args) != "" {
+				if arg != "" {
 					return fmt.Errorf("%w: --batch takes its own file pattern or directory; do not also pass a payload", lens.ErrInvalidArgument)
 				}
 			}
 
 			if stream {
-				return runStream(stdout, g, firstArg(args), stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, dirSink)
+				return runStream(stdout, g, arg, stdin, typeName, asJSON, compactOut, annotate, maxDepth, showTypes, canonical, dirSink)
 			}
 
 			if isMulti && outputDir == "" {
@@ -142,8 +156,8 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					}
 					defer f.Close()
 					r = f
-				} else if firstArg(args) != "" && firstArg(args) != stdinMarker {
-					r = strings.NewReader(firstArg(args))
+				} else if arg != "" && arg != stdinMarker {
+					r = strings.NewReader(arg)
 				} else {
 					r = stdin
 				}
@@ -151,8 +165,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				return runMultiStream(r, stdout, g, typeName, isHex, asJSON, asYAML, compactOut, annotate, maxDepth, showTypes, dirSink)
 			}
 
-			// Helper to check if output format is tree (default)
-			isTreeFormat := !asJSON && formatName != "json" && !asYAML && !asCSV && formatName != "csv" && !asTxRep && formatName != "txrep" && !asSummary && formatName != "summary" && formatName != "html" && formatName != "mermaid" && formatName != "latex" && formatName != "dot"
+			isTreeFormat := formatName == "tree"
 
 			render := func(w io.Writer, payload string) (string, error) {
 				if isHex || strings.HasPrefix(payload, "0x") || strings.HasPrefix(payload, "0X") {
@@ -212,7 +225,17 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					return "candidates", runCandidates(w, payload)
 				}
 
-				value, err := decodeValue(payload, typeName)
+				// --wasm inspects the whole value, so it ignores --select.
+				var value *lens.Value
+				var err error
+				if selectPath != "" && !inspectWASM {
+					value, err = lens.DecodeSelected(payload, typeName, selectPath)
+					if errors.Is(err, lens.ErrNodeNotFound) {
+						return "", fmt.Errorf("path %q not found in decoded tree", selectPath)
+					}
+				} else {
+					value, err = decodeValue(payload, typeName)
+				}
 				if err != nil {
 					if inspectWASM {
 						// Attempt direct WASM decode from payload
@@ -225,19 +248,10 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					return value.Type, runInspectWASM(w, value, payload, asJSON)
 				}
 
-				// Apply --select / --query path selection
+				// DecodeSelected has already applied --select / --query.
 				var selectedNode *lens.Node
 				if selectPath != "" {
-					selectedNode = value.Node.QueryPath(selectPath)
-					if selectedNode == nil {
-						return "", fmt.Errorf("path %q not found in decoded tree", selectPath)
-					}
-					// Create a new value with just the selected node
-					value = &lens.Value{
-						Type: value.Type,
-						Node: selectedNode,
-						Raw:  value.Raw,
-					}
+					selectedNode = value.Node
 				}
 
 				// Handle --raw output (must come before scalar node check)
@@ -287,96 +301,33 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 					return value.Type, tui.Run()
 				}
 
-				if asYAML {
-					yamlBytes, err := lens.ValueToYAML(value, annotate)
+				if formatName == "html" && asSummary {
+					s, err := lens.Explain(value)
 					if err != nil {
-						return "", fmt.Errorf("formatting YAML: %w", err)
+						return "", fmt.Errorf("explaining value: %w", err)
 					}
-					_, err = w.Write(yamlBytes)
-					return value.Type, err
+					return value.Type, format.NewHTMLFormatter().FormatSummary(w, s)
 				}
 
-				if formatName == "html" {
-					if asSummary {
-						s, err := lens.Explain(value)
-						if err != nil {
-							return "", fmt.Errorf("explaining value: %w", err)
-						}
-						return value.Type, format.NewHTMLFormatter().FormatSummary(w, s)
-					}
-					return value.Type, format.NewHTMLFormatter().Format(w, value)
+				entry, _ := format.DefaultRegistry.Lookup(formatName)
+				opts := format.ValueOptions{
+					MaxDepth:   maxDepth,
+					ShowTypes:  showTypes,
+					Hyperlinks: explorerBaseURL(network),
+					Indent:     "  ",
+					Compact:    compactOut,
+					Annotate:   annotate,
+					CSVRaw:     csvRaw,
+					Network:    network,
 				}
-
-				if asSummary || formatName == "summary" {
+				if entry.ColorAware {
 					palette, err := paletteForOutput(w, g.color)
 					if err != nil {
 						return "", err
 					}
-					f := format.NewCompactFormatter(
-						format.WithCompactPalette(palette),
-					)
-					return value.Type, f.Format(w, value)
+					opts.Palette = palette
 				}
-
-				if asTxRep || formatName == "txrep" {
-					palette, err := paletteForOutput(w, g.color)
-					if err != nil {
-						return "", err
-					}
-					f := format.NewTxRepFormatter(
-						format.WithTxRepPalette(palette),
-						format.WithTxRepNetwork(network),
-					)
-					return value.Type, f.Format(w, value)
-				}
-
-				if asCSV || formatName == "csv" {
-					return value.Type, format.NewCSVFormatter(format.WithCSVRaw(csvRaw)).Format(w, value)
-				}
-
-				if formatName == "html" {
-					return value.Type, format.NewHTMLFormatter().Format(w, value)
-				}
-
-				if formatName == "mermaid" {
-					return value.Type, format.NewMermaidFormatter().Format(w, value)
-				}
-
-				if formatName == "junit" {
-					return value.Type, format.NewJUnitFormatter().Format(w, value)
-				}
-
-				if formatName == "latex" {
-					return value.Type, format.NewLaTeXFormatter().Format(w, value)
-				}
-
-				if formatName == "dot" {
-					return value.Type, format.NewDOTFormatter().Format(w, value)
-				}
-
-				if asJSON || formatName == "json" {
-					indent := "  "
-					if compactOut {
-						indent = ""
-					}
-					f := format.NewJSONFormatter(
-						format.WithIndent(indent),
-						format.WithAnnotations(annotate),
-					)
-					return value.Type, f.Format(w, value)
-				}
-
-				palette, err := paletteForOutput(w, g.color)
-				if err != nil {
-					return "", err
-				}
-				f := format.NewTreeFormatter(
-					format.WithPalette(palette),
-					format.WithMaxDepth(maxDepth),
-					format.WithTypeNames(showTypes),
-					format.WithHyperlinks(explorerBaseURL(network)),
-				)
-				return value.Type, f.Format(w, value)
+				return value.Type, entry.NewValue(opts).Format(w, value)
 			}
 
 			if outputDir != "" {
@@ -403,13 +354,13 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				case batchPattern != "":
 					return runBatchDecode(stdout, batchPattern, sink, render)
 				case isMulti:
-					return runMultiToDir(g, firstArg(args), stdin, typeName, isHex, emit)
+					return runMultiToDir(g, arg, stdin, typeName, isHex, emit)
 				case stream:
 					// Stream records are raw bytes, which emit receives as base64.
 					isHex = false
-					return runStreamToDir(g, firstArg(args), stdin, emit)
+					return runStreamToDir(g, arg, stdin, emit)
 				default:
-					payload, err := resolveInput(firstArg(args), g.file, stdin)
+					payload, err := resolveInput(arg, g.file, stdin)
 					if err != nil {
 						return err
 					}
@@ -421,7 +372,7 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 				return runBatchDecode(stdout, batchPattern, dirSink, render)
 			}
 
-			payload, err := resolveInput(firstArg(args), g.file, stdin)
+			payload, err := resolveInput(arg, g.file, stdin)
 			if err != nil {
 				return err
 			}
@@ -439,19 +390,20 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 		},
 	}
 
-	cmd.Flags().BoolVar(&asJSON, "json", false, "emit stable JSON instead of a tree")
-	cmd.Flags().BoolVar(&asYAML, "yaml", false, "emit formatted YAML instead of a tree")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "deprecated alias for --format json")
+	cmd.Flags().BoolVar(&asYAML, "yaml", false, "deprecated alias for --format yaml")
 	cmd.Flags().BoolVar(&isHex, "hex", false, "parse input as hexadecimal XDR instead of base64")
 	cmd.Flags().BoolVar(&isMulti, "multi", false, "decode newline-separated payloads or raw concatenated XDR frames")
 	cmd.Flags().BoolVar(&inspectWASM, "wasm", false, "extract and inspect embedded WebAssembly bytecode")
 	cmd.Flags().BoolVar(&compactOut, "compact", false, "with --json, emit a single line")
-	cmd.Flags().BoolVar(&asSummary, "summary", false, "emit a terse single-line summary suitable for grep and pipelines")
-	cmd.Flags().BoolVar(&asTxRep, "txrep", false, "emit SEP-0011 TxRep format for transaction envelopes")
+	cmd.Flags().BoolVar(&asSummary, "summary", false, "deprecated alias for --format summary")
+	cmd.Flags().BoolVar(&asTxRep, "txrep", false, "deprecated alias for --format txrep")
 	cmd.Flags().BoolVar(&csvRaw, "csv-raw", false, "with --csv, do not escape cells that spreadsheets would run as formulas")
-	cmd.Flags().BoolVar(&asCSV, "csv", false, "emit a flat CSV row of the high-level transaction fields")
+	cmd.Flags().BoolVar(&asCSV, "csv", false, "deprecated alias for --format csv")
 	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "explore the decoded tree interactively")
 	cmd.Flags().StringVar(&specPath, "spec", "", "path to a contract WASM, JSON spec export or ScSpecEntry file for spec-aware decoding")
-	cmd.Flags().StringVar(&formatName, "format", "", `output format: "tree", "json", "summary", "txrep", "csv", "html", "mermaid", "junit", "latex", or "dot"`)
+	cmd.Flags().StringVar(&formatName, "format", "",
+		fmt.Sprintf("output format: %s", format.DefaultRegistry.QuotedNames(format.CapValue)))
 	cmd.Flags().StringVar(&network, "network", "",
 		`network name or passphrase: "mainnet/public/pubnet", "testnet", "futurenet", "local/standalone"`)
 	cmd.Flags().StringVarP(&typeName, "type", "t", "",
@@ -474,10 +426,32 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 	cmd.Flags().StringVar(&selectPath, "query", "", "alias for --select")
 	cmd.Flags().BoolVar(&rawOutput, "raw", false, "emit raw bytes or base64 of the selected node (requires --select)")
 	cmd.Flags().StringVar(&rawFormat, "raw-format", "auto", `raw output format: "auto", "base64", "hex", or "raw" (raw bytes)`)
+	cmd.Flags().StringVar(&envName, "env", "",
+		"read the XDR payload from this environment variable")
 	cmd.Flags().StringVar(&accountFilter, "account", "", "filter tree to only show nodes involving this account strkey (G...)")
 	cmd.Flags().StringVar(&opTypeFilter, "op-type", "", "filter operations by type (e.g., payment, invoke_host_function)")
 
 	return cmd
+}
+
+func resolveDecodeFormat(formatName string, asJSON, asYAML, asSummary, asTxRep, asCSV bool) string {
+	if formatName != "" {
+		return formatName
+	}
+	switch {
+	case asJSON:
+		return "json"
+	case asYAML:
+		return "yaml"
+	case asSummary:
+		return "summary"
+	case asTxRep:
+		return "txrep"
+	case asCSV:
+		return "csv"
+	default:
+		return "tree"
+	}
 }
 
 func resolveOutputExt(asJSON, asYAML, asSummary, asTxRep, asCSV bool, formatName string) string {
@@ -1206,7 +1180,11 @@ Use --category to filter by one of the well-known category names:
 				if asJSON {
 					enc := json.NewEncoder(stdout)
 					enc.SetIndent("", "  ")
-					if err := enc.Encode(infos); err != nil {
+					doc := struct {
+						SchemaVersion int `json:"schemaVersion"`
+						Types         any `json:"types"`
+					}{SchemaVersion: 1, Types: infos}
+					if err := enc.Encode(doc); err != nil {
 						return fmt.Errorf("encoding type index: %w", err)
 					}
 					return nil
@@ -1221,7 +1199,11 @@ Use --category to filter by one of the well-known category names:
 			if asJSON {
 				enc := json.NewEncoder(stdout)
 				enc.SetIndent("", "  ")
-				if err := enc.Encode(lens.RegistryIndex()); err != nil {
+				doc := struct {
+					SchemaVersion int `json:"schemaVersion"`
+					Types         any `json:"types"`
+				}{SchemaVersion: 1, Types: lens.RegistryIndex()}
+				if err := enc.Encode(doc); err != nil {
 					return fmt.Errorf("encoding type index: %w", err)
 				}
 				return nil

@@ -14,7 +14,7 @@ import (
 )
 
 // ContractSpec holds parsed Soroban contract specifications.
-type ContractSpec struct {
+type contractSpec struct {
 	Functions  map[string]xdr.ScSpecFunctionV0
 	Structs    map[string]xdr.ScSpecUdtStructV0
 	Unions     map[string]xdr.ScSpecUdtUnionV0
@@ -25,8 +25,8 @@ type ContractSpec struct {
 }
 
 // NewContractSpec allocates an empty ContractSpec.
-func NewContractSpec() *ContractSpec {
-	return &ContractSpec{
+func newContractSpec() *contractSpec {
+	return &contractSpec{
 		Functions:  make(map[string]xdr.ScSpecFunctionV0),
 		Structs:    make(map[string]xdr.ScSpecUdtStructV0),
 		Unions:     make(map[string]xdr.ScSpecUdtUnionV0),
@@ -37,7 +37,7 @@ func NewContractSpec() *ContractSpec {
 }
 
 // AddEntry adds an ScSpecEntry into the specification index.
-func (cs *ContractSpec) AddEntry(e xdr.ScSpecEntry) {
+func (cs *contractSpec) AddEntry(e xdr.ScSpecEntry) {
 	cs.Entries = append(cs.Entries, e)
 	switch e.Kind {
 	case xdr.ScSpecEntryKindScSpecEntryFunctionV0:
@@ -71,18 +71,18 @@ func (cs *ContractSpec) AddEntry(e xdr.ScSpecEntry) {
 // The file can be a contract WASM (.wasm), the JSON interface export printed by
 // `stellar contract info interface --output json`, or base64/raw XDR
 // ScSpecEntry data.
-func LoadContractSpecFile(path string) (*ContractSpec, error) {
+func LoadContractSpecFile(path string) (*contractSpec, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading spec file %s: %w", path, err)
 	}
-	return ParseContractSpec(data)
+	return parseContractSpec(data)
 }
 
 // ParseContractSpec parses a contract specification from raw bytes or base64 text.
 // If the payload is a WASM binary, it extracts the contractspecv0 section first.
 // A JSON spec export (see LoadContractSpecFile) is also accepted.
-func ParseContractSpec(data []byte) (*ContractSpec, error) {
+func parseContractSpec(data []byte) (*contractSpec, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("%w: empty contract spec data", ErrInvalidContractSpec)
 	}
@@ -95,7 +95,7 @@ func ParseContractSpec(data []byte) (*ContractSpec, error) {
 		if len(entries) == 0 {
 			return nil, fmt.Errorf("%w: no ScSpecEntry definitions found", ErrInvalidContractSpec)
 		}
-		cs := NewContractSpec()
+		cs := newContractSpec()
 		for _, e := range entries {
 			cs.AddEntry(e)
 		}
@@ -104,7 +104,7 @@ func ParseContractSpec(data []byte) (*ContractSpec, error) {
 
 	// If it's a WASM binary, extract custom section
 	if isWasm(data) {
-		specBytes, err := ExtractWasmContractSpec(data)
+		specBytes, err := extractWasmContractSpec(data)
 		if err != nil {
 			return nil, err
 		}
@@ -114,7 +114,7 @@ func ParseContractSpec(data []byte) (*ContractSpec, error) {
 		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
 		if err == nil && len(decoded) > 0 {
 			if isWasm(decoded) {
-				specBytes, err := ExtractWasmContractSpec(decoded)
+				specBytes, err := extractWasmContractSpec(decoded)
 				if err != nil {
 					return nil, err
 				}
@@ -125,7 +125,7 @@ func ParseContractSpec(data []byte) (*ContractSpec, error) {
 		}
 	}
 
-	cs := NewContractSpec()
+	cs := newContractSpec()
 	buf := bytes.NewReader(data)
 
 	// Decode repeated ScSpecEntry until EOF
@@ -150,7 +150,7 @@ func ParseContractSpec(data []byte) (*ContractSpec, error) {
 }
 
 // ExtractWasmContractSpec extracts the "contractspecv0" custom section from WebAssembly binary.
-func ExtractWasmContractSpec(wasmData []byte) ([]byte, error) {
+func extractWasmContractSpec(wasmData []byte) ([]byte, error) {
 	if len(wasmData) < 8 || !isWasm(wasmData) {
 		return nil, ErrInvalidWasm
 	}
@@ -262,7 +262,7 @@ func readVarUint32(r io.ByteReader) (uint32, error) {
 }
 
 // DecodeScValNamed decodes an ScVal using a named UDT type from the spec.
-func (cs *ContractSpec) DecodeScValNamed(val *xdr.ScVal, typeName string) (*Node, error) {
+func (cs *contractSpec) DecodeScValNamed(val *xdr.ScVal, typeName string) (*Node, error) {
 	if val == nil {
 		return nil, fmt.Errorf("%w: nil ScVal", ErrInvalidArgument)
 	}
@@ -281,7 +281,7 @@ func (cs *ContractSpec) DecodeScValNamed(val *xdr.ScVal, typeName string) (*Node
 }
 
 // DecodeInvocation decodes function arguments for a named contract function invocation.
-func (cs *ContractSpec) DecodeInvocation(funcName string, args []xdr.ScVal) (*Node, error) {
+func (cs *contractSpec) DecodeInvocation(funcName string, args []xdr.ScVal) (*Node, error) {
 	fn, ok := cs.Functions[funcName]
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrFunctionNotFound, funcName)
@@ -312,7 +312,7 @@ func (cs *ContractSpec) DecodeInvocation(funcName string, args []xdr.ScVal) (*No
 }
 
 // ApplyToValue enriches any Soroban nodes in v using the contract specification.
-func (cs *ContractSpec) ApplyToValue(v *Value) {
+func (cs *contractSpec) ApplyToValue(v *Value) {
 	if v == nil || v.Node == nil || cs == nil {
 		return
 	}
@@ -323,14 +323,14 @@ func (cs *ContractSpec) ApplyToValue(v *Value) {
 // and decorates them with real field names, function arguments, and enum variant names.
 // Decoded ScVal subtrees are mapped by a SpecResolver; values the spec does not
 // describe keep their wire shape.
-func (cs *ContractSpec) ApplyToNode(n *Node) {
+func (cs *contractSpec) ApplyToNode(n *Node) {
 	if n == nil || cs == nil {
 		return
 	}
-	cs.applyToNode(n, NewSpecResolver(cs))
+	cs.applyToNode(n, newSpecResolver(cs))
 }
 
-func (cs *ContractSpec) applyToNode(n *Node, r *SpecResolver) {
+func (cs *contractSpec) applyToNode(n *Node, r *specResolver) {
 	if n == nil {
 		return
 	}
@@ -360,7 +360,7 @@ func (cs *ContractSpec) applyToNode(n *Node, r *SpecResolver) {
 // applyToInvocation names the arguments of a call to a function the spec
 // declares and resolves each argument against its declared type. It reports
 // false when the function is unknown, leaving the node to the generic walk.
-func (cs *ContractSpec) applyToInvocation(n *Node, r *SpecResolver) bool {
+func (cs *contractSpec) applyToInvocation(n *Node, r *specResolver) bool {
 	funcNode := n.Child("FunctionName")
 	argsNode := n.Child("Args")
 	if funcNode == nil || argsNode == nil {
@@ -407,13 +407,13 @@ func (cs *ContractSpec) applyToInvocation(n *Node, r *SpecResolver) bool {
 // enum is a bare u32; the resolver recognises those shapes and decorates the
 // node tree with the struct, case and variant names while leaving the wire
 // values themselves untouched.
-type SpecResolver struct {
-	spec *ContractSpec
+type specResolver struct {
+	spec *contractSpec
 }
 
 // NewSpecResolver returns a resolver for the types declared in cs.
-func NewSpecResolver(cs *ContractSpec) *SpecResolver {
-	return &SpecResolver{spec: cs}
+func newSpecResolver(cs *contractSpec) *specResolver {
+	return &specResolver{spec: cs}
 }
 
 // MapScValWithSpec decorates n, a decoded ScVal node, with names from the
@@ -426,7 +426,7 @@ func NewSpecResolver(cs *ContractSpec) *SpecResolver {
 // name of one union. A value that matches no declaration, or more than one,
 // keeps its wire shape. MapScValWithSpec reports whether n was matched; when
 // it returns false for a typed call, n is unchanged.
-func (r *SpecResolver) MapScValWithSpec(n *Node, td *xdr.ScSpecTypeDef) bool {
+func (r *specResolver) MapScValWithSpec(n *Node, td *xdr.ScSpecTypeDef) bool {
 	if r == nil || r.spec == nil || !isScValNode(n) {
 		return false
 	}
@@ -436,7 +436,7 @@ func (r *SpecResolver) MapScValWithSpec(n *Node, td *xdr.ScSpecTypeDef) bool {
 	return r.mapInferred(n)
 }
 
-func (r *SpecResolver) mapTyped(n *Node, td xdr.ScSpecTypeDef) bool {
+func (r *specResolver) mapTyped(n *Node, td xdr.ScSpecTypeDef) bool {
 	wire, arm := scValArm(n)
 	switch td.Type {
 	case xdr.ScSpecTypeScSpecTypeUdt:
@@ -518,7 +518,7 @@ var primitiveWireTypes = map[xdr.ScSpecType]string{
 	xdr.ScSpecTypeScSpecTypeMuxedAddress: "ScValTypeScvAddress",
 }
 
-func (r *SpecResolver) mapUdt(n *Node, name string) bool {
+func (r *specResolver) mapUdt(n *Node, name string) bool {
 	cs := r.spec
 	if st, ok := cs.Structs[name]; ok {
 		return r.mapStruct(n, st)
@@ -537,7 +537,7 @@ func (r *SpecResolver) mapUdt(n *Node, name string) bool {
 
 // mapStruct matches a struct in either wire form: a map with one symbol key
 // per field, or, for tuple structs, a vector with one element per field.
-func (r *SpecResolver) mapStruct(n *Node, st xdr.ScSpecUdtStructV0) bool {
+func (r *specResolver) mapStruct(n *Node, st xdr.ScSpecUdtStructV0) bool {
 	wire, arm := scValArm(n)
 	if arm == nil || len(arm.Children) != len(st.Fields) {
 		return false
@@ -574,7 +574,7 @@ func (r *SpecResolver) mapStruct(n *Node, st xdr.ScSpecUdtStructV0) bool {
 
 // mapUnion matches a union value: a vector whose first element is the case
 // name and whose remaining elements are the case's tuple payload.
-func (r *SpecResolver) mapUnion(n *Node, un xdr.ScSpecUdtUnionV0) bool {
+func (r *specResolver) mapUnion(n *Node, un xdr.ScSpecUdtUnionV0) bool {
 	c, ok := unionCaseFor(n, un)
 	if !ok {
 		return false
@@ -679,7 +679,7 @@ func mapEnumCase(n *Node, enumName string, cases []namedCase) bool {
 // mapInferred resolves an ScVal whose type is not declared at this position.
 // Only shapes that identify exactly one declaration are mapped; everything
 // else is searched for nested values that do.
-func (r *SpecResolver) mapInferred(n *Node) bool {
+func (r *specResolver) mapInferred(n *Node) bool {
 	wire, arm := scValArm(n)
 	if arm == nil {
 		return false
@@ -717,7 +717,7 @@ func (r *SpecResolver) mapInferred(n *Node) bool {
 
 // uniqueStructFor returns the only struct whose field names are exactly the
 // symbol keys of the map arm.
-func (r *SpecResolver) uniqueStructFor(arm *Node) (xdr.ScSpecUdtStructV0, bool) {
+func (r *specResolver) uniqueStructFor(arm *Node) (xdr.ScSpecUdtStructV0, bool) {
 	keys := make(map[string]bool, len(arm.Children))
 	for _, entry := range arm.Children {
 		sym := mapEntrySymbol(entry)
@@ -750,7 +750,7 @@ func (r *SpecResolver) uniqueStructFor(arm *Node) (xdr.ScSpecUdtStructV0, bool) 
 }
 
 // uniqueUnionFor returns the only union with a case that n encodes.
-func (r *SpecResolver) uniqueUnionFor(n *Node) (xdr.ScSpecUdtUnionV0, bool) {
+func (r *specResolver) uniqueUnionFor(n *Node) (xdr.ScSpecUdtUnionV0, bool) {
 	var found []xdr.ScSpecUdtUnionV0
 	for _, name := range sortedKeys(r.spec.Unions) {
 		un := r.spec.Unions[name]
@@ -767,7 +767,7 @@ func (r *SpecResolver) uniqueUnionFor(n *Node) (xdr.ScSpecUdtUnionV0, bool) {
 // noteEnumCandidates annotates an untyped u32 with every enum variant it
 // could be. Without a declared type this is a hint, not a resolution, so the
 // value is not reported as matched.
-func (r *SpecResolver) noteEnumCandidates(leaf *Node) bool {
+func (r *specResolver) noteEnumCandidates(leaf *Node) bool {
 	v, ok := toUint32(leaf.Value)
 	if !ok {
 		return false
@@ -845,7 +845,7 @@ func setTypeNote(n *Node, note string) {
 	}
 }
 
-func (cs *ContractSpec) enrichUdtChild(n *Node, udtName string) {
+func (cs *contractSpec) enrichUdtChild(n *Node, udtName string) {
 	if st, ok := cs.Structs[udtName]; ok {
 		n.TypeName = st.Name
 		for i, field := range st.Fields {
@@ -856,7 +856,7 @@ func (cs *ContractSpec) enrichUdtChild(n *Node, udtName string) {
 	}
 }
 
-func (cs *ContractSpec) decodeStruct(val *xdr.ScVal, st xdr.ScSpecUdtStructV0) *Node {
+func (cs *contractSpec) decodeStruct(val *xdr.ScVal, st xdr.ScSpecUdtStructV0) *Node {
 	node := &Node{
 		Kind:     KindStruct,
 		TypeName: st.Name,
@@ -915,7 +915,7 @@ func (cs *ContractSpec) decodeStruct(val *xdr.ScVal, st xdr.ScSpecUdtStructV0) *
 	return node
 }
 
-func (cs *ContractSpec) decodeEnum(val *xdr.ScVal, en xdr.ScSpecUdtEnumV0) *Node {
+func (cs *contractSpec) decodeEnum(val *xdr.ScVal, en xdr.ScSpecUdtEnumV0) *Node {
 	u32Val := uint32(0)
 	if val.Type == xdr.ScValTypeScvU32 && val.U32 != nil {
 		u32Val = uint32(*val.U32)
@@ -937,7 +937,7 @@ func (cs *ContractSpec) decodeEnum(val *xdr.ScVal, en xdr.ScSpecUdtEnumV0) *Node
 	}
 }
 
-func (cs *ContractSpec) decodeUnion(val *xdr.ScVal, un xdr.ScSpecUdtUnionV0) *Node {
+func (cs *contractSpec) decodeUnion(val *xdr.ScVal, un xdr.ScSpecUdtUnionV0) *Node {
 	node := &Node{
 		Kind:     KindStruct,
 		TypeName: un.Name,
@@ -980,7 +980,7 @@ func (cs *ContractSpec) decodeUnion(val *xdr.ScVal, un xdr.ScSpecUdtUnionV0) *No
 }
 
 // DecodeTypeDef decodes an ScVal according to an ScSpecTypeDef definition.
-func (cs *ContractSpec) DecodeTypeDef(val *xdr.ScVal, td xdr.ScSpecTypeDef) *Node {
+func (cs *contractSpec) DecodeTypeDef(val *xdr.ScVal, td xdr.ScSpecTypeDef) *Node {
 	if td.Type == xdr.ScSpecTypeScSpecTypeUdt && td.Udt != nil {
 		if decoded, err := cs.DecodeScValNamed(val, td.Udt.Name); err == nil {
 			return decoded
@@ -993,7 +993,7 @@ func (cs *ContractSpec) DecodeTypeDef(val *xdr.ScVal, td xdr.ScSpecTypeDef) *Nod
 	return node
 }
 
-func (cs *ContractSpec) decodeGenericScVal(val *xdr.ScVal) *Node {
+func (cs *contractSpec) decodeGenericScVal(val *xdr.ScVal) *Node {
 	switch val.Type {
 	case xdr.ScValTypeScvBool:
 		if val.B != nil {
@@ -1112,7 +1112,7 @@ func toUint32(v any) (uint32, bool) {
 // one declaration per spec entry, in stream order, with its doc comment above
 // it. Function inputs, struct fields and enum cases keep their own doc
 // comments, so the output reads the way the contract author wrote it.
-func FormatContractSpec(entries []xdr.ScSpecEntry) string {
+func formatContractSpec(entries []xdr.ScSpecEntry) string {
 	var b strings.Builder
 	for i, entry := range entries {
 		if i > 0 {
@@ -1136,7 +1136,7 @@ func FormatSpecEntrySignature(entry xdr.ScSpecEntry) string {
 		if st, ok := entry.GetUdtStructV0(); ok {
 			fields := make([]string, 0, len(st.Fields))
 			for _, f := range st.Fields {
-				fields = append(fields, f.Name+": "+SpecTypeSignature(f.Type))
+				fields = append(fields, f.Name+": "+specTypeSignature(f.Type))
 			}
 			return declarationLine("struct", st.Name, fields)
 		}
@@ -1174,7 +1174,7 @@ func FormatSpecEntrySignature(entry xdr.ScSpecEntry) string {
 
 // SpecTypeSignature renders a spec type the way the Soroban SDK spells it in
 // Rust source: u32, Address, Vec<Symbol>, Option<Point>, BytesN<32>.
-func SpecTypeSignature(td xdr.ScSpecTypeDef) string {
+func specTypeSignature(td xdr.ScSpecTypeDef) string {
 	switch td.Type {
 	case xdr.ScSpecTypeScSpecTypeVal:
 		return "Val"
@@ -1216,25 +1216,25 @@ func SpecTypeSignature(td xdr.ScSpecTypeDef) string {
 		return "MuxedAddress"
 	case xdr.ScSpecTypeScSpecTypeOption:
 		if td.Option != nil {
-			return "Option<" + SpecTypeSignature(td.Option.ValueType) + ">"
+			return "Option<" + specTypeSignature(td.Option.ValueType) + ">"
 		}
 	case xdr.ScSpecTypeScSpecTypeResult:
 		if td.Result != nil {
-			return "Result<" + SpecTypeSignature(td.Result.OkType) + ", " + SpecTypeSignature(td.Result.ErrorType) + ">"
+			return "Result<" + specTypeSignature(td.Result.OkType) + ", " + specTypeSignature(td.Result.ErrorType) + ">"
 		}
 	case xdr.ScSpecTypeScSpecTypeVec:
 		if td.Vec != nil {
-			return "Vec<" + SpecTypeSignature(td.Vec.ElementType) + ">"
+			return "Vec<" + specTypeSignature(td.Vec.ElementType) + ">"
 		}
 	case xdr.ScSpecTypeScSpecTypeMap:
 		if td.Map != nil {
-			return "Map<" + SpecTypeSignature(td.Map.KeyType) + ", " + SpecTypeSignature(td.Map.ValueType) + ">"
+			return "Map<" + specTypeSignature(td.Map.KeyType) + ", " + specTypeSignature(td.Map.ValueType) + ">"
 		}
 	case xdr.ScSpecTypeScSpecTypeTuple:
 		if td.Tuple != nil {
 			parts := make([]string, 0, len(td.Tuple.ValueTypes))
 			for _, t := range td.Tuple.ValueTypes {
-				parts = append(parts, SpecTypeSignature(t))
+				parts = append(parts, specTypeSignature(t))
 			}
 			return "(" + strings.Join(parts, ", ") + ")"
 		}
@@ -1253,18 +1253,18 @@ func SpecTypeSignature(td xdr.ScSpecTypeDef) string {
 func functionSignature(fn xdr.ScSpecFunctionV0) string {
 	inputs := make([]string, 0, len(fn.Inputs))
 	for _, in := range fn.Inputs {
-		inputs = append(inputs, in.Name+": "+SpecTypeSignature(in.Type))
+		inputs = append(inputs, in.Name+": "+specTypeSignature(in.Type))
 	}
 	sig := fmt.Sprintf("fn %s(%s)", fn.Name, strings.Join(inputs, ", "))
 	switch len(fn.Outputs) {
 	case 0:
 		return sig
 	case 1:
-		return sig + " -> " + SpecTypeSignature(fn.Outputs[0])
+		return sig + " -> " + specTypeSignature(fn.Outputs[0])
 	default:
 		outs := make([]string, 0, len(fn.Outputs))
 		for _, o := range fn.Outputs {
-			outs = append(outs, SpecTypeSignature(o))
+			outs = append(outs, specTypeSignature(o))
 		}
 		return sig + " -> (" + strings.Join(outs, ", ") + ")"
 	}
@@ -1280,7 +1280,7 @@ func unionCaseSignature(c xdr.ScSpecUdtUnionCaseV0) string {
 		if c.TupleCase != nil {
 			types := make([]string, 0, len(c.TupleCase.Type))
 			for _, t := range c.TupleCase.Type {
-				types = append(types, SpecTypeSignature(t))
+				types = append(types, specTypeSignature(t))
 			}
 			return c.TupleCase.Name + "(" + strings.Join(types, ", ") + ")"
 		}
@@ -1300,7 +1300,7 @@ func eventMembers(ev xdr.ScSpecEventV0) []string {
 		if p.Location == xdr.ScSpecEventParamLocationV0ScSpecEventParamLocationTopicList {
 			location = "topic"
 		}
-		members = append(members, fmt.Sprintf("%s %s: %s", location, p.Name, SpecTypeSignature(p.Type)))
+		members = append(members, fmt.Sprintf("%s %s: %s", location, p.Name, specTypeSignature(p.Type)))
 	}
 	return members
 }
@@ -1335,7 +1335,7 @@ func writeSpecEntry(b *strings.Builder, entry xdr.ScSpecEntry) {
 		}
 		members := make([]specMember, 0, len(st.Fields))
 		for _, f := range st.Fields {
-			members = append(members, specMember{f.Doc, f.Name + ": " + SpecTypeSignature(f.Type)})
+			members = append(members, specMember{f.Doc, f.Name + ": " + specTypeSignature(f.Type)})
 		}
 		writeBlock(b, st.Doc, "struct "+st.Name, members)
 		return

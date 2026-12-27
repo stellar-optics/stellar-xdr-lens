@@ -45,8 +45,31 @@ var enricherFor = map[reflect.Type]Enricher{
 	reflect.TypeOf(xdr.Signature{}):        enrichSignature,
 }
 
+// enricherKinds has bit k set when at least one type in enricherFor has
+// reflect.Kind k. enrich runs for every value the node walker visits, and most
+// of those values (every uint32, int64, bool and string field) are of a kind
+// no Enricher is registered for. Testing the bit answers them without hashing
+// the type into enricherFor; values of a covered kind still take the map
+// lookup, so the result is unchanged.
+//
+// registerEnricher keeps it in step with the map, which is why enrichers must
+// be added through it rather than by writing to enricherFor directly.
+var enricherKinds = kindMask(enricherFor)
+
+// kindMask returns the set of reflect kinds among the types in m.
+func kindMask(m map[reflect.Type]Enricher) uint32 {
+	var mask uint32
+	for t := range m {
+		mask |= 1 << t.Kind()
+	}
+	return mask
+}
+
+// registerEnricher adds fn as the Enricher for t. Feature files call it from
+// their init functions.
 func registerEnricher(t reflect.Type, fn Enricher) {
 	enricherFor[t] = fn
+	enricherKinds |= 1 << t.Kind()
 }
 
 func init() {
@@ -89,6 +112,9 @@ func rethrowFatalRuntimePanic(r any) {
 // runs behind a recover: a value we cannot prettify falls back to the generic
 // rendering instead of taking the process down.
 func enrich(rv reflect.Value) (display string, raw any, ok bool) {
+	if enricherKinds&(1<<rv.Kind()) == 0 {
+		return "", nil, false
+	}
 	fn, found := enricherFor[rv.Type()]
 	if !found {
 		return "", nil, false
