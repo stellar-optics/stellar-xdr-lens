@@ -370,6 +370,12 @@ func TestChangeStringAndDiffSummary(t *testing.T) {
 		want   string
 	}{
 		{lens.Change{Path: "Field", Op: lens.ChangeAdded, After: "new"}, "+ Field = new"},
+		{lens.Change{Path: "Memo", Op: lens.ChangeAdded, After: "one\ntwo"}, `+ Memo = "one\ntwo"`},
+		{lens.Change{Path: "Memo", Op: lens.ChangeRemoved, Before: "a\r\nb"}, `- Memo = "a\r\nb"`},
+		{lens.Change{Path: "Data", Op: lens.ChangeModified, Before: "\t", After: "abc\x00"}, `~ Data: "\t" -> "abc\x00"`},
+		{lens.Change{Path: "Text", Op: lens.ChangeModified, Before: "a\u2028b", After: "c\u2029d"}, `~ Text: "a\u2028b" -> "c\u2029d"`},
+		{lens.Change{Path: "Field", Op: lens.ChangeTypeChanged, BeforeNote: "a\nb", After: 1, AfterNote: "c\rd"}, `~ Field: "a\nb" -> 1 ("c\rd")`},
+		{lens.Change{Path: "Path", Op: lens.ChangeAdded, After: `c:\new\测试`}, `+ Path = c:\new\测试`},
 		{lens.Change{Path: "Field", Op: lens.ChangeRemoved, Before: "old"}, "- Field = old"},
 		{lens.Change{Path: "Field", Op: lens.ChangeModified, Before: 1, After: 2}, "~ Field: 1 -> 2"},
 		{lens.Change{Path: "Field", Op: lens.ChangeTypeChanged, BeforeNote: "before", AfterNote: "after"}, "~ Field: before -> after"},
