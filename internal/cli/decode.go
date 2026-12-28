@@ -134,12 +134,12 @@ Use --interactive (or 'lens explore') for an interactive terminal tree viewer.`,
 			}
 
 			formatName = resolveDecodeFormat(formatName, asJSON, asYAML, asSummary, asTxRep, asCSV)
-			if entry, ok := format.DefaultRegistry.Lookup(formatName); !ok || !entry.Capabilities.Supports(format.CapValue) || entry.NewValue == nil {
+			entry, ok := format.DefaultRegistry.Lookup(formatName)
+			if !ok || !entry.Capabilities.Supports(format.CapValue) || entry.NewValue == nil {
 				return fmt.Errorf("%w: unknown format %q (allowed: %s)",
 					lens.ErrInvalidArgument, formatName, format.DefaultRegistry.QuotedNames(format.CapValue))
-			} else {
-				formatName = entry.Name
 			}
+			formatName = entry.Name
 
 			var dirSink *DirectoryOutputSink
 			if outputDir != "" {

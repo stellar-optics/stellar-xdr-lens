@@ -63,8 +63,10 @@ func TestDiffMarkdownGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading golden file (run with -update to create it): %v", err)
 	}
-	if got := b.String(); got != string(want) {
-		t.Errorf("markdown diff mismatch\ngot:\n%s\nwant:\n%s", got, want)
+	got := b.String()
+	wantStr := strings.ReplaceAll(string(want), "\r\n", "\n")
+	if got != wantStr {
+		t.Errorf("markdown diff mismatch\ngot:\n%s\nwant:\n%s", got, wantStr)
 	}
 }
 

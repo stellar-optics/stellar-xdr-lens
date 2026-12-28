@@ -135,6 +135,8 @@ jobs:
           cache: true
 
       - name: Install apidiff
+        env:
+          GOTOOLCHAIN: auto
         run: go install golang.org/x/exp/cmd/apidiff@latest
 
       - name: Verify pkg/lens API snapshot
@@ -253,7 +255,7 @@ jobs:
           ' lint.sarif
 
       - name: types --json is a machine-readable index
-        run: ./lens types --json | jq -e '.[] | select(.name == "Hello" and .category == "overlay")'
+        run: ./lens types --json | jq -e '.types[] | select(.name == "Hello" and .category == "overlay")'
 
       - name: version --json reports build information
         run: |
@@ -361,14 +363,14 @@ jobs:
         run: |
           $types = ./lens.exe types --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw "types failed" }
-          if (-not ($types | Where-Object { $_.name -eq "Hello" -and $_.category -eq "overlay" })) {
+          if (-not ($types.types | Where-Object { $_.name -eq "Hello" -and $_.category -eq "overlay" })) {
             throw "types index missing Hello overlay type"
           }
           $lintJson = ./lens.exe lint --json --file testdata/tx_lint_issues.env.txt
           $code = $LASTEXITCODE
           if ($code -ne 0 -and $code -ne 2) { throw "lint failed with exit code $code" }
-          $issues = $lintJson | ConvertFrom-Json
-          if ($issues.Count -lt 1) { throw "lint returned no issues" }
+          $parsed = $lintJson | ConvertFrom-Json
+          if ($parsed.issues.Count -lt 1) { throw "lint returned no issues" }
 
   release-config:
     name: Release configuration

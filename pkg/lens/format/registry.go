@@ -147,10 +147,10 @@ func (r *Registry) Entries() []*Entry {
 // Names returns every accepted name that supports cap: each canonical name
 // followed by its aliases, in registration order. Completion and flag help use
 // this list so they cannot drift from the validator.
-func (r *Registry) Names(cap Capability) []string {
+func (r *Registry) Names(c Capability) []string {
 	var names []string
 	for _, e := range r.order {
-		if !e.Capabilities.Supports(cap) {
+		if !e.Capabilities.Supports(c) {
 			continue
 		}
 		names = append(names, e.Name)
@@ -160,10 +160,10 @@ func (r *Registry) Names(cap Capability) []string {
 }
 
 // CanonicalNames returns only canonical names supporting cap.
-func (r *Registry) CanonicalNames(cap Capability) []string {
+func (r *Registry) CanonicalNames(c Capability) []string {
 	var names []string
 	for _, e := range r.order {
-		if e.Capabilities.Supports(cap) {
+		if e.Capabilities.Supports(c) {
 			names = append(names, e.Name)
 		}
 	}
@@ -171,8 +171,8 @@ func (r *Registry) CanonicalNames(cap Capability) []string {
 }
 
 // QuotedNames renders Named(cap) as a comma-separated quoted list for help.
-func (r *Registry) QuotedNames(cap Capability) string {
-	names := r.Names(cap)
+func (r *Registry) QuotedNames(c Capability) string {
+	names := r.Names(c)
 	sort.Strings(names)
 	quoted := make([]string, len(names))
 	for i, n := range names {
