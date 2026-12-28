@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
 )
@@ -96,14 +97,25 @@ func (c Change) String() string {
 	}
 }
 
+// Quote only text that would disrupt the single-line diff format.
+func diffText(s string) string {
+	for _, r := range s {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return strconv.Quote(s)
+		}
+	}
+	return s
+}
+
 func display(v any, note string) string {
+	note = diffText(note)
 	if v == nil && note == "" {
 		return "(none)"
 	}
 	if v == nil {
 		return note
 	}
-	s := fmt.Sprintf("%v", v)
+	s := diffText(fmt.Sprintf("%v", v))
 	if note != "" {
 		return s + " (" + note + ")"
 	}
