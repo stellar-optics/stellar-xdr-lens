@@ -347,11 +347,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "explain failed" }
           if (-not ($explain -match "failed at operation 0")) { throw "explain output missing failure" }
 
+          $PSNativeCommandUseErrorActionPreference = $false
           ./lens.exe explain --file testdata/tx_failed.env.txt --result-file testdata/tx_failed.res.txt --fail-on-error | Out-Null
           if ($LASTEXITCODE -ne 2) { throw "explain --fail-on-error exited $LASTEXITCODE, want 2" }
 
           ./lens.exe diff --exit-code testdata/tx_soroban.res.txt testdata/tx_failed.res.txt | Out-Null
           if ($LASTEXITCODE -ne 2) { throw "diff --exit-code exited $LASTEXITCODE, want 2" }
+          $PSNativeCommandUseErrorActionPreference = $true
 
           $asset = ./lens.exe asset --file testdata/asset_usdc.txt
           if ($LASTEXITCODE -ne 0) { throw "asset failed" }
@@ -366,8 +368,10 @@ jobs:
           if (-not ($types.types | Where-Object { $_.name -eq "Hello" -and $_.category -eq "overlay" })) {
             throw "types index missing Hello overlay type"
           }
+          $PSNativeCommandUseErrorActionPreference = $false
           $lintJson = ./lens.exe lint --json --file testdata/tx_lint_issues.env.txt
           $code = $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $true
           if ($code -ne 0 -and $code -ne 2) { throw "lint failed with exit code $code" }
           $parsed = $lintJson | ConvertFrom-Json
           if ($parsed.issues.Count -lt 1) { throw "lint returned no issues" }
