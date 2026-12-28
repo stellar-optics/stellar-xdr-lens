@@ -363,18 +363,19 @@ jobs:
 
       - name: types --json and lint --json
         run: |
-          $types = ./lens.exe types --json | ConvertFrom-Json
+          $ErrorActionPreference = 'Continue'
+          $typesRaw = ./lens.exe types --json
           if ($LASTEXITCODE -ne 0) { throw "types failed" }
+          $types = ($typesRaw -join "`n") | ConvertFrom-Json
           if (-not ($types.types | Where-Object { $_.name -eq "Hello" -and $_.category -eq "overlay" })) {
             throw "types index missing Hello overlay type"
           }
-          $ErrorActionPreference = 'Continue'
-          $lintJson = ./lens.exe lint --json --file testdata/tx_lint_issues.env.txt
+          $lintRaw = ./lens.exe lint --json --file testdata/tx_lint_issues.env.txt
           $code = $LASTEXITCODE
-          $ErrorActionPreference = 'Stop'
           if ($code -ne 0 -and $code -ne 2) { throw "lint failed with exit code $code" }
-          $parsed = $lintJson | ConvertFrom-Json
+          $parsed = ($lintRaw -join "`n") | ConvertFrom-Json
           if ($parsed.issues.Count -lt 1) { throw "lint returned no issues" }
+          $ErrorActionPreference = 'Stop'
 
   release-config:
     name: Release configuration
