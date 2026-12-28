@@ -21,6 +21,8 @@ func newLintCmd(g *globalFlags, stdout io.Writer, stdin io.Reader) *cobra.Comman
 		rulesCSV         string
 		disableCSV       string
 		severityCSV      string
+		minSeverity      string
+		failOnWarning    bool
 		authTTLThreshold uint32
 		envName          string
 	)
@@ -89,6 +91,10 @@ that GitHub Code Scanning and VS Code can ingest. Use --base-fee, --rules,
 			if err := cfg.Validate(); err != nil {
 				return err
 			}
+			failOn, err := resolveLintFailThreshold(minSeverity, failOnWarning)
+			if err != nil {
+				return err
+			}
 
 			arg, err := payloadArg(cmd, args, g.file, envName)
 			if err != nil {
@@ -110,7 +116,7 @@ that GitHub Code Scanning and VS Code can ingest. Use --base-fee, --rules,
 
 			issues := lens.LintEnvelopeWithConfig(env, cfg)
 			if g.quiet {
-				if len(issues) > 0 {
+				if hasFailingIssue(issues, failOn) {
 					return errLintIssues
 				}
 				return nil
@@ -154,7 +160,7 @@ that GitHub Code Scanning and VS Code can ingest. Use --base-fee, --rules,
 				return fmt.Errorf("%w: unsupported --format %q; lint supports \"text\", \"json\" and \"sarif\"", lens.ErrInvalidArgument, formatName)
 			}
 
-			if len(issues) > 0 {
+			if hasFailingIssue(issues, failOn) {
 				return errLintIssues
 			}
 			return nil
@@ -178,6 +184,10 @@ that GitHub Code Scanning and VS Code can ingest. Use --base-fee, --rules,
 		"comma-separated rule=LEVEL overrides (LEVEL is ERROR or WARN), e.g. zero-fee-bid=WARN")
 	cmd.Flags().StringVar(&severityCSV, "severity-overrides", "",
 		"alias for --severity")
+	cmd.Flags().BoolVar(&failOnWarning, "fail-on-warning", false,
+		"exit non-zero when any warning or error finding is reported")
+	cmd.Flags().StringVar(&minSeverity, "min-severity", "",
+		"minimum finding severity that causes a non-zero exit (error, warning, info)")
 
 	return cmd
 }
@@ -250,4 +260,50 @@ func parseSeverityOverrides(csv string) (map[string]lens.LintSeverity, error) {
 		overrides[rule] = severity
 	}
 	return overrides, nil
+}
+
+func resolveLintFailThreshold(minSeverity string, failOnWarning bool) (int, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(minSeverity))
+	if trimmed == "" {
+		if failOnWarning {
+			return 1, nil // warning or error
+		}
+		return 0, nil // default: any issue fails (backward compatible)
+	}
+
+	var threshold int
+	switch trimmed {
+	case "error", "err":
+		threshold = 2
+	case "warning", "warn":
+		threshold = 1
+	case "info":
+		threshold = 0
+	default:
+		return 0, fmt.Errorf("%w: invalid --min-severity %q; use error, warning, or info", lens.ErrInvalidArgument, minSeverity)
+	}
+
+	if failOnWarning && threshold > 1 {
+		return 0, fmt.Errorf("%w: --fail-on-warning conflicts with --min-severity=%s", lens.ErrInvalidArgument, minSeverity)
+	}
+	return threshold, nil
+}
+
+func hasFailingIssue(issues []lens.LintIssue, threshold int) bool {
+	if threshold <= 0 {
+		return len(issues) > 0
+	}
+	for _, issue := range issues {
+		rank := 0
+		switch issue.Severity {
+		case lens.LintError:
+			rank = 2
+		case lens.LintWarning:
+			rank = 1
+		}
+		if rank >= threshold {
+			return true
+		}
+	}
+	return false
 }

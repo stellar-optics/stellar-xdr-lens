@@ -202,3 +202,52 @@ func TestLintCommandConfigFlags(t *testing.T) {
 		}
 	})
 }
+
+func TestLintSeverityThresholds(t *testing.T) {
+	t.Parallel()
+
+	payload := lintTestEnvelope(t, 0, true)
+	baseArgs := []string{"lint", "--rules", "zero-fee-bid", "--severity", "zero-fee-bid=WARN"}
+
+	t.Run("fail-on-warning exits 2 on warning-only findings", func(t *testing.T) {
+		t.Parallel()
+		args := append(append([]string{}, baseArgs...), "--fail-on-warning", payload)
+		_, _, err := run(t, "", args...)
+		if code, _ := cli.ExitCode(err); code != cli.ExitDiffFound {
+			t.Errorf("exit code = %d, want %d (err=%v)", code, cli.ExitDiffFound, err)
+		}
+	})
+
+	t.Run("min-severity error exits 0 when only warnings are present", func(t *testing.T) {
+		t.Parallel()
+		args := append(append([]string{}, baseArgs...), "--min-severity", "error", payload)
+		stdout, _, err := run(t, "", args...)
+		if err != nil {
+			t.Fatalf("expected nil error for warning-only with --min-severity=error, got %v", err)
+		}
+		if !strings.Contains(stdout, "zero-fee-bid") {
+			t.Errorf("expected warning to still be printed, got:\n%s", stdout)
+		}
+	})
+
+	t.Run("min-severity warning exits 2 on warning-only findings", func(t *testing.T) {
+		t.Parallel()
+		args := append(append([]string{}, baseArgs...), "--min-severity", "warning", payload)
+		_, _, err := run(t, "", args...)
+		if code, _ := cli.ExitCode(err); code != cli.ExitDiffFound {
+			t.Errorf("exit code = %d, want %d (err=%v)", code, cli.ExitDiffFound, err)
+		}
+	})
+
+	t.Run("conflicting or invalid min-severity is rejected", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := run(t, "", "lint", "--fail-on-warning", "--min-severity", "error", payload)
+		if code, _ := cli.ExitCode(err); code != cli.ExitError {
+			t.Errorf("conflict exit code = %d, want %d (err=%v)", code, cli.ExitError, err)
+		}
+		_, _, err = run(t, "", "lint", "--min-severity", "bogus", payload)
+		if code, _ := cli.ExitCode(err); code != cli.ExitError {
+			t.Errorf("invalid exit code = %d, want %d (err=%v)", code, cli.ExitError, err)
+		}
+	})
+}
