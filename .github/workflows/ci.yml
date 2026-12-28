@@ -362,20 +362,11 @@ jobs:
           }
 
       - name: types --json and lint --json
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Continue'
-          $typesRaw = ./lens.exe types --json
-          if ($LASTEXITCODE -ne 0) { throw "types failed" }
-          $types = ($typesRaw -join "`n") | ConvertFrom-Json
-          if (-not ($types.types | Where-Object { $_.name -eq "Hello" -and $_.category -eq "overlay" })) {
-            throw "types index missing Hello overlay type"
-          }
-          $lintRaw = ./lens.exe lint --json --file testdata/tx_lint_issues.env.txt
-          $code = $LASTEXITCODE
-          if ($code -ne 0 -and $code -ne 2) { throw "lint failed with exit code $code" }
-          $parsed = ($lintRaw -join "`n") | ConvertFrom-Json
-          if ($parsed.issues.Count -lt 1) { throw "lint returned no issues" }
-          $ErrorActionPreference = 'Stop'
+          ./lens.exe types --json | jq -e '.types[] | select(.name == "Hello" and .category == "overlay")'
+          ./lens.exe lint --json --file testdata/tx_lint_issues.env.txt > lint_out.json || test $? -eq 2
+          jq -e '.schemaVersion == 1 and (.issues | length > 0)' lint_out.json
 
   release-config:
     name: Release configuration
