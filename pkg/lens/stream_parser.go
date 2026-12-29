@@ -138,6 +138,8 @@ func (p *streamParser) BytesRead() int64 {
 
 // Next reads and returns the next complete XDR record bytes from the stream.
 // Returns io.EOF when the end of the stream is reached cleanly.
+// A record-marked entry with no payload returns ErrEmptyInput. The next
+// call can still read a subsequent record.
 func (p *streamParser) Next() ([]byte, error) {
 	if p.closed {
 		return nil, errStreamClosed
@@ -286,6 +288,9 @@ func (p *streamParser) readRecordMarking() ([]byte, error) {
 		fragLen := header & rFC5531LengthMask
 
 		if fragLen == 0 && isLast {
+			if record.Len() == 0 {
+				return nil, fmt.Errorf("%w: record marking frame has no payload", ErrEmptyInput)
+			}
 			break
 		}
 
@@ -388,6 +393,7 @@ func (p *streamParser) readBase64Line() ([]byte, error) {
 
 // WriteRecordMarking writes a record into w using RFC 5531 / RFC 4506 Record Marking framing.
 // If maxFragmentSize is greater than 0 and smaller than len(record), the record is split across multiple fragments.
+// An empty record writes a single header, which Next reports as ErrEmptyInput.
 func WriteRecordMarking(w io.Writer, record []byte, maxFragmentSize uint32) error {
 	if len(record) == 0 {
 		var header [4]byte

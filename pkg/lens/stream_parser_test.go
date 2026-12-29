@@ -84,6 +84,29 @@ func TestStreamParserRecordMarking(t *testing.T) {
 	}
 }
 
+func TestStreamParserZeroLengthFinalFragment(t *testing.T) {
+	// An empty record followed by a nonempty record with an empty terminator.
+	stream := []byte{
+		0x80, 0, 0, 0,
+		0, 0, 0, 4, 'd', 'a', 't', 'a',
+		0x80, 0, 0, 0,
+	}
+	p := NewStreamParser(bytes.NewReader(stream))
+	if _, err := p.NextNode(); !errors.Is(err, ErrEmptyInput) {
+		t.Fatalf("empty record: expected ErrEmptyInput, got %v", err)
+	}
+	if p.ChunkIndex() != 0 || p.BytesRead() != 4 {
+		t.Fatalf("after empty record: index = %d, bytes = %d, want 0 and 4", p.ChunkIndex(), p.BytesRead())
+	}
+	got, err := p.Next()
+	if err != nil || string(got) != "data" {
+		t.Fatalf("record with empty terminator: got %q, err %v", got, err)
+	}
+	if _, err := p.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected clean EOF, got %v", err)
+	}
+}
+
 func TestStreamParserLengthPrefixed(t *testing.T) {
 	rec1 := []byte("alpha payload")
 	rec2 := []byte("beta payload")
@@ -298,7 +321,7 @@ func TestStreamParserErrors(t *testing.T) {
 	}
 	pEmpty := NewStreamParser(&emptyBuf, WithFraming(FramingRecordMarking))
 	rec, err := pEmpty.Next()
-	if err != nil || len(rec) != 0 {
-		t.Errorf("failed reading empty record marking: rec=%v, err=%v", rec, err)
+	if !errors.Is(err, ErrEmptyInput) || rec != nil {
+		t.Errorf("empty record marking: want nil and ErrEmptyInput, got %v and %v", rec, err)
 	}
 }
